@@ -70,9 +70,6 @@ private:
 	UPROPERTY()
 	TObjectPtr<UPhysicsConstraintComponent> WeldConstraint;
 
-	UPROPERTY()
-	TObjectPtr<UPhysicsConstraintComponent> DisableCapsuleCollision;
-
 	TWeakObjectPtr<UGrabManager> GrabManager;
 	// Updated by TickComponent; Grab consumes the last selection without another query.
 	FInteractionPointResult CachedInteractionResult;

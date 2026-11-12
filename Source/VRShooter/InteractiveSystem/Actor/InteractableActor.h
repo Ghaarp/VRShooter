@@ -9,6 +9,7 @@
 #include "InteractableActor.generated.h"
 
 class UPrimitiveComponent;
+class UPhysicsConstraintComponent;
 
 USTRUCT(BlueprintType)
 struct VRSHOOTER_API FAttachmentSession
@@ -77,13 +78,26 @@ private:
 	void ResetAttachment(bool bRestorePhysics);
 	void UpdateAttachmentPhysics(bool bRestoreOriginal);
 	void CapturePhysicsState();
+	void UpdateAttachmentCollision(bool bRestoreOriginal);
+	void ClearPlayerCollisionIgnores();
 	struct FOriginalPhysicsState
 	{
 		TWeakObjectPtr<UPrimitiveComponent> Body;
 		bool bSimulating;
 		bool bGravity;
+		ECollisionEnabled::Type CollisionEnabled;
 	};
+	struct FPlayerCollisionIgnore
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Capsule;
+		TWeakObjectPtr<UPrimitiveComponent> Body;
+		TWeakObjectPtr<UPhysicsConstraintComponent> Constraint;
+		bool bCapsuleIgnoredBody;
+		bool bBodyIgnoredCapsule;
+	};
+	TArray<FPlayerCollisionIgnore> PlayerCollisionIgnores;
 	TArray<FOriginalPhysicsState> OriginalPhysicsState;
+	TOptional<FVector> OriginalActorScale;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true", ClampMin = "0.0", Units = "s"))
 	float AttachmentTime = 3.f;

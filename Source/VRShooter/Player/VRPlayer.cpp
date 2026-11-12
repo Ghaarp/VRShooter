@@ -21,7 +21,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "DrawDebugHelpers.h"
-#include "InteractiveSystem/UI/ArcInteractionUIComponent.h"
+#include "InteractiveSystem/UI/InteractionUIComponent.h"
 
 AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	: ABasicPlayer(ObjectInitializer
@@ -64,8 +64,8 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	CreateHandSlot(LeftHandSlot, TEXT("Left hand slot"), InteractablePointHand::Left, LeftMotionControllerSimulated);
 	CreateHandSlot(RightHandSlot, TEXT("Right hand slot"), InteractablePointHand::Right, RightMotionControllerSimulated);
 
-	LeftInteractionUI = CreateDefaultSubobject<UArcInteractionUIComponent>(TEXT("LeftInteractionUI"));
-	RightInteractionUI = CreateDefaultSubobject<UArcInteractionUIComponent>(TEXT("RightInteractionUI"));
+	LeftInteractionUI = CreateDefaultSubobject<UInteractionUIComponent>(TEXT("LeftInteractionUI"));
+	RightInteractionUI = CreateDefaultSubobject<UInteractionUIComponent>(TEXT("RightInteractionUI"));
 	LeftInteractionUI->bFollowHandSelection = true;
 	RightInteractionUI->bFollowHandSelection = true;
 }

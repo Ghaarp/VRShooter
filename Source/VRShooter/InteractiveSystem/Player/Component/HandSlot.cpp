@@ -5,7 +5,6 @@
 
 #include "Components/PrimitiveComponent.h"
 #include "Components/MeshComponent.h"
-#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "InteractiveSystem/Actor/InteractableActor.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
@@ -103,9 +102,7 @@ bool UHandSlot::IsWeldValid() const
 		&& IsValid(PhysicalHand) 
 		&& PhysicalHand->IsSimulatingPhysics() 
 		&& IsValid(WeldConstraint) 
-		&& WeldConstraint->ConstraintInstance.IsValidConstraintInstance()
-		&& (!GetOwner()->FindComponentByClass<UCapsuleComponent>()
-			|| (IsValid(DisableCapsuleCollision) && DisableCapsuleCollision->ConstraintInstance.IsValidConstraintInstance()));
+		&& WeldConstraint->ConstraintInstance.IsValidConstraintInstance();
 }
 
 bool UHandSlot::CreateWeld(IInteractableSlavePoint* SlavePoint, USceneComponent* Root, bool bTeleportToSlave)
@@ -139,12 +136,8 @@ bool UHandSlot::CreateWeld(IInteractableSlavePoint* SlavePoint, USceneComponent*
 	WeldConstraint->SetWorldLocationAndRotation(WeldTransform.GetLocation(), WeldTransform.GetRotation());
 	WeldConstraint->SetDisableCollision(true);
 	WeldConstraint->SetConstrainedComponents(PhysicalHand, NAME_None, Body, NAME_None);
-	UCapsuleComponent* Capsule = GetOwner()->FindComponentByClass<UCapsuleComponent>();
-	if (Capsule && IsValid(DisableCapsuleCollision))
-		DisableCapsuleCollision->SetConstrainedComponents(Capsule, NAME_None, Body, NAME_None);
 	if (!Body->IsSimulatingPhysics()
-		|| !WeldConstraint->ConstraintInstance.IsValidConstraintInstance()
-		|| (Capsule && (!IsValid(DisableCapsuleCollision) || !DisableCapsuleCollision->ConstraintInstance.IsValidConstraintInstance())))
+		|| !WeldConstraint->ConstraintInstance.IsValidConstraintInstance())
 	{
 		ReleaseConstraint();
 		Body->SetSimulatePhysics(bWasSimulating);
@@ -168,12 +161,6 @@ void UHandSlot::DestroyWeld()
 
 void UHandSlot::ReleaseConstraint()
 {
-	if (IsValid(DisableCapsuleCollision))
-	{
-		DisableCapsuleCollision->BreakConstraint();
-		DisableCapsuleCollision->ComponentName2.ComponentName = NAME_None;
-		DisableCapsuleCollision->OverrideComponent2.Reset();
-	}
 	if (IsValid(WeldConstraint))
 	{
 		WeldConstraint->BreakConstraint();
@@ -202,9 +189,12 @@ bool UHandSlot::GetInteractionRay(FVector& Start, FVector& End)
 	if (!IsValid(PhysicalHand) || !PhysicalHand->IsRegistered())
 		return false;
 	const AVRPlayer* Player = Cast<AVRPlayer>(GetOwner());
+	const float RayLength = Player ? Player->GetHandRayLength() : 150.f;
+	if (RayLength <= 0.f)
+		return false;
 	const FRotator AngleOffset = Player ? Player->GetHandRayAngleOffset(GetInteractablePointHand()) : FRotator::ZeroRotator;
 	Start = PhysicalHand->GetComponentLocation();
-	End = Start + PhysicalHand->GetComponentQuat().RotateVector(AngleOffset.RotateVector(-FVector::UpVector)) * 150.f;
+	End = Start + PhysicalHand->GetComponentQuat().RotateVector(AngleOffset.RotateVector(-FVector::UpVector)) * RayLength;
 	return true;
 }
 
@@ -266,7 +256,8 @@ FInteractionPointResult UHandSlot::FindPointByRaycast()
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(HandInteractionRay), true, GetOwner());
 		if (GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params))
 			if (AInteractableActor* Actor = Cast<AInteractableActor>(Hit.GetActor()))
-				if (Cast<UMeshComponent>(Hit.GetComponent()) && Actor->IsFreeForInteraction())
+				if ((Cast<UMeshComponent>(Hit.GetComponent()) || Hit.GetComponent() == Actor->GetRootComponent())
+					&& Actor->IsFreeForInteraction())
 				{
 					IInteractableSlavePoint* MainPoint = Actor->GetMainPoint();
 					if (MainPoint && MainPoint->IsInteractionEnabled()
@@ -390,28 +381,12 @@ void UHandSlot::BeginPlay()
 	WeldConstraint->ComponentName1.ComponentName = PhysicalHand->GetFName();
 	WeldConstraint->OverrideComponent1 = PhysicalHand;
 
-	const FName CollisionConstraintName = MakeUniqueObjectName(Owner, UPhysicsConstraintComponent::StaticClass(),
-		FName(*(GetName() + TEXT("_DisableCapsuleCollision"))));
-	DisableCapsuleCollision = NewObject<UPhysicsConstraintComponent>(Owner, CollisionConstraintName, RF_Transient);
-	DisableCapsuleCollision->SetupAttachment(PhysicalHand);
-	// This joint only filters the capsule/item pair; it must not drive or limit the item.
-	DisableCapsuleCollision->SetLinearXLimit(ELinearConstraintMotion::LCM_Free, 0.f);
-	DisableCapsuleCollision->SetLinearYLimit(ELinearConstraintMotion::LCM_Free, 0.f);
-	DisableCapsuleCollision->SetLinearZLimit(ELinearConstraintMotion::LCM_Free, 0.f);
-	DisableCapsuleCollision->SetAngularSwing1Limit(EAngularConstraintMotion::ACM_Free, 0.f);
-	DisableCapsuleCollision->SetAngularSwing2Limit(EAngularConstraintMotion::ACM_Free, 0.f);
-	DisableCapsuleCollision->SetAngularTwistLimit(EAngularConstraintMotion::ACM_Free, 0.f);
-	DisableCapsuleCollision->SetDisableCollision(true);
-	DisableCapsuleCollision->RegisterComponent();
 }
 
 void UHandSlot::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	SetGrabManager(nullptr);
 	Super::EndPlay(EndPlayReason);
-	if (IsValid(DisableCapsuleCollision))
-		DisableCapsuleCollision->DestroyComponent();
-	DisableCapsuleCollision = nullptr;
 	if (IsValid(WeldConstraint))
 	{
 		WeldConstraint->DestroyComponent();

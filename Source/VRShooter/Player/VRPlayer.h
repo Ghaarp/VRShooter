@@ -90,6 +90,7 @@ public:
 
 	virtual void Tick(float DeltaTime) override;
 	FRotator GetHandRayAngleOffset(InteractablePointHand Hand) const;
+	float GetHandRayLength() const { return FMath::Max(HandRayLength, 0.f); }
 
 	// Called to bind functionality to input
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
@@ -137,6 +138,10 @@ protected:
 	// Properties ---------------------------------------
 	UPROPERTY(EditAnywhere, Category = "VRSettings")
 	FName VRViewSocketName = "VRViewPoint";
+
+	// Shared world-space ray length in centimeters; zero disables ray selection.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VRSettings|Hand Rays", meta = (ClampMin = "0.0", Units = "cm"))
+	float HandRayLength = 150.f;
 
 	// Local rotation relative to the physical hand; zero points along its -Z axis.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VRSettings|Hand Rays")

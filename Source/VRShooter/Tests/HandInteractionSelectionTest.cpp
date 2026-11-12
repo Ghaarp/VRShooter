@@ -17,6 +17,13 @@
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Player/VRPlayer.h"
+#include "Components/CapsuleComponent.h"
+#include "InteractiveSystem/UI/InteractionPointWidgetComponent.h"
+#include "InteractiveSystem/UI/ItemHighlightBase.h"
+#include "Animation/WidgetAnimation.h"
+#include "Components/TextBlock.h"
+#include "Components/Image.h"
+#include "Framework/Application/SlateApplication.h"
 
 namespace
 {
@@ -198,6 +205,111 @@ bool FHandSelectionUITest::RunTest(const FString& Parameters)
 		for (const UInteractionUIComponent* Callout : BlueprintCallouts)
 			TestTrue(TEXT("Inherited callouts enable automatic selection"), Callout->bFollowHandSelection);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAuthoredPriceTagTest, "VRShooter.Interaction.UI.AuthoredPriceTag",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAuthoredPriceTagTest::RunTest(const FString& Parameters)
+{
+	FHandSelectionWorld Scene;
+	AActor* Player = Scene.AddActor();
+	UHandSlot* Hand = Scene.AddHand(Player);
+	UCameraComponent* Camera = Scene.AddComponent<UCameraComponent>(Player, FVector::ZeroVector);
+	UInteractionUIComponent* UI = NewObject<UInteractionUIComponent>(Player);
+	UI->RegisterComponent();
+	UI->bFollowHandSelection = true;
+	UI->Initialize(Hand, Camera);
+	UClass* CubeClass = LoadClass<AItemCube>(nullptr, TEXT("/Game/Items/BP_Cube.BP_Cube_C"));
+	if (!TestNotNull(TEXT("Current cube Blueprint loads"), CubeClass))
+		return false;
+	AItemCube* Cube = Scene.World->SpawnActor<AItemCube>(CubeClass);
+	Scene.Actors.Add(Cube);
+	Cube->SetActorLocation(FVector(100., 0., 0.));
+	Scene.BeginPlay();
+	Hand->Activate();
+	IInteractableSlavePoint* MainPoint = Cube->GetMainPoint();
+	if (!TestNotNull(TEXT("Cube has a configured MainPoint"), MainPoint))
+		return false;
+	UInteractionPoint* Point = CastChecked<UInteractionPoint>(MainPoint->_getUObject());
+	TInlineComponentArray<UInteractionPointWidgetComponent*> Highlights(Cube);
+	UInteractionPointWidgetComponent* Highlight = nullptr;
+	for (UInteractionPointWidgetComponent* Candidate : Highlights)
+		if (Candidate->GetInteractionPoint() == Point)
+			Highlight = Candidate;
+	if (!TestNotNull(TEXT("Cube MainPoint directly owns a highlight"), Highlight))
+		return false;
+	Hand->SetWorldLocation(Point->GetPointLocation());
+	Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+	TestTrue(TEXT("Real hand selection focuses the cube MainPoint"), Hand->GetCachedInteractionResult().Point.Get() == Point);
+	Highlight->InitWidget();
+	UUI_ItemHighlightBase* Widget = Cast<UUI_ItemHighlightBase>(Highlight->GetUserWidgetObject());
+	if (!TestNotNull(TEXT("The assigned Widget inherits the native Price Tag API"), Widget))
+		return false;
+	// NullRHI does not retain the component's rendered Slate tree; keep it alive as the renderer would.
+	const TSharedRef<SWidget> SlateWidget = Widget->TakeWidget();
+	UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
+	TestEqual(TEXT("Cube uses the migrated authored Widget"), Widget->GetClass()->GetPathName(), FString(TEXT("/Game/UI/UW_ItemHighlight.UW_ItemHighlight_C")));
+	const FObjectPropertyBase* AnimationProperty = FindFProperty<FObjectPropertyBase>(UUI_ItemHighlightBase::StaticClass(), TEXT("ShowAnimation"));
+	UWidgetAnimation* Animation = Cast<UWidgetAnimation>(AnimationProperty->GetObjectPropertyValue_InContainer(Widget));
+	UTextBlock* Name = Cast<UTextBlock>(Widget->GetWidgetFromName(TEXT("ItemName")));
+	UWidget* Frame = Widget->GetWidgetFromName(TEXT("MainFrame"));
+	UImage* Circle = Cast<UImage>(Widget->GetWidgetFromName(TEXT("Image_0")));
+	if (!TestNotNull(TEXT("Authored ShowAnimation is bound to the C++ API"), Animation)
+		|| !TestNotNull(TEXT("Authored item name is present"), Name)
+		|| !TestNotNull(TEXT("Authored animated frame is present"), Frame)
+		|| !TestNotNull(TEXT("Authored circle image is present"), Circle))
+		return false;
+	AddInfo(FString::Printf(TEXT("Asset settings: draw size %s, pivot %s, point offset %s, circle %s, animation %.3f seconds"),
+		*Highlight->GetDrawSize().ToString(), *Highlight->GetPivot().ToString(), *Highlight->GetRelativeLocation().ToString(),
+		*GetPathNameSafe(Circle->GetBrush().GetResourceObject()), Animation->GetEndTime() - Animation->GetStartTime()));
+	TestTrue(TEXT("Focus calls Show through the real UI/component chain"), Widget->IsHighlightShown());
+	TestFalse(TEXT("Price Tag replaces the leash while focused"), UI->IsCalloutVisible());
+	TestTrue(TEXT("The bound ItemName receives InteractionPoint's display name"), Name->GetText().EqualTo(Point->GetInteractionDisplayName()));
+	auto Step = [&](float DeltaTime)
+	{
+		UI->TickComponent(DeltaTime, LEVELTICK_All, nullptr);
+		Widget->NativeTick(FGeometry(), DeltaTime);
+		FSlateApplication::Get().OnPreTick().Broadcast(DeltaTime);
+		Widget->FlushAnimations();
+	};
+	Widget->FlushAnimations();
+	const FVector2D InitialScale = Circle->GetRenderTransform().Scale;
+	for (int32 Index = 0; Index < 6; ++Index)
+		Step(0.01f);
+	const FVector2D PartialScale = Circle->GetRenderTransform().Scale;
+	TestTrue(TEXT("Authored circle frame expands over time"), PartialScale.SizeSquared() > InitialScale.SizeSquared());
+	for (int32 Index = 0; Index < 100; ++Index)
+		Step(0.01f);
+	const FVector2D FullScale = Circle->GetRenderTransform().Scale;
+	AddInfo(FString::Printf(TEXT("Circle scale: initial %s, partial %s, full %s; constructed=%d visible=%d"),
+		*InitialScale.ToString(), *PartialScale.ToString(), *FullScale.ToString(), Widget->IsConstructed(), Widget->IsVisible()));
+	TestTrue(TEXT("Sustained focus keeps the animation shown past its hide timeout"), Widget->IsHighlightShown());
+	TestTrue(TEXT("Full expansion is larger than the initial frame"), FullScale.SizeSquared() > InitialScale.SizeSquared());
+	Point->InteractionDisplayName = FText::FromString(TEXT("Authored cube name"));
+	Step(0.01f);
+	TestTrue(TEXT("The API updates the authored label while focus stays unchanged"), Name->GetText().EqualTo(Point->InteractionDisplayName));
+	Hand->SetWorldLocation(FVector(1000., 0., 0.));
+	Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+	Step(0.01f);
+	TestFalse(TEXT("Focus loss calls Hide through the UI/component chain"), Widget->IsHighlightShown());
+	TestTrue(TEXT("Hide plays the authored animation in reverse"), Widget->IsAnimationPlaying(Animation) && !Widget->IsAnimationPlayingForward(Animation));
+	for (int32 Index = 0; Index < 6; ++Index)
+		Step(0.01f);
+	TestTrue(TEXT("Focus loss shrinks the circle frame"), Circle->GetRenderTransform().Scale.SizeSquared() < FullScale.SizeSquared());
+	// Reacquiring during collapse must reverse from its current pose.
+	Hand->SetWorldLocation(Point->GetPointLocation());
+	Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+	Step(0.01f);
+	TestTrue(TEXT("Reacquisition reverses the ongoing collapse"), Widget->IsHighlightShown() && Widget->IsAnimationPlayingForward(Animation));
+	Hand->SetWorldLocation(FVector(1000., 0., 0.));
+	Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+	for (int32 Index = 0; Index < 100; ++Index)
+		Step(0.01f);
+	TestFalse(TEXT("The authored reverse animation finishes"), Widget->IsAnimationPlaying(Animation));
+	TestTrue(TEXT("Final collapse returns to the initial scale"), Circle->GetRenderTransform().Scale.Equals(InitialScale, 0.001));
+	UI->DestroyComponent();
 	return true;
 }
 
@@ -537,6 +649,54 @@ bool FHandRaySelectionTest::RunTest(const FString& Parameters)
 	TestNull(TEXT("An unregistered MainPoint cannot be requested"), Item->GetMainPoint());
 	Manager->Grab(InteractablePointHand::Left);
 	TestNull(TEXT("Grab rejects an unavailable MainPoint"), Hand->GetRequestedInteractionPoint());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStickRaySelectionTest, "VRShooter.Interaction.Selection.StickRay",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStickRaySelectionTest::RunTest(const FString& Parameters)
+{
+	UClass* StickClass = LoadClass<AInteractableActor>(nullptr, TEXT("/Game/Items/BP_TwoHandStick.BP_TwoHandStick_C"));
+	if (!TestNotNull(TEXT("The saved Stick Blueprint loads"), StickClass))
+		return false;
+	for (InteractablePointHand Side : {InteractablePointHand::Left, InteractablePointHand::Right})
+	{
+		FHandSelectionWorld Scene;
+		AActor* Player = Scene.AddActor();
+		UHandSlot* Hand = Scene.AddHand(Player);
+		Hand->SetPointHand(Side);
+		AInteractableActor* Stick = Scene.World->SpawnActor<AInteractableActor>(StickClass);
+		Scene.Actors.Add(Stick);
+		if (!TestNotNull(TEXT("Stick spawns"), Stick))
+			return false;
+		Stick->SetActorLocation(FVector(0., 0., -110.));
+		Scene.BeginPlay();
+		IInteractableSlavePoint* Main = Stick->GetMainPoint();
+		if (!TestNotNull(TEXT("Stick has an authored MainPoint"), Main))
+			return false;
+		TestTrue(TEXT("MainPoint supports this hand"), Main->SupportsHand(Side));
+		FVector Start, End;
+		Hand->GetInteractionRay(Start, End);
+		FHitResult Hit;
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(StickRayTest), true, Player);
+		TestTrue(TEXT("Visibility ray hits the actual Stick"), Scene.World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Query));
+		TestTrue(TEXT("The blocking component is Stick's capsule root"), Hit.GetComponent() == Cast<UCapsuleComponent>(Stick->GetRootComponent()));
+		TestTrue(TEXT("MainPoint is outside proximity range"), FVector::Dist(Start, Main->GetPointLocation()) > Main->GetInteractionRange());
+		TestTrue(TEXT("Ray selects the authored Stick MainPoint"), Hand->FindPointForInteraction().Point.Get() == Main);
+		Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+		Hand->Grab();
+		TestTrue(TEXT("Ray Grab requests the Stick MainPoint"), Hand->GetRequestedInteractionPoint() == Main);
+		Hand->Release();
+		// The first blocking hit still prevents selection through unrelated geometry.
+		AActor* Wall = Scene.AddActor();
+		USphereComponent* WallBody = CastChecked<USphereComponent>(Wall->GetRootComponent());
+		WallBody->SetSphereRadius(5.f);
+		WallBody->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		WallBody->SetCollisionResponseToAllChannels(ECR_Block);
+		Wall->SetActorLocation(FVector(0., 0., -25.));
+		TestNull(TEXT("A wall still blocks ray selection of Stick"), Hand->FindPointForInteraction().Point.Get());
+	}
 	return true;
 }
 

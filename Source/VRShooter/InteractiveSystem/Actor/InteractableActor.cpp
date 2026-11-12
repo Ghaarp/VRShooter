@@ -3,6 +3,8 @@
 
 #include "InteractiveSystem/Actor/InteractableActor.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
 #include "InteractiveSystem/Player/Component/ItemSlot.h"
 #include "InteractiveSystem/Interface/InteractableMasterPoint.h"
@@ -116,6 +118,7 @@ void AInteractableActor::Attach(IInteractableSlavePoint* SlavePoint, IInteractab
 		CapturePhysicsState();
 		AttachmentSession = FAttachmentSession(SlavePoint, MasterPoint, GetActorTransform());
 		++AttachmentSerial;
+		UpdateAttachmentCollision(false);
 		// The first local binding (including late join) moves the item. Further
 		// bindings move the hand so existing joints and the held item stay in place.
 		const bool bAdditionalBinding = IsAttached();
@@ -171,7 +174,8 @@ void AInteractableActor::UpdateAttachmentTransform(float Alpha)
 	const FTransform MasterTransform = MasterPoint->GetPointTransform();
 	const FVector PointLocation = FMath::Lerp(AttachmentSession.StartPointTransform.GetLocation(), MasterTransform.GetLocation(), Alpha);
 	const FQuat PointRotation = FQuat::Slerp(AttachmentSession.StartPointTransform.GetRotation(), MasterTransform.GetRotation(), Alpha).GetNormalized();
-	const FVector ActorScale = FMath::Lerp(AttachmentSession.StartActorScale, FVector(MasterPoint->GetAttachmentScaleRatio()), Alpha);
+	const FVector TargetScale = OriginalActorScale.GetValue() * MasterPoint->GetAttachmentScaleRatio();
+	const FVector ActorScale = FMath::Lerp(AttachmentSession.StartActorScale, TargetScale, Alpha);
 
 	// Solve the actor transform from the desired point pose, including the scaled grip offset.
 	const FQuat ActorRotation = (PointRotation * AttachmentSession.PointRelativeTransform.GetRotation().Inverse()).GetNormalized();
@@ -188,6 +192,7 @@ void AInteractableActor::CompleteAttachment(bool bTeleportMasterToSlave)
 	const TWeakInterfacePtr<IInteractableMasterPoint> WeakMaster = MasterPoint;
 	const uint64 Serial = AttachmentSerial;
 	const auto PhysicsBeforeWeld = OriginalPhysicsState;
+	const auto ScaleBeforeWeld = OriginalActorScale;
 	const bool bWelded = MasterPoint->Weld(SlavePoint, bTeleportMasterToSlave);
 	if (Serial != AttachmentSerial || !WeakSlave.IsValid() || !WeakMaster.IsValid())
 	{
@@ -197,7 +202,10 @@ void AInteractableActor::CompleteAttachment(bool bTeleportMasterToSlave)
 			ResetAttachment(true);
 		// A callback may restore/clear the snapshot before Weld finishes changing physics.
 		if (!IsAttached() && !IsAttaching() && OriginalPhysicsState.IsEmpty())
+		{
 			OriginalPhysicsState = PhysicsBeforeWeld;
+			OriginalActorScale = ScaleBeforeWeld;
+		}
 		UpdateAttachmentPhysics(!IsAttached() && !IsAttaching());
 		return;
 	}
@@ -211,7 +219,8 @@ void AInteractableActor::CompleteAttachment(bool bTeleportMasterToSlave)
 					Primitive->SetSimulatePhysics(true);
 		}
 		else if (UItemSlot* Slot = Cast<UItemSlot>(MasterPoint->_getUObject()))
-			Slot->SuspendedBodies.Append(AttachmentSession.SimulatedComponents);
+			if (!Slot->IsInventorySlot())
+				Slot->SuspendedBodies.Append(AttachmentSession.SimulatedComponents);
 		UpdateAttachmentPhysics(false);
 	}
 	ResetAttachment(!bWelded);
@@ -264,18 +273,26 @@ bool AInteractableActor::AcceptOwnership(uint32 Id)
 
 void AInteractableActor::CapturePhysicsState()
 {
+	if (!OriginalActorScale.IsSet())
+		OriginalActorScale = GetActorScale3D();
 	if (!OriginalPhysicsState.IsEmpty())
 		return;
 	TInlineComponentArray<UPrimitiveComponent*> Primitives(this);
 	for (UPrimitiveComponent* Primitive : Primitives)
-		OriginalPhysicsState.Add({Primitive, Primitive->IsSimulatingPhysics(), Primitive->IsGravityEnabled()});
+		OriginalPhysicsState.Add({Primitive, Primitive->IsSimulatingPhysics(), Primitive->IsGravityEnabled(), Primitive->GetCollisionEnabled()});
 }
 
 void AInteractableActor::UpdateAttachmentPhysics(bool bRestoreOriginal)
 {
+	UpdateAttachmentCollision(bRestoreOriginal);
 	if (bRestoreOriginal)
 	{
 		// Restore only after the last grip/session ends, including failure/cancellation.
+		if (OriginalActorScale.IsSet())
+		{
+			SetActorScale3D(OriginalActorScale.GetValue());
+			OriginalActorScale.Reset();
+		}
 		for (const FOriginalPhysicsState& State : OriginalPhysicsState)
 			if (UPrimitiveComponent* Body = State.Body.Get())
 			{
@@ -303,4 +320,96 @@ void AInteractableActor::ResetAttachment(bool bRestorePhysics)
 	}
 
 	AttachmentSession = FAttachmentSession();
+}
+
+void AInteractableActor::ClearPlayerCollisionIgnores()
+{
+	for (const FPlayerCollisionIgnore& Pair : PlayerCollisionIgnores)
+	{
+		if (Pair.Constraint.IsValid())
+			Pair.Constraint->DestroyComponent();
+		if (Pair.Capsule.IsValid() && Pair.Body.IsValid())
+		{
+			Pair.Capsule->IgnoreComponentWhenMoving(Pair.Body.Get(), Pair.bCapsuleIgnoredBody);
+			Pair.Body->IgnoreComponentWhenMoving(Pair.Capsule.Get(), Pair.bBodyIgnoredCapsule);
+		}
+	}
+	PlayerCollisionIgnores.Reset();
+}
+
+void AInteractableActor::UpdateAttachmentCollision(bool bRestoreOriginal)
+{
+	TArray<UPrimitiveComponent*> Capsules;
+	bool bInventory = false;
+	auto AddMaster = [&](IInteractableMasterPoint* Master)
+	{
+		if (!Master || !IsValid(Master->GetPointOwner()))
+			return;
+		const UItemSlot* Slot = Cast<UItemSlot>(Master->_getUObject());
+		bInventory |= Slot && Slot->IsInventorySlot();
+		if (UCapsuleComponent* Capsule = Master->GetPointOwner()->FindComponentByClass<UCapsuleComponent>())
+			Capsules.AddUnique(Capsule);
+	};
+	if (!bRestoreOriginal)
+	{
+		AddMaster(AttachmentSession.MasterPoint.Get());
+		TInlineComponentArray<UInteractionPoint*> Points(this);
+		for (UInteractionPoint* Point : Points)
+			if (Point->GetConnectionState().bIsConnected)
+				AddMaster(Point->GetConnectionState().MasterPoint.Get());
+	}
+	// Inventory removes both query and simulation collision, including child primitives.
+	if (bRestoreOriginal || bInventory)
+		ClearPlayerCollisionIgnores();
+	for (const FOriginalPhysicsState& State : OriginalPhysicsState)
+		if (UPrimitiveComponent* Body = State.Body.Get())
+		{
+			// The item owns inventory suspension and restores it after collision is back.
+			if (bInventory && Body->IsSimulatingPhysics())
+				Body->SetSimulatePhysics(false);
+			const ECollisionEnabled::Type Mode = bInventory ? ECollisionEnabled::NoCollision : State.CollisionEnabled;
+			if (Body->GetCollisionEnabled() != Mode)
+				Body->SetCollisionEnabled(Mode);
+		}
+	if (bRestoreOriginal || bInventory)
+		return;
+
+	// Keep existing pairs until the last grip ends; two hands share one exclusion.
+	for (UPrimitiveComponent* Capsule : Capsules)
+		for (const FOriginalPhysicsState& State : OriginalPhysicsState)
+		{
+			UPrimitiveComponent* Body = State.Body.Get();
+			if (!Body || State.CollisionEnabled == ECollisionEnabled::NoCollision)
+				continue;
+			FPlayerCollisionIgnore* Pair = PlayerCollisionIgnores.FindByPredicate([&](const FPlayerCollisionIgnore& Entry)
+			{
+				return Entry.Capsule == Capsule && Entry.Body == Body;
+			});
+			if (!Pair)
+			{
+				Pair = &PlayerCollisionIgnores.AddDefaulted_GetRef();
+				Pair->Capsule = Capsule;
+				Pair->Body = Body;
+				Pair->bCapsuleIgnoredBody = Capsule->GetMoveIgnoreComponents().Contains(Body);
+				Pair->bBodyIgnoredCapsule = Body->GetMoveIgnoreComponents().Contains(Capsule);
+				Capsule->IgnoreComponentWhenMoving(Body, true);
+				Body->IgnoreComponentWhenMoving(Capsule, true);
+				UPhysicsConstraintComponent* Constraint = NewObject<UPhysicsConstraintComponent>(this, NAME_None, RF_Transient);
+				AddInstanceComponent(Constraint);
+				Constraint->SetLinearXLimit(LCM_Free, 0.f);
+				Constraint->SetLinearYLimit(LCM_Free, 0.f);
+				Constraint->SetLinearZLimit(LCM_Free, 0.f);
+				Constraint->SetAngularSwing1Limit(ACM_Free, 0.f);
+				Constraint->SetAngularSwing2Limit(ACM_Free, 0.f);
+				Constraint->SetAngularTwistLimit(ACM_Free, 0.f);
+				Constraint->SetDisableCollision(true);
+				Constraint->RegisterComponent();
+				Pair->Constraint = Constraint;
+			}
+			// Body recreation during scaling/simulation changes can invalidate the joint.
+			if (Body->IsSimulatingPhysics()
+				&& Pair->Constraint.IsValid()
+				&& !Pair->Constraint->ConstraintInstance.IsValidConstraintInstance())
+				Pair->Constraint->SetConstrainedComponents(Capsule, NAME_None, Body, NAME_None);
+		}
 }

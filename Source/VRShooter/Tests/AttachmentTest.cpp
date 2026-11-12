@@ -101,6 +101,89 @@ struct FAttachmentWorld
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAttachmentCollisionTest, "VRShooter.Interaction.Attachment.CollisionPolicy",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAttachmentCollisionTest::RunTest(const FString& Parameters)
+{
+	for (bool bInstant : {false, true})
+	{
+		FAttachmentWorld Scene;
+		UCapsuleComponent* Capsule = NewObject<UCapsuleComponent>(Scene.Player);
+		Scene.Player->AddInstanceComponent(Capsule);
+		Capsule->SetupAttachment(Scene.Player->GetRootComponent());
+		Capsule->InitCapsuleSize(20.f, 40.f);
+		Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Capsule->SetCollisionResponseToAllChannels(ECR_Block);
+		Capsule->RegisterComponent();
+		UStaticMeshComponent* PhysicalHand;
+		UHandSlot* Hand = Scene.AddHand(PhysicalHand);
+		PhysicalHand->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Scene.Body->SetSimulatePhysics(false);
+		Scene.Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Scene.Body->SetCollisionResponseToAllChannels(ECR_Block);
+		Scene.Item->SetActorLocation(FVector(200., 0., 0.));
+		FHitResult Hit;
+		Capsule->MoveComponent(FVector(400., 0., 0.), FQuat::Identity, true, &Hit);
+		TestTrue(TEXT("An unheld item blocks a real capsule sweep"), Hit.bBlockingHit && Hit.GetComponent() == Scene.Body);
+		Capsule->SetWorldLocation(FVector::ZeroVector);
+		// Keep the instantaneous destination away from the capsule's start position.
+		Hand->SetWorldLocation(FVector(200., 0., 0.));
+		Scene.Point->Attach(Hand, bInstant);
+		TestTrue(TEXT("Capsule excludes the item at attachment start"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		Capsule->MoveComponent(FVector(400., 0., 0.), FQuat::Identity, true, &Hit);
+		TestFalse(TEXT("A real capsule sweep passes through the grabbed item"), Hit.bBlockingHit);
+		TestEqual(TEXT("Hand mode preserves world collision"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::QueryAndPhysics);
+		FCollisionQueryParams Query;
+		Query.AddIgnoredActor(Scene.Player);
+		Scene.World->LineTraceSingleByChannel(Hit, FVector(100., 0., 0.), FVector(300., 0., 0.), ECC_Visibility, Query);
+		TestTrue(TEXT("Held item still blocks world queries"), Hit.bBlockingHit && Hit.GetComponent() == Scene.Body);
+		Scene.Item->Tick(3.f);
+		UStaticMeshComponent* OtherHandBody;
+		UHandSlot* OtherHand = Scene.AddHand(OtherHandBody);
+		UInteractionPoint* OtherPoint = Scene.AddPoint();
+		OtherPoint->Attach(OtherHand, true);
+		Scene.Point->Detach();
+		TestTrue(TEXT("Second hand retains capsule exclusion"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		OtherPoint->Detach();
+		TestFalse(TEXT("Last release restores capsule sweeps"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+
+		UInventorySlot* Inventory = NewObject<UInventorySlot>(Scene.Player);
+		Scene.Player->AddInstanceComponent(Inventory);
+		Inventory->SetupAttachment(Scene.Player->GetRootComponent());
+		Inventory->SetPointType(InteractablePointType::None);
+		Inventory->RegisterComponent();
+		UStaticMeshComponent* Child = NewObject<UStaticMeshComponent>(Scene.Item);
+		Scene.Item->AddInstanceComponent(Child);
+		Child->SetupAttachment(Scene.Body);
+		Child->SetStaticMesh(Scene.Body->GetStaticMesh());
+		Child->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Child->RegisterComponent();
+		Scene.Point->Attach(Inventory, bInstant);
+		TestEqual(TEXT("Inventory immediately removes root collision"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+		TestEqual(TEXT("Inventory immediately removes child collision"), Child->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+		Scene.Item->Tick(3.f);
+		TestTrue(TEXT("Collisionless inventory item remains attached"), Scene.Item->IsAttached());
+		const FVector StoredLocation = Scene.Item->GetActorLocation();
+		Scene.World->LineTraceSingleByChannel(Hit, StoredLocation - FVector(100., 0., 0.), StoredLocation + FVector(100., 0., 0.), ECC_Visibility, Query);
+		TestFalse(TEXT("Inventory root and child disappear from world queries"), Hit.bBlockingHit);
+		Scene.Point->Detach();
+		TestEqual(TEXT("Inventory release restores root mode"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::QueryAndPhysics);
+		TestEqual(TEXT("Inventory release restores distinct child mode"), Child->GetCollisionEnabled(), ECollisionEnabled::QueryOnly);
+		Scene.Point->Attach(Inventory);
+		Scene.Item->Tick(0.5f);
+		Scene.Point->Detach();
+		TestEqual(TEXT("Cancelled inventory transition restores collision"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::QueryAndPhysics);
+		// Cancellation must preserve exclusions that existed before the grab.
+		Capsule->IgnoreComponentWhenMoving(Scene.Body, true);
+		Scene.Point->Attach(Hand);
+		Scene.Point->Detach();
+		TestTrue(TEXT("Cancellation preserves pre-existing sweep ignores"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		TestFalse(TEXT("Cancellation removes only its reverse ignore"), Scene.Body->GetMoveIgnoreComponents().Contains(Capsule));
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPhysicsRestoreTest, "VRShooter.Interaction.Attachment.PhysicsRestore",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -115,6 +198,9 @@ bool FPhysicsRestoreTest::RunTest(const FString& Parameters)
 				UAttachmentTestHand* Hand = Scene.AddHand<UAttachmentTestHand>(HandBody);
 				UStaticMeshComponent* SecondBody;
 				UHandSlot* Second = Scene.AddHand(SecondBody);
+				const FVector OriginalScale(0.75, 1.25, 1.5);
+				Scene.Item->SetActorScale3D(OriginalScale);
+				Hand->ScaleRatio = 0.65f;
 				UInteractionPoint* SecondPoint = Scene.AddPoint();
 				UInventorySlot* Inventory = NewObject<UInventorySlot>(Scene.Player);
 				Scene.Player->AddInstanceComponent(Inventory);
@@ -134,6 +220,8 @@ bool FPhysicsRestoreTest::RunTest(const FString& Parameters)
 				};
 				auto Check = [&]()
 				{
+					TestTrue(TEXT("Original item scale restored"), Scene.Item->GetActorScale3D().Equals(OriginalScale, 0.001));
+					TestEqual(TEXT("Original collision mode restored"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::QueryAndPhysics);
 					TestEqual(TEXT("Original simulation restored"), Scene.Body->IsSimulatingPhysics(), bSimulation);
 					TestEqual(TEXT("Original gravity restored"), Scene.Body->IsGravityEnabled(), bGravity);
 					TestEqual(TEXT("Child simulation restored independently"), ExtraBody->IsSimulatingPhysics(), !bSimulation);
@@ -143,11 +231,13 @@ bool FPhysicsRestoreTest::RunTest(const FString& Parameters)
 				Scene.Point->Attach(Hand, bInstant);
 				Scene.Item->Tick(3.f);
 				TestTrue(TEXT("Real primary hand weld succeeds"), Hand->IsWeldedTo(Scene.Point));
+				TestTrue(TEXT("Player ratio multiplies authored item scale"), Scene.Item->GetActorScale3D().Equals(OriginalScale * Hand->ScaleRatio, 0.001));
 				SecondPoint->Attach(Second, true);
 				TestTrue(TEXT("Real secondary hand weld succeeds"), Second->IsWeldedTo(SecondPoint));
 				Scene.Point->Detach();
 				TestTrue(TEXT("Remaining hand retains simulation"), Scene.Body->IsSimulatingPhysics());
 				TestFalse(TEXT("Remaining hand retains disabled gravity"), Scene.Body->IsGravityEnabled());
+				TestTrue(TEXT("Remaining hand retains scaled item"), Scene.Item->GetActorScale3D().Equals(OriginalScale * Hand->ScaleRatio, 0.001));
 				SecondPoint->Detach();
 				Check();
 				Reset();
@@ -270,7 +360,7 @@ bool FAttachmentMovingTargetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The point travels one third of the initial distance in one second"),
 		Scene.Point->GetComponentLocation().Equals(FMath::Lerp(StartPoint.GetLocation(), Scene.Slot->GetComponentLocation(), 1. / 3.), 0.001));
 	TestTrue(TEXT("Actor scale interpolates toward ScaleRatio rather than the slot's world scale"),
-		Scene.Item->GetActorScale3D().Equals(FMath::Lerp(StartActor.GetScale3D(), FVector(1.5), 1. / 3.), 0.001));
+		Scene.Item->GetActorScale3D().Equals(FMath::Lerp(StartActor.GetScale3D(), StartActor.GetScale3D() * 1.5, 1. / 3.), 0.001));
 	TestEqual(TEXT("The intermediate pose is not welded"), Scene.Slot->WeldCount, 0);
 
 	Scene.Slot->SetWorldLocationAndRotation(FVector(200., -160., 90.), FRotator(-15., 130., 25.));
@@ -282,15 +372,15 @@ bool FAttachmentMovingTargetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The point rotation follows the current target rotation"),
 		Scene.Point->GetComponentQuat().Equals(FQuat::Slerp(StartPoint.GetRotation(), Scene.Slot->GetComponentQuat(), 2. / 3.).GetNormalized(), 0.001));
 	TestTrue(TEXT("Scale follows the current player ratio from the initial actor scale"),
-		Scene.Item->GetActorScale3D().Equals(FMath::Lerp(StartActor.GetScale3D(), FVector(2.), 2. / 3.), 0.001));
+		Scene.Item->GetActorScale3D().Equals(FMath::Lerp(StartActor.GetScale3D(), StartActor.GetScale3D() * 2., 2. / 3.), 0.001));
 
 	Scene.Slot->SetWorldLocationAndRotation(FVector(-120., 250., 180.), FRotator(35., -80., -10.));
 	bool bAlignedAtWeld = false;
-	Scene.Slot->OnWeld = [&Scene, &bAlignedAtWeld]()
+	Scene.Slot->OnWeld = [&Scene, &bAlignedAtWeld, &StartActor]()
 	{
 		bAlignedAtWeld = Scene.Point->GetComponentLocation().Equals(Scene.Slot->GetComponentLocation(), 0.001) &&
 			Scene.Point->GetComponentQuat().Equals(Scene.Slot->GetComponentQuat(), 0.001) &&
-			Scene.Item->GetActorScale3D().Equals(FVector(Scene.Slot->ScaleRatio), 0.001);
+			Scene.Item->GetActorScale3D().Equals(StartActor.GetScale3D() * Scene.Slot->ScaleRatio, 0.001);
 	};
 	Scene.Item->Tick(1.f);
 	TestTrue(TEXT("Weld sees the grip already aligned in position, rotation, and actor scale"), bAlignedAtWeld);
@@ -327,8 +417,11 @@ bool FHandWeldTest::RunTest(const FString& Parameters)
 
 	TArray<UPhysicsConstraintComponent*> Constraints;
 	Scene.Player->GetComponents(Constraints);
-	if (!TestEqual(TEXT("Hand prepares a weld and a collision constraint"), Constraints.Num(), 2))
+	if (!TestEqual(TEXT("Hand only owns its grip constraint"), Constraints.Num(), 1))
 		return false;
+	TArray<UPhysicsConstraintComponent*> ItemConstraints;
+	Scene.Item->GetComponents(ItemConstraints);
+	Constraints.Append(ItemConstraints);
 	UPhysicsConstraintComponent* Constraint = nullptr;
 	UPhysicsConstraintComponent* CollisionConstraint = nullptr;
 	UPrimitiveComponent* FirstBody;
@@ -348,7 +441,7 @@ bool FHandWeldTest::RunTest(const FString& Parameters)
 		return false;
 	CollisionConstraint->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
 	TestTrue(TEXT("Capsule joint connects the held item"), SecondBody == Scene.Body);
-	TestTrue(TEXT("Capsule joint is attached under the physical hand"), CollisionConstraint->GetAttachParent() == PhysicalHand);
+	TestTrue(TEXT("Item owns capsule collision exclusion"), CollisionConstraint->GetOwner() == Scene.Item);
 	TestTrue(TEXT("Capsule collision joint is active"), CollisionConstraint->ConstraintInstance.IsValidConstraintInstance());
 	TestTrue(TEXT("Collision between capsule and held item is disabled"), CollisionConstraint->ConstraintInstance.IsCollisionDisabled());
 	TestEqual(TEXT("Capsule joint leaves X free"), CollisionConstraint->ConstraintInstance.GetLinearXMotion(), LCM_Free);
@@ -403,19 +496,21 @@ bool FHandWeldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Gravity returns after release"), Scene.Body->IsGravityEnabled());
 	TestTrue(TEXT("The actual hand binding is free after release"), Hand->IsHandFree());
 	TestFalse(TEXT("The constraint is terminated after release"), Constraint->ConstraintInstance.IsValidConstraintInstance());
-	TestFalse(TEXT("Release terminates the capsule collision joint"), CollisionConstraint->ConstraintInstance.IsValidConstraintInstance());
-	CollisionConstraint->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
-	TestNull(TEXT("Release clears the capsule joint item endpoint"), SecondBody);
+	TestFalse(TEXT("Release destroys the capsule collision joint"), IsValid(CollisionConstraint));
 	Constraint->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
 	TestNull(TEXT("Release clears the second endpoint without attaching to the world"), SecondBody);
 	Scene.Point->Attach(Hand);
 	Scene.Item->Tick(3.f);
 	TestTrue(TEXT("The same prepared constraint supports another grab"), Hand->IsWeldedTo(Scene.Point));
+	Scene.Item->GetComponents(ItemConstraints);
+	if (!TestEqual(TEXT("Another grab recreates one item-owned exclusion"), ItemConstraints.Num(), 1))
+		return false;
+	CollisionConstraint = ItemConstraints[0];
 	TestTrue(TEXT("Another grab recreates capsule collision filtering"), CollisionConstraint->ConstraintInstance.IsValidConstraintInstance());
 	Hand->DestroyComponent();
-	TestFalse(TEXT("Destroying the hand destroys its capsule constraint"), IsValid(CollisionConstraint));
 	TestTrue(TEXT("Destroying the hand immediately restores gravity"), Scene.Body->IsGravityEnabled());
 	Scene.Item->Tick(0.f);
+	TestFalse(TEXT("Item validation removes destroyed hand collision exclusion"), IsValid(CollisionConstraint));
 	TestFalse(TEXT("The actor clears a destroyed hand binding"), Scene.Item->IsAttached());
 	return true;
 }
@@ -827,7 +922,7 @@ bool FInstantPrimaryAttachmentTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Instant primary is aligned before Weld returns"),
 			Scene.Point->GetPointLocation().Equals(InitialSlot.GetLocation(), 0.001)
 			&& Scene.Point->GetPointTransform().GetRotation().Equals(InitialSlot.GetRotation(), 0.001));
-		TestTrue(TEXT("Instant primary applies player scale rather than slot scale"), Scene.Item->GetActorScale3D().Equals(FVector(1.5), 0.001));
+		TestTrue(TEXT("Instant primary multiplies authored scale by player ratio"), Scene.Item->GetActorScale3D().Equals(FVector(0.75, 1.25, 1.5) * Hand->ScaleRatio, 0.001));
 		TestTrue(TEXT("Instant primary never teleports the physical hand"), PhysicalHand->GetComponentTransform().Equals(InitialHand));
 	};
 	Scene.Point->Attach(Hand, true);
