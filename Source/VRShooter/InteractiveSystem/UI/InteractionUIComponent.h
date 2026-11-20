@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Fonts/SlateFontInfo.h"
+#include "Internationalization/Text.h"
 #include "UObject/WeakInterfacePtr.h"
 #include "InteractiveSystem/Interface/InteractablePoint.h"
 #include "InteractionUIComponent.generated.h"
@@ -21,6 +22,7 @@ class SBox;
 class SScaleBox;
 
 namespace InteractionUILayout { struct FLayout; }
+struct FInventoryLeashSettings;
 
 /** Local VR callout using a supplied target or the hand's cached selection; never searches or grabs. */
 UCLASS(ClassGroup=(Interaction), Blueprintable, meta=(BlueprintSpawnableComponent))
@@ -124,6 +126,9 @@ public:
 	int32 SortPriority = 10000;
 
 protected:
+	void ApplyLeashSettings(const FInventoryLeashSettings& Settings);
+	bool IsLocalView() const;
+
 	/** Presentation variants override only the joint layout; selection and rendering stay shared. */
 	virtual bool BuildCalloutLayout(const FVector& LocalPoint, const FVector2D& DesiredSize,
 		InteractablePointHand Hand, float DeltaTime, InteractionUILayout::FLayout& Layout);
@@ -133,7 +138,8 @@ protected:
 	virtual void OnUnregister() override;
 
 private:
-	bool IsLocalView() const;
+	bool TryShowPointHighlight(const IInteractablePoint& Point);
+	void UpdateCallout(const IInteractablePoint& Point, float DeltaTime);
 	bool IsTargetInView(const IInteractablePoint* Point) const;
 	void ReleasePointHighlight();
 	TWeakObjectPtr<UInteractionPointWidgetComponent> ActivePointWidget;
@@ -151,7 +157,10 @@ private:
 	TSharedPtr<STextBlock> LabelText;
 	TSharedPtr<SBox> LabelContent;
 	TSharedPtr<SScaleBox> LabelScaleBox;
-	double CachedSpacePadding = -1.;
+	TOptional<FVector2D> CachedLabelSize;
+	FTextSnapshot MeasuredLabelText;
+	float MeasuredLabelPaddingSpaces = 0.f;
+	uint16 MeasuredTextRevision = 0;
 	int32 SelectedAnchor = INDEX_NONE;
 	bool bCalloutVisible = false;
 	bool bReportedMaterialError = false;

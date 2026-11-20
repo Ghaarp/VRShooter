@@ -72,7 +72,19 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Input|Actions")
 	UInputAction* RightGrabAction = nullptr;
 
-	// Shared analog grip threshold for both hands, on a scale from 0 to 1.
+	UPROPERTY()
+	TObjectPtr<UInputAction> LeftTriggerAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RightTriggerAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> LeftReloadAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RightReloadAction;
+
+	// Shared analog threshold for grips and triggers, on a scale from 0 to 1.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input|Settings", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	float GrabThreshold = 0.8f;
 
@@ -110,6 +122,9 @@ private:
 	// Functions ----------------------------------------
 	void Turn(const FInputActionValue& Value);
 	void HandleGrabInput(const FInputActionValue& Value, InteractablePointHand Hand);
+	void HandleActionInput(const FInputActionValue& Value, InteractablePointHand Hand);
+	void ResetActionInput(InteractablePointHand Hand);
+	void HandleReloadInput(InteractablePointHand Hand);
 	void ResetGrabInput(InteractablePointHand Hand);
 	void Grab(InteractablePointHand Hand);
 	void Release(InteractablePointHand Hand);

@@ -7,6 +7,8 @@
 #include "Components/CapsuleComponent.h"
 #include "Tests/InventoryTestTypes.h"
 #include "UObject/UnrealType.h"
+#include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
+#include "Camera/CameraComponent.h"
 
 namespace
 {
@@ -54,6 +56,124 @@ struct FInventoryWorld
 		Item->Outer->ReconcileAttachment();
 	}
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryCalloutTest, "VRShooter.Interaction.UI.InventorySlots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInventoryCalloutTest::RunTest(const FString& Parameters)
+{
+	FInventoryWorld Scene;
+	Scene.Player->Hand->Activate();
+	UCameraComponent* Camera = NewObject<UCameraComponent>(Scene.Player);
+	Scene.Player->AddInstanceComponent(Camera);
+	Camera->SetupAttachment(Scene.Player->GetRootComponent());
+	Camera->RegisterComponent();
+	Camera->SetWorldLocation(Scene.Player->Inventory->GetPointLocation() - FVector(200., 0., 0.));
+	UHandSlot* OtherHand = NewObject<UHandSlot>(Scene.Player);
+	Scene.Player->AddInstanceComponent(OtherHand);
+	OtherHand->SetupAttachment(Scene.Player->GetRootComponent());
+	OtherHand->SetPointType(InteractablePointType::Hand);
+	OtherHand->SetPointHand(InteractablePointHand::Right);
+	OtherHand->SetPhysicalHand(Scene.Player->HandBody);
+	OtherHand->RegisterComponent();
+	OtherHand->Activate();
+	OtherHand->SetWorldLocation(FVector(10000., 0., 0.));
+	TArray<UInventorySlot*> Slots = {Scene.Player->Inventory};
+	TArray<UInventoryInteractionUIComponent*> Callouts;
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		if (Index > 0)
+		{
+			UInventorySlot* Slot = NewObject<UInventorySlot>(Scene.Player);
+			Scene.Player->AddInstanceComponent(Slot);
+			Slot->SetupAttachment(Scene.Player->GetRootComponent());
+			Slot->RegisterComponent();
+			Slot->SetWorldLocation(Scene.Player->Inventory->GetPointLocation() + FVector(3., 4., 5.) * Index);
+			Slots.Add(Slot);
+		}
+		UInventoryInteractionUIComponent* UI = NewObject<UInventoryInteractionUIComponent>(Scene.Player);
+		Scene.Player->AddInstanceComponent(UI);
+		UI->RegisterComponent();
+		UI->SlotAnchor = static_cast<EInventoryUIAnchor>(Index);
+		UI->InitializeSlot(Slots[Index], Camera);
+		Callouts.Add(UI);
+	}
+	auto Tick = [&]()
+	{
+		for (UInventoryInteractionUIComponent* UI : Callouts)
+			UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
+	};
+	Scene.Player->Hand->SetWorldLocation(Scene.Player->Inventory->GetPointLocation());
+	Tick();
+	for (UInventoryInteractionUIComponent* UI : Callouts)
+		TestFalse(TEXT("Empty hand cannot activate an empty inventory slot"), UI->IsCalloutVisible());
+	Scene.Player->Hand->RequestInteraction(Scene.Item->Grip);
+	Tick();
+	for (UInventoryInteractionUIComponent* UI : Callouts)
+		TestFalse(TEXT("Pending hand attachment cannot activate a deposit leash"), UI->IsCalloutVisible());
+	Scene.Item->Tick(3.f);
+	Scene.Item->Grip->ReconcileAttachment();
+	const uint32 Revision = Scene.Player->Hand->GetRequestRevision();
+	Tick();
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		TestTrue(TEXT("Every compatible nearby slot has its own active deposit leash"), Callouts[Index]->IsCalloutVisible());
+		TestEqual(TEXT("Each slot keeps its assigned quadrant"), Callouts[Index]->GetSelectedAnchorIndex(), Index);
+	}
+	TestEqual(TEXT("UI eligibility checks do not issue gameplay requests"), Scene.Player->Hand->GetRequestRevision(), Revision);
+	UInteractionPoint* SecondGrip = NewObject<UInteractionPoint>(Scene.Item);
+	Scene.Item->AddInstanceComponent(SecondGrip);
+	SecondGrip->SetupAttachment(Scene.Item->GetRootComponent());
+	SecondGrip->SetPointType(InteractablePointType::Hand);
+	SecondGrip->RegisterComponent();
+	OtherHand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(SecondGrip), true);
+	TestTrue(TEXT("The fixture establishes a second confirmed hand grip"), OtherHand->IsWeldedTo(SecondGrip));
+	Tick();
+	for (UInventoryInteractionUIComponent* UI : Callouts)
+		TestFalse(TEXT("An item still held by both hands cannot be stored"), UI->IsCalloutVisible());
+	OtherHand->ForceRelease();
+	Slots[1]->SetInteractionRange(0.f);
+	Tick();
+	TestFalse(TEXT("Disabled range hides just that slot"), Callouts[1]->IsCalloutVisible());
+	Slots[1]->SetInteractionRange(64.f);
+	Scene.Item->Outer->SetPointType(InteractablePointType::Hand);
+	Tick();
+	for (UInventoryInteractionUIComponent* UI : Callouts)
+		TestFalse(TEXT("Incompatible held item has no deposit leash"), UI->IsCalloutVisible());
+	Scene.Item->Outer->SetPointType(InteractablePointType::Outer);
+	Scene.Item->InteractionDisplayName = FText::FromString(TEXT("Stored test item"));
+	Scene.ReleaseTo(Scene.Player->Inventory);
+	Tick();
+	TestFalse(TEXT("A pending store cannot be extracted"), Callouts[0]->IsCalloutVisible());
+	Scene.FinishStore();
+	Tick();
+	TestTrue(TEXT("Free hand activates the occupied slot for extraction"), Callouts[0]->IsCalloutVisible());
+	TestTrue(TEXT("Occupied slot uses its stored MainPoint's item name"), Callouts[0]->ResolveTargetText(Slots[0]).EqualTo(Scene.Item->InteractionDisplayName));
+	for (int32 Index = 1; Index < 4; ++Index)
+		TestFalse(TEXT("Other empty slots remain hidden"), Callouts[Index]->IsCalloutVisible());
+	OtherHand->SetWorldLocation(Slots[0]->GetPointLocation());
+	Tick();
+	int32 VisibleSlots = 0;
+	for (UInventoryInteractionUIComponent* UI : Callouts)
+		VisibleSlots += UI->IsCalloutVisible() ? 1 : 0;
+	TestEqual(TEXT("Two eligible hands still show just one leash for the occupied slot"), VisibleSlots, 1);
+	OtherHand->SetWorldLocation(FVector(10000., 0., 0.));
+	Scene.Player->Hand->SetWorldLocation(FVector(10000., 0., 0.));
+	Tick();
+	TestFalse(TEXT("Leaving range hides the extraction leash"), Callouts[0]->IsCalloutVisible());
+	OtherHand->SetWorldLocation(Slots[0]->GetPointLocation());
+	Tick();
+	TestTrue(TEXT("The other hand can activate the same slot"), Callouts[0]->IsCalloutVisible());
+	TestEqual(TEXT("Changing hands cannot move a slot to another quadrant"), Callouts[0]->GetSelectedAnchorIndex(), 0);
+	OtherHand->Deactivate();
+	Tick();
+	TestFalse(TEXT("Inactive hands cannot activate the slot"), Callouts[0]->IsCalloutVisible());
+	OtherHand->Activate();
+	CastChecked<APlayerController>(Scene.Player->GetController())->UnPossess();
+	Tick();
+	TestFalse(TEXT("Remote or unpossessed pawn representations do not render inventory leashes"), Callouts[0]->IsCalloutVisible());
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryAttachmentTest, "VRShooter.Interaction.Inventory.Attachment",
@@ -108,8 +228,9 @@ bool FInventoryTransferTest::RunTest(const FString& Parameters)
 	Scene.Player->Hand->Release();
 	TestNull(TEXT("Release clears the source request"), Scene.Player->Hand->GetRequestedInteractionPoint());
 	TestTrue(TEXT("Release selects the Outer point of the held item"), Scene.Player->Inventory->GetRequestedInteractionPoint() == Scene.Item->Outer);
-	Scene.FinishStore();
-	TestTrue(TEXT("Store completes a real engine attachment"), Scene.Player->Inventory->IsWeldedTo(Scene.Item->Outer));
+	TestTrue(TEXT("Release requests instant Outer attachment"), Scene.Item->Outer->GetAttachmentState().bIsInstant);
+	TestTrue(TEXT("Store completes a real engine attachment before the next tick"),
+		Scene.Player->Inventory->IsWeldedTo(Scene.Item->Outer) && !Scene.Item->IsAttaching());
 	const uint32 StoredOwnership = Scene.Item->Outer->GetAttachmentState().OwnershipId;
 	Scene.Player->Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
 	Scene.Player->Hand->Grab();
@@ -281,6 +402,7 @@ bool FInventoryReplicationOrderTest::RunTest(const FString& Parameters)
 			++State->AttachmentId;
 			State->OwnershipId = Ownership;
 			State->MasterPoint = Slot;
+			State->BindingActor = CastChecked<AInteractableActor>(Point->GetOwner());
 			State->IsWeld = true;
 			*Request->ContainerPtrToValuePtr<TScriptInterface<IInteractableSlavePoint>>(Slot) = TScriptInterface<IInteractableSlavePoint>(Point);
 			Point->ReconcileAttachment();

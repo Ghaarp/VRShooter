@@ -22,6 +22,9 @@
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "DrawDebugHelpers.h"
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
+#include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
+#include "InteractiveSystem/Player/Component/InventorySlot.h"
+#include "InteractiveSystem/Physics/ChaosCollisionIgnoreSubsystem.h"
 
 AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	: ABasicPlayer(ObjectInitializer
@@ -50,16 +53,14 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	LeftMotionControllerPosition = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("LeftControllerPhysicsPoint"));
 	LeftConstraint = CreateDefaultSubobject<UPhysicsConstraintComponent>(TEXT("LeftControllerPhysicsConstraint"));
 	LeftMotionControllerSimulated = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("LeftHandSimulated")); 
-	LeftDisableCapsuleCollision = CreateDefaultSubobject<UPhysicsConstraintComponent>(TEXT("LeftDisableCapsuleCollision"));
 
 	RightMotionController = CreateDefaultSubobject<UMotionControllerComponent>(TEXT("RightController"));
 	RightMotionControllerPosition = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RightControllerPhysicsPoint"));
 	RightConstraint = CreateDefaultSubobject<UPhysicsConstraintComponent>(TEXT("RightControllerPhysicsConstraint"));
 	RightMotionControllerSimulated = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RightHandSimulated"));
-	RightDisableCapsuleCollision = CreateDefaultSubobject<UPhysicsConstraintComponent>(TEXT("RightDisableCapsuleCollision"));
 
-	LeftHand = InitPhysicsBasedHand(FXRMotionControllerBase::LeftHandSourceId, LeftMotionController, LeftMotionControllerPosition, LeftConstraint, LeftMotionControllerSimulated, LeftDisableCapsuleCollision, GetCapsuleComponent());
-	RightHand = InitPhysicsBasedHand(FXRMotionControllerBase::RightHandSourceId, RightMotionController, RightMotionControllerPosition, RightConstraint, RightMotionControllerSimulated, RightDisableCapsuleCollision, GetCapsuleComponent());
+	LeftHand = InitPhysicsBasedHand(FXRMotionControllerBase::LeftHandSourceId, LeftMotionController, LeftMotionControllerPosition, LeftConstraint, LeftMotionControllerSimulated, GetCapsuleComponent());
+	RightHand = InitPhysicsBasedHand(FXRMotionControllerBase::RightHandSourceId, RightMotionController, RightMotionControllerPosition, RightConstraint, RightMotionControllerSimulated, GetCapsuleComponent());
 
 	CreateHandSlot(LeftHandSlot, TEXT("Left hand slot"), InteractablePointHand::Left, LeftMotionControllerSimulated);
 	CreateHandSlot(RightHandSlot, TEXT("Right hand slot"), InteractablePointHand::Right, RightMotionControllerSimulated);
@@ -68,6 +69,14 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	RightInteractionUI = CreateDefaultSubobject<UInteractionUIComponent>(TEXT("RightInteractionUI"));
 	LeftInteractionUI->bFollowHandSelection = true;
 	RightInteractionUI->bFollowHandSelection = true;
+	LeftSpineInteractionUI = CreateDefaultSubobject<UInventoryInteractionUIComponent>(TEXT("LeftSpineInteractionUI"));
+	RightSpineInteractionUI = CreateDefaultSubobject<UInventoryInteractionUIComponent>(TEXT("RightSpineInteractionUI"));
+	LeftBeltInteractionUI = CreateDefaultSubobject<UInventoryInteractionUIComponent>(TEXT("LeftBeltInteractionUI"));
+	RightBeltInteractionUI = CreateDefaultSubobject<UInventoryInteractionUIComponent>(TEXT("RightBeltInteractionUI"));
+	LeftSpineInteractionUI->SlotAnchor = EInventoryUIAnchor::LeftSpine;
+	RightSpineInteractionUI->SlotAnchor = EInventoryUIAnchor::RightSpine;
+	LeftBeltInteractionUI->SlotAnchor = EInventoryUIAnchor::LeftBelt;
+	RightBeltInteractionUI->SlotAnchor = EInventoryUIAnchor::RightBelt;
 }
 
 void AVRPlayer::Tick(float DeltaTime)
@@ -107,7 +116,7 @@ void AVRPlayer::CreateHandSlot(TObjectPtr<UHandSlot>& Slot, FName SlotName,
 	Slot->SetPointHand(Hand);
 	Slot->SetPhysicalHand(SimulatedHand);
 	Slot->SetAutoActivate(true);
-	Slot->SetupAttachment(FullBodyMesh);
+	Slot->SetupAttachment(SimulatedHand);
 }
 
 FPhysicsBasedHand AVRPlayer::InitPhysicsBasedHand( 
@@ -116,11 +125,10 @@ FPhysicsBasedHand AVRPlayer::InitPhysicsBasedHand(
 	UStaticMeshComponent* MotionControllerPosition, 
 	UPhysicsConstraintComponent* Constraint, 
 	UStaticMeshComponent* MotionControllerSimulated,
-	UPhysicsConstraintComponent* DisableCapsuleCollision,
 	UCapsuleComponent* Capsule)
 {
 
-	FPhysicsBasedHand Result(MotionController, MotionControllerPosition, Constraint, MotionControllerSimulated, DisableCapsuleCollision, Capsule);
+	FPhysicsBasedHand Result(MotionController, MotionControllerPosition, Constraint, MotionControllerSimulated, Capsule);
 
 	Result.MotionController->SetupAttachment(VROrigin);
 	Result.MotionController->MotionSource = MotionSource;
@@ -151,17 +159,6 @@ FPhysicsBasedHand AVRPlayer::InitPhysicsBasedHand(
 	Result.Constraint->SetAngularVelocityTarget(FVector::ZeroVector);
 	Result.Constraint->SetAngularDriveParams(7000.f, 1000.f, 0.f);
 
-	Result.DisableCapsuleCollision->SetupAttachment(Result.MotionController);
-	Result.DisableCapsuleCollision->SetLinearXLimit(ELinearConstraintMotion::LCM_Free, 0.f);
-	Result.DisableCapsuleCollision->SetLinearYLimit(ELinearConstraintMotion::LCM_Free, 0.f);
-	Result.DisableCapsuleCollision->SetLinearZLimit(ELinearConstraintMotion::LCM_Free, 0.f);
-
-	Result.DisableCapsuleCollision->SetAngularSwing1Limit(EAngularConstraintMotion::ACM_Free, 0.f);
-	Result.DisableCapsuleCollision->SetAngularSwing2Limit(EAngularConstraintMotion::ACM_Free, 0.f);
-	Result.DisableCapsuleCollision->SetAngularTwistLimit(EAngularConstraintMotion::ACM_Free, 0.f);
-
-	Result.DisableCapsuleCollision->SetLinearPositionDrive(false, false, false);
-
 	return Result;
 }
 
@@ -173,8 +170,9 @@ void FPhysicsBasedHand::SetupPhysicsSettings()
 	MotionControllerSimulated->SetMassOverrideInKg(NAME_None, 1.f, true);
 	MotionControllerSimulated->BodyInstance.bUseCCD = true;
 
-	DisableCapsuleCollision->SetConstrainedComponents(Capsule, NAME_None, MotionControllerSimulated, NAME_None);
-	DisableCapsuleCollision->SetDisableCollision(true);
+	if (UWorld* World = MotionControllerSimulated->GetWorld())
+		if (UChaosCollisionIgnoreSubsystem* Registry = World->GetSubsystem<UChaosCollisionIgnoreSubsystem>())
+			Registry->SetIgnored(MotionControllerSimulated->GetOwner(), Capsule, MotionControllerSimulated, true);
 
 	Constraint->SetConstrainedComponents(MotionControllerPosition, NAME_None, MotionControllerSimulated, NAME_None);
 	Constraint->SetDisableCollision(true);
@@ -299,6 +297,18 @@ void AVRPlayer::BeginPlay()
 	RightHand.SetupPhysicsSettings();
 	LeftInteractionUI->Initialize(LeftHandSlot, CameraComponent);
 	RightInteractionUI->Initialize(RightHandSlot, CameraComponent);
+	LeftSpineInteractionUI->InitializeSlot(LeftSpineSlot, CameraComponent);
+	RightSpineInteractionUI->InitializeSlot(RightSpineSlot, CameraComponent);
+	LeftBeltInteractionUI->InitializeSlot(LeftBeltSlot, CameraComponent);
+	RightBeltInteractionUI->InitializeSlot(RightBeltSlot, CameraComponent);
+}
+
+void AVRPlayer::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWorld* World = GetWorld())
+		if (UChaosCollisionIgnoreSubsystem* Registry = World->GetSubsystem<UChaosCollisionIgnoreSubsystem>())
+			Registry->RemoveOwner(this);
+	Super::EndPlay(EndPlayReason);
 }
 
 // Called to bind functionality to input

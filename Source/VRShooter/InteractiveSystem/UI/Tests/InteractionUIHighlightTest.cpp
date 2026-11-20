@@ -5,6 +5,7 @@
 #include "InteractiveSystem/UI/InteractionPointWidgetComponent.h"
 #include "InteractiveSystem/UI/ItemHighlightBase.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Common/Enums.h"
 #include "Camera/CameraComponent.h"
 #include "Components/TextBlock.h"
 #include "Components/StaticMeshComponent.h"
@@ -97,10 +98,23 @@ bool FInteractionUIHighlightTest::RunTest(const FString& Parameters)
 		AActor* AssetItem = World->SpawnActor<AActor>(Class);
 		TInlineComponentArray<UInteractionPoint*> Points(AssetItem);
 		TInlineComponentArray<UInteractionPointWidgetComponent*> Highlights(AssetItem);
-		TestEqual(TEXT("Each authored point has one highlight component"), Points.Num(), Highlights.Num());
+		const bool bStick = Class->GetFName() == TEXT("BP_TwoHandStick_C");
+		TestEqual(TEXT("Authored fixture retains all interaction points"), Points.Num(), bStick ? 3 : 1);
+		TestEqual(TEXT("Each authored hand grip has one highlight component"), Highlights.Num(), bStick ? 2 : 1);
+		for (UInteractionPointWidgetComponent* AssetHighlight : Highlights)
+			TestTrue(TEXT("Every authored highlight belongs directly to an item point"), Points.Contains(AssetHighlight->GetInteractionPoint()));
 		TSet<UUserWidget*> Instances;
+		int32 InventoryPointCount = 0;
 		for (UInteractionPoint* AssetPoint : Points)
 		{
+			const bool bInventoryOnly = bStick && AssetPoint->GetFName() == TEXT("InventoryOuter");
+			if (bInventoryOnly)
+			{
+				++InventoryPointCount;
+				TestEqual(TEXT("The unhighlighted storage point remains inventory-only"), AssetPoint->GetInteractablePointType(), InteractablePointType::Outer);
+			}
+			else
+				TestEqual(TEXT("Highlighted authored points remain hand grips"), AssetPoint->GetInteractablePointType(), InteractablePointType::Hand);
 			int32 Matching = 0;
 			for (UInteractionPointWidgetComponent* AssetHighlight : Highlights)
 				if (AssetHighlight->GetInteractionPoint() == AssetPoint)
@@ -113,8 +127,9 @@ bool FInteractionUIHighlightTest::RunTest(const FString& Parameters)
 					Instances.Add(Instance);
 					AssetHighlight->ReleaseHighlight(Left);
 				}
-			TestEqual(TEXT("Highlight is attached to its own point"), Matching, 1);
+			TestEqual(TEXT("Only the explicit inventory-only point omits a highlight"), Matching, bInventoryOnly ? 0 : 1);
 		}
+		TestEqual(TEXT("The stick retains its separate inventory-only point"), InventoryPointCount, bStick ? 1 : 0);
 		AssetItem->Destroy();
 	}
 	Player->Destroy();

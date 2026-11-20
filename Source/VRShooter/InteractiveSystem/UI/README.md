@@ -1,12 +1,16 @@
 # Interaction UI
 
-Updated: 2026-11-12. Native selection uses the original two-anchor Leash and per-point Price Tags.
+Native UI uses four inventory-slot Leashes and per-point Price Tags.
 
 ## Integration
 
 `AVRPlayer` creates `LeftInteractionUI` and `RightInteractionUI` as native `UInteractionUIComponent` instances inherited by existing player Blueprints. Their reflected properties retain the `UInteractionUIComponent` base type and the original subobject names, preserving existing settings and Blueprint references. BeginPlay initializes each with its hand slot and player camera. No Blueprint graph changes are required.
 
-Both enable `bFollowHandSelection`: after the hand and camera ticks, the UI reads `UHandSlot::GetCachedInteractionResult()`. It never performs another selection query or changes interaction requests. Free hands show the selected item; occupied hands show the compatible inventory destination selected by the existing system. Missing selection, inactive/unticked hands, disabled/destroyed targets and nonlocal views hide the callout. The left hand always uses the left fixed anchor; the right hand always uses the right fixed anchor.
+Both retain `bFollowHandSelection` and consume the hand selection cache only for item Price Tags. They never draw item or inventory fallback lines in automatic mode. Offscreen items and points without highlights produce no item Leash.
+
+`AVRPlayer` also creates four `UInventoryInteractionUIComponent` instances: LeftSpineInteractionUI, RightSpineInteractionUI, LeftBeltInteractionUI and RightBeltInteractionUI. BeginPlay binds each to its matching native InventorySlot and the camera. Each slot owns one Leash shared by both hands; the component tests current hand eligibility rather than following only the nearest cached selection. Multiple nearby eligible slots can show simultaneously.
+
+Eligibility uses `UHandSlot::CanUseInventorySlot`: existing owner, range, item compatibility and extraction rules plus a confirmed local grip for deposit and no other grips/reservations on the held item. A free hand cannot activate an empty slot. Pending grabs/stores, inactive hands, out-of-range targets and nonlocal views do not show a Leash. UI checks issue no gameplay requests and do not change selection; Grab/Release still use the normal selected slot.
 
 Stored items expose their owner's occupied inventory slot to a free hand, rather than exposing item points. Selection uses the slot's position and InteractionRange; the callout starts at the slot and resolves its text from the stored actor's explicitly marked MainPoint. Grab extracts that MainPoint with instant attachment. Missing, inactive, zero-range or hand-incompatible MainPoints disable extraction. Other players cannot select the slot, and direct point reservations on stored items are rejected for all players. Server extraction validates hand/source revisions, the stored attachment ID and current MainPoint before releasing inventory. As with other Grab requests, server admission does not validate distance.
 
@@ -19,37 +23,51 @@ InteractionUI->Initialize(HandSlot, Camera);
 InteractionUI->SetTarget(Result.Point, ItemDisplayName);
 ```
 
-Initialize installs tick prerequisites. Manual SetTarget keeps its weak target until replaced or cleared; SetTargetObject is available in Blueprint. In automatic mode the hand cache replaces manual submissions on the next tick. Appearance and OverlayMaterial can be configured separately on each player UI component.
+Initialize installs tick prerequisites. Manual SetTarget keeps its weak target until replaced or cleared; SetTargetObject is available in Blueprint. In automatic mode the hand cache replaces manual submissions on the next tick. Manual standalone components retain individual appearance settings. Native inventory Leashes read one shared configuration from the VRPlayer.
 
 ## Per-point highlights
 
-Attach one `UInteractionPointWidgetComponent` directly beneath every `UInteractionPoint` in the interactable actor Blueprint. Each component creates its own `UUI_ItemHighlightBase` instance; animation, opacity and timeout state belong to that point, rather than to a hand or a shared player widget. `BP_Cube` has one such component; `BP_TwoHandStick` has three (GripLower, GripUpper and InventoryOuter). They use `/Game/UI/WBP_ItemHighlight`. `Scripts/ConfigurePointWidgets.py` configures these assets idempotently and saves only the named packages.
+Attach a `UInteractionPointWidgetComponent` directly beneath each interaction point that should have a Price Tag. Inventory/Outer points can omit it. Each component creates its own `UUI_ItemHighlightBase` instance; animation, opacity and timeout state belong to that point. BP_Cube uses the authored `/Game/UI/UW_ItemHighlight`; BP_TwoHandStick currently has highlights on GripLower and GripUpper only.
 
 For the selected target, `UInteractionUIComponent` checks the item's mesh bounds against the camera frustum before updating visuals. Non-colliding meshes count; widget bounds do not. XR uses the stereo device's per-eye projections and view offsets: intersection with either eye is sufficient. Desktop uses the camera FOV and viewport aspect ratio. A 2 cm exit margin reduces switching at the boundary. This is a game-thread geometric check, with no obstacle traces, occlusion queries or render-time late-update guarantee.
 
 - In view: request that point's highlight, face it toward the local camera, and hide the player's line UI.
-- Outside view: release the highlight and show the existing hand-fixed line callout. Behind-camera targets use a finite side-directed connector on the UI plane instead of projecting through negative depth.
-- Points without a configured highlight, custom interface targets and inventory-slot targets keep the existing line UI. A stored item's selected target is an InventorySlot, not its item's InteractionPoint.
+- Outside view: release the highlight; automatic hand UI does not draw an item Leash.
+- Inventory targets are handled by their dedicated slot Leashes, not the two hand UI components. A stored item's target is its InventorySlot.
+- Standalone components in manual mode retain the original line API for compatibility. All connectors use the actual target world position, including behind the camera; only their joints and labels occupy the camera-relative UI plane.
 
-Highlight requests are tracked per UI source. Releasing one hand does not hide a point still selected by another. Clearing/replacing a target, deactivation, reinitialization and teardown release that source; destroyed sources are pruned. Released highlights animate out while the line UI appears.
+Highlight requests are tracked per UI source. Releasing one hand does not hide a point still selected by another. Clearing/replacing a target, deactivation, reinitialization and teardown release that source; destroyed sources are pruned. Released highlights animate out normally; item fallback lines do not appear.
 
 The highlight reads `UInteractionPoint::GetInteractionDisplayName()` on refresh, preserving localized `FText`, point overrides and actor-name fallback. The old `UpdateItemName(FName)` entry point remains available. `ItemName` and `ShowAnimation` bindings are optional: authored designer widgets can supply them; the default supplies a compact native text panel and an opacity fade at `AnimSpeedMultiplier`. Show/hide can reverse an authored animation during transitions. Component offset, scale, draw size and widget class are editable per point in the actor Blueprint. Presentation is local and does not change selection or replication.
 
-## Two-anchor Leash
+## Four inventory Leashes
 
-The Leash uses the original fixed left/right joints. The arc component, angular smoothing and arc layout helpers have been removed. A class redirect maps saved ArcInteractionUIComponent references to InteractionUIComponent, preserving inherited settings and the original player subobject names without resaving assets.
+Each slot has a fixed diagonal point on a camera-relative circle:
+
+| | Left | Right |
+| --- | --- | --- |
+| Upper | LeftSpineSlot | RightSpineSlot |
+| Lower | LeftBeltSlot | RightBeltSlot |
+
+`SlotAnchor` fixes the quadrant independently of which hand is eligible. Edit **VRPlayer / VRSettings / Inventory Leashes / Inventory Leash Settings** once for all four components. The Blueprint-writable `FInventoryLeashSettings` contains plane distance, circle radius/percentage, safe angles, label width/height/font/padding/gap, line thickness/percentage/color, label resolution, overlay material and sort priority.
+
+`SlotAnchorRadius` is 25 physical centimeters by default and is multiplied by `AnchorRadiusPercent`. The diagonal offsets are radius / sqrt(2). Safe fitting reduces one common radius rather than producing an ellipse, reserving maximum label dimensions so item-name changes do not move anchors. Components synchronize from their owning VRPlayer each update, including runtime Blueprint changes. Font/material changes rebuild cached Slate/material visuals. Duplicate component categories are hidden; old reflected fields remain for compatibility and non-VR standalone use. The two hand Price Tag sources and authored item widgets are unaffected.
+
+The connector starts at the inventory slot's actual world location. Labels and underlines extend outward on their slot's side. A stored slot displays the stored MainPoint's name; an empty compatible destination uses the slot's display name. Both hands share one presentation per slot.
+
+The old arc implementation remains removed, with its saved class references redirected to the original base component. The original two-anchor layout remains available only to manual base-component callers.
 
 ## Layout and rendering
 
-- Only two camera-relative anchors remain: horizontally left and right of view center at the same height. The calling hand fixes both the anchor and label direction; moving a target across the center never changes sides. Manual callers without a hand use the right anchor. Anchor indices remain 0 = right and 1 = left.
-- `AnchorRadiusPercent` scales the original horizontal radius (`AnchorRadii.X`, default 25 cm): 100 preserves it, 50 halves it. The safe cone still caps the effective radius. Reserving the maximum configured label footprint keeps anchor positions independent of item-name width. Legacy AnchorCount, AnchorDirections and AnchorSwitchThreshold remain for serialized/Blueprint compatibility but are ignored and hidden from component settings.
+- Inventory anchor indices are 0 = left spine, 1 = right spine, 2 = left belt, 3 = right belt. The legacy manual layout keeps its two horizontal hand anchors.
+- `AnchorRadiusPercent` scales SlotAnchorRadius for inventory UI and AnchorRadii.X for manual legacy UI. The safe cone caps the effective radius. Legacy AnchorCount, AnchorDirections and AnchorSwitchThreshold remain for serialized/Blueprint compatibility but are ignored.
 - `LineThicknessPercent` scales both line diameters together: 100 preserves the original `LineThickness` (default 0.15 cm), 200 doubles it. Base centimeter values remain available under advanced settings; the percentage controls are editable and Blueprint-writable.
 - Slate measures shaped text and font-space padding. LabelPaddingSpaces defaults to one per end; underline length matches the padded footprint. LabelHeight sets physical height, LabelWidth caps padded width, and LabelResolution controls render-target resolution. Long labels shrink proportionally.
-- Dimensions use physical centimeters via WorldToMeters, independent of actor scale. The layout uses fixed hand anchors, FitToSafeArea and PlaceLabel. Legacy generic anchor/projection helpers remain available but do not select runtime anchors.
+- Dimensions use physical centimeters via WorldToMeters, independent of actor scale. Inventory layout uses fixed slot diagonals; manual legacy UI uses fixed hand anchors. Both share safe fitting and horizontal label placement. Legacy generic anchor/projection helpers remain available but do not select runtime anchors.
 - Two reusable cylinders and a world-space WidgetComponent render only for the owning player, without collision, shadows, navigation, replication, or capture visibility. Every cylinder material slot, including caps, receives the same white-texture/tint material; no section retains the default mesh material. Solid lines use the tint for BackColor too, rather than transparent black; text keeps its separate widget material.
 - Translucent/unlit rendering disables depth testing and uses After Motion Blur with high sort priority. Scene geometry cannot occlude it; compositor or later overlays still can.
 - All pieces share the game-thread camera pose, outside HMD late-update hierarchy. Strict render-thread head locking remains unimplemented.
-- Invalid targets, remote players and deactivation hide the callout. Offscreen targets retain a callout; forward offscreen connectors may clip while labels remain in the safe cone.
+- Invalid targets, remote players and deactivation hide the callout. Eligible inventory slots retain Leashes outside view; the connector starts at the actual slot while the label remains in the safe cone.
 
 ## Material requirements
 
@@ -59,8 +77,11 @@ Cooked builds require an assigned, precompiled OverlayMaterial: two-sided, unlit
 
 ## Validation and remaining work
 
-- Restoration validation (2026-11-12, UE 5.7.4): Editor Win64 Development build passed. Layout, Component, HandSelection and PlayerBinding passed individually; PlayerBinding confirms the native and saved BP_VRPlayer use exactly two original fixed-anchor components. PointHighlight failed two current authored-asset assertions (2 interaction points versus 3 highlights; one point without a matching highlight). Item assets were not edited. Report: `Saved/Automation/FixedLeashFinal/index.json`; logs: `Saved/Logs/FixedLeashBuild.log`, `Saved/Logs/FixedLeashFinalTests.log`. Full suite and headset rendering were not checked. Restart the editor after removing the native arc class.
-- Validation (2026-11-11, verified UE 5.7.4): Editor Win64 Development build and the four individually selected UI tests (PointHighlight, Component, Layout, HandSelection) passed under NullRHI/no HMD. All had zero errors; HandSelection had 19 existing fixture warnings. Report: `Saved/Automation/PointHighlightFinal/index.json`; logs: `Saved/Logs/PointHighlightBuild.log`, `Saved/Logs/PointHighlightFinalTests.log`. The new PointHighlight test covers view switching, behind-camera fallback, per-point Blueprint configuration and instance uniqueness, point text updates, default fade opacity, partial non-colliding mesh visibility, deactivation and two-hand release. Full suite, authored animation playback, rendered pixels, headset stereo and packaged builds were not checked.
-- `Source/VRShooter/Tests/HandInteractionSelectionTest.cpp` adds `UI.HandSelection`: cache-only consumption, empty/destroyed selections, inactive hands, inventory destinations, localized name fallback/override and existing player Blueprint inheritance. Tests in `UI/Tests/InteractionUITest.cpp` cover fixed hand anchors across the view center, legacy-setting independence, safe margins, actual text/space measurement, radius/thickness percentages, lifecycle, physical scale, component reuse, all-section materials, white tint/backing and white texture. They do not establish rendered-pixel color, occlusion or stereo comfort.
-- Selection and localized names are integrated; each hand uses its original fixed horizontal anchor.
-- Supply/cook the overlay material. Validate font quality, line aliasing, safe FOV, and fast head motion in a headset. Hardware VR and packaged rendering remain unverified.
+The UI tests cover hand selection, highlight ownership and widget parenting,
+inventory transfers, and layout for all four slot Leashes. They also check that
+shared settings on the player Blueprint reach each slot and that connectors
+start at the actual target position.
+
+Cooked builds require the overlay material described above. Font legibility,
+line aliasing, safe field of view and stability during fast head motion still
+need a headset check.

@@ -100,6 +100,29 @@ inline void PlaceLabel(FLayout& Layout, const FVector2D& LabelSize, double Gap, 
 	Layout.LabelSize = LabelSize;
 }
 
+/** Four diagonal points on one circle: left/right spine, then left/right belt. */
+inline bool BuildInventorySlot(int32 AnchorIndex, double Distance, double Radius, const FVector2D& SafeHalfAngles,
+	const FVector2D& MaximumLabelSize, const FVector2D& DesiredSize, double Gap, FLayout& Out)
+{
+	Out = FLayout();
+	if (AnchorIndex < 0 || AnchorIndex >= 4)
+		return false;
+	const double Diagonal = FMath::Max(0., Radius) / FMath::Sqrt(2.);
+	const FLayoutDimensions Reserved = FitToSafeArea(Distance, FVector2D(Diagonal), SafeHalfAngles,
+		MaximumLabelSize.X, MaximumLabelSize.Y, Gap);
+	// One shared radius preserves a true circle even when the safe cone is unequal.
+	const double Offset = FMath::Min(Reserved.AnchorRadii.X, Reserved.AnchorRadii.Y);
+	const FLayoutDimensions Dimensions = FitToSafeArea(Distance, FVector2D(Offset), SafeHalfAngles,
+		DesiredSize.X, DesiredSize.Y, Gap);
+	Out.Anchors = {FVector(Dimensions.Distance, -Offset, Offset), FVector(Dimensions.Distance, Offset, Offset),
+		FVector(Dimensions.Distance, -Offset, -Offset), FVector(Dimensions.Distance, Offset, -Offset)};
+	Out.SelectedAnchor = AnchorIndex;
+	Out.Anchor = Out.Anchors[AnchorIndex];
+	PlaceLabel(Out, Dimensions.LabelSize, Dimensions.LabelGap,
+		AnchorIndex % 2 == 0 ? InteractablePointHand::Left : InteractablePointHand::Right);
+	return true;
+}
+
 /** Fixed horizontal hand anchors. Legacy count/direction/hysteresis arguments are ignored. */
 inline bool Build(const FVector& LocalPoint, double Distance, const FVector2D& Radii,
 	int32 Count, const TArray<FVector2D>& Directions, const FVector2D& SafeHalfAngles,

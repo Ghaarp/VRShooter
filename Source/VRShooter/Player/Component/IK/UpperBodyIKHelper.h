@@ -24,6 +24,8 @@ public:
 
 	// IUpperBodyIKCalculator ----------------------------------------------------------------
 	virtual FUpperIKData CalculateUpperBodyIK(FIKParams& IKParams) override;
+	// Hand bone target in mesh space, including the configured physical-hand offset.
+	FTransform GetHandTargetTransform(bool bLeftHand) const;
 
 protected:
 	// Called when the game starts

@@ -9,7 +9,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/WorldSettings.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputMappingContext.h"
@@ -19,10 +19,7 @@ namespace
 {
 struct FFlatScreenPIEState
 {
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	bool bPreviousSeparateServer;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	int32 Stage = 0;
 	double Deadline = FPlatformTime::Seconds() + 60.;
 	double StageStart = 0.;
@@ -124,22 +121,6 @@ private:
 	TSharedRef<FFlatScreenPIEState> State;
 };
 
-class FRestoreFlatScreenPIE : public IAutomationLatentCommand
-{
-public:
-	explicit FRestoreFlatScreenPIE(TSharedRef<FFlatScreenPIEState> InState) : State(InState) {}
-	virtual bool Update() override
-	{
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
-		Settings->bLaunchSeparateServer = State->bPreviousSeparateServer;
-		return true;
-	}
-private:
-	TSharedRef<FFlatScreenPIEState> State;
-};
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlatScreenNetworkPIETest, "VRShooter.Player.FlatScreen.MixedPIE",
@@ -164,19 +145,11 @@ bool FFlatScreenNetworkPIETest::RunTest(const FString& Parameters)
 	for (int32 Index = 0; Index < 2; ++Index)
 		World->SpawnActor<APlayerStart>(FVector(0., Index * 600., 0.), FRotator::ZeroRotator);
 	const TSharedRef<FFlatScreenPIEState> State = MakeShared<FFlatScreenPIEState>();
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	State->bPreviousSeparateServer = Settings->bLaunchSeparateServer;
-	Settings->SetPlayNetMode(PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(2);
-	Settings->bLaunchSeparateServer = false;
+	State->PlaySettings.Emplace(PIE_ListenServer, 2, false);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckFlatScreenPIE>(this, State));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
-	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FRestoreFlatScreenPIE>(State));
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>([State]() { State->PlaySettings.Reset(); return true; }));
 	return true;
 }
 

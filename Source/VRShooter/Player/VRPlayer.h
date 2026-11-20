@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Player/BasicPlayer.h"
 #include "Player/Component/VRController/Interface/VRControllable.h"
+#include "InteractiveSystem/UI/InventoryLeashSettings.h"
 #include "VRPlayer.generated.h"
 
 class USceneComponent;
@@ -17,6 +18,7 @@ class UPhysicsConstraintComponent;
 class UCapsuleComponent;
 class UHandSlot;
 class UInteractionUIComponent;
+class UInventoryInteractionUIComponent;
 
 struct FInputActionValue;
 
@@ -33,7 +35,6 @@ public:
 		, MotionControllerPosition(nullptr)
 		, Constraint(nullptr)
 		, MotionControllerSimulated(nullptr)
-		, DisableCapsuleCollision(nullptr)
 		, Capsule(nullptr)
 	{
 	}
@@ -43,14 +44,12 @@ public:
 		UStaticMeshComponent* InMotionControllerPosition,
 		UPhysicsConstraintComponent* InPhysicsConstraint,
 		UStaticMeshComponent* InMotionControllerSimulated,
-		UPhysicsConstraintComponent* InDisableCapsuleCollision,
 		UCapsuleComponent* InCapsule
 	)
 		: MotionController(InMotionController)
 		, MotionControllerPosition(InMotionControllerPosition)
 		, Constraint(InPhysicsConstraint)
 		, MotionControllerSimulated(InMotionControllerSimulated)
-		, DisableCapsuleCollision(InDisableCapsuleCollision)
 		, Capsule(InCapsule)
 	{
 	}
@@ -66,9 +65,6 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> MotionControllerSimulated;
-
-	UPROPERTY()
-	TObjectPtr<UPhysicsConstraintComponent> DisableCapsuleCollision;
 
 	UPROPERTY()
 	TObjectPtr<UCapsuleComponent> Capsule;
@@ -91,6 +87,7 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	FRotator GetHandRayAngleOffset(InteractablePointHand Hand) const;
 	float GetHandRayLength() const { return FMath::Max(HandRayLength, 0.f); }
+	const FInventoryLeashSettings& GetInventoryLeashSettings() const { return InventoryLeashSettings; }
 
 	// Called to bind functionality to input
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
@@ -131,6 +128,7 @@ protected:
 
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GatherCurrentMovement() override;
 	void InitializeLocalTracking();
 	mutable FTransform LastHMDTransform = FTransform(FQuat::Identity, FVector(0., 0., 170.));
@@ -149,6 +147,10 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VRSettings|Hand Rays")
 	FRotator RightHandRayAngleOffset = FRotator::ZeroRotator;
+
+	/** One presentation shared by the four inventory-slot Leashes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VRSettings|Inventory Leashes")
+	FInventoryLeashSettings InventoryLeashSettings;
 
 	// Components ---------------------------------------
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
@@ -179,6 +181,18 @@ protected:
 	UPROPERTY(Category = "Interaction UI", VisibleAnywhere, BlueprintReadOnly)
 	TObjectPtr<UInteractionUIComponent> RightInteractionUI;
 
+	UPROPERTY(Category = "Interaction UI", VisibleAnywhere, BlueprintReadOnly)
+	TObjectPtr<UInventoryInteractionUIComponent> LeftSpineInteractionUI;
+
+	UPROPERTY(Category = "Interaction UI", VisibleAnywhere, BlueprintReadOnly)
+	TObjectPtr<UInventoryInteractionUIComponent> RightSpineInteractionUI;
+
+	UPROPERTY(Category = "Interaction UI", VisibleAnywhere, BlueprintReadOnly)
+	TObjectPtr<UInventoryInteractionUIComponent> LeftBeltInteractionUI;
+
+	UPROPERTY(Category = "Interaction UI", VisibleAnywhere, BlueprintReadOnly)
+	TObjectPtr<UInventoryInteractionUIComponent> RightBeltInteractionUI;
+
 	UPROPERTY(meta = (AllowPrivateAccess = "true"))
 	FPhysicsBasedHand LeftHand;
 
@@ -198,9 +212,6 @@ protected:
 	TObjectPtr<UStaticMeshComponent> LeftMotionControllerSimulated;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UPhysicsConstraintComponent> LeftDisableCapsuleCollision;
-
-	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UMotionControllerComponent> RightMotionController;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
@@ -212,16 +223,12 @@ protected:
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> RightMotionControllerSimulated;
 
-	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UPhysicsConstraintComponent> RightDisableCapsuleCollision;
-
 	FPhysicsBasedHand InitPhysicsBasedHand( 
 		FName MotionSource, 
 		UMotionControllerComponent* MotionController, 
 		UStaticMeshComponent* MotionControllerPosition, 
 		UPhysicsConstraintComponent* Constraint, 
 		UStaticMeshComponent* MotionControllerSimulated,
-		UPhysicsConstraintComponent* DisableCapsuleCollision,
 		UCapsuleComponent* Capsule
 	);
 

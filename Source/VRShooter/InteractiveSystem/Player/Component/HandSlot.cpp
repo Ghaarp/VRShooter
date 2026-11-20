@@ -5,15 +5,21 @@
 
 #include "Components/PrimitiveComponent.h"
 #include "Components/MeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "InteractiveSystem/Actor/InteractableActor.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Component/ItemActionComponent.h"
 #include "Player/VRPlayer.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "InteractiveSystem/Player/Component/GrabManager.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/IK/Interface/UpperIKCompatible.h"
+#include "InteractiveSystem/Interface/InteractionMaster.h"
 
 UHandSlot::UHandSlot()
 {
@@ -21,10 +27,33 @@ UHandSlot::UHandSlot()
 	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
 }
 
+FTransform UHandSlot::GetPointTransform() const
+{
+	const AActor* Owner = GetOwner();
+	const IUpperIKCompatible* IKOwner = Cast<IUpperIKCompatible>(Owner);
+	const IInteractionMaster* Master = Cast<IInteractionMaster>(Owner);
+	const UUpperBodyIKHelper* IK = Owner ? Owner->FindComponentByClass<UUpperBodyIKHelper>() : nullptr;
+	const USkeletalMeshComponent* Mesh = Master ? Master->GetFullBodyMesh() : nullptr;
+	const InteractablePointHand Hand = GetInteractablePointHand();
+	if (IsValid(PhysicalHand)
+		&& IKOwner
+		&& IKOwner->IsUpperBodyIKEnabled()
+		&& IK
+		&& IK->HasBegunPlay()
+		&& Mesh
+		&& (Hand == InteractablePointHand::Left || Hand == InteractablePointHand::Right))
+		return IK->GetHandTargetTransform(Hand == InteractablePointHand::Left) * Mesh->GetComponentTransform();
+	return Super::GetPointTransform();
+}
+
 void UHandSlot::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	
+	if (const APawn* Pawn = Cast<APawn>(GetOwner()); Pawn && !Pawn->IsLocallyControlled())
+	{
+		CachedInteractionResult = {};
+		return;
+	}
 	CachedInteractionResult = FindPointForInteraction();
 }
 
@@ -83,6 +112,63 @@ void UHandSlot::Release()
 	RequestInteraction(nullptr);
 }
 
+void UHandSlot::ActionInput(bool bHeld)
+{
+	if (!bHeld)
+	{
+		const auto Item = ActiveActionItem;
+		const auto Point = ActiveActionPoint;
+		ActiveActionItem.Reset();
+		ActiveActionPoint.Reset();
+		if (Item.IsValid() && Point.IsValid())
+			Item->OnActionInputReleased(Point.Get(), ActiveActionAttachmentId);
+		return;
+	}
+	IInteractableSlavePoint* HeldPoint = GetWeldedPoint();
+	auto* Point = HeldPoint ? Cast<UInteractionPoint>(HeldPoint->_getUObject()) : nullptr;
+	if (!IsValid(Point) || !IsWeldedTo(Point))
+		return;
+	bool bSecondary = false;
+	AInteractableActor* Item = Point->GetActionTarget(bSecondary);
+	const auto& State = Point->GetAttachmentState();
+	if (!IsValid(Item)
+		|| Item->GetOwner() != GetOwner()
+		|| State.MasterPoint != this
+		|| !State.IsWeld
+		|| State.BindingActor != Point->GetPointOwner())
+		return;
+
+	FItemActionInput Input;
+	Input.Point = Point;
+	Input.AttachmentId = State.AttachmentId;
+	Input.bSecondary = bSecondary;
+	Input.bJustPressed = ActiveActionPoint != Point || ActiveActionAttachmentId != State.AttachmentId;
+	ActiveActionPoint = Point;
+	ActiveActionItem = Item;
+	ActiveActionAttachmentId = State.AttachmentId;
+	Item->ActionInput(Input);
+}
+
+void UHandSlot::ReloadAction()
+{
+	if (IInteractableSlavePoint* Held = GetWeldedPoint())
+		if (auto* Point = Cast<UInteractionPoint>(Held->_getUObject()); Point && Point->IsMainPoint() && IsWeldedTo(Point))
+			ServerReloadAction(Point, Point->GetAttachmentState().AttachmentId);
+}
+
+void UHandSlot::ServerReloadAction_Implementation(UInteractionPoint* Point, uint32 AttachmentId)
+{
+	if (!IsValid(Point)
+		|| !Point->IsMainPoint()
+		|| GetRequestedInteractionPoint() != Point
+		|| Point->GetAttachmentState().MasterPoint != this
+		|| Point->GetAttachmentState().AttachmentId != AttachmentId
+		|| !Point->GetAttachmentState().IsWeld)
+		return;
+	if (auto* Item = Cast<AInteractableActor>(Point->GetOwner()))
+		Item->ReloadAction();
+}
+
 void UHandSlot::ServerReleaseToInventory_Implementation(UInventorySlot* Target, UInteractionPoint* SourcePoint,
 	uint32 SourceAttachmentId, uint32 ExpectedRevision, uint32 TargetRevision)
 {
@@ -98,10 +184,10 @@ bool UHandSlot::IsWeldValid() const
 {
 	const UPrimitiveComponent* Body = GetWeldedBody();
 	return Body
-		&& Body->IsSimulatingPhysics()
+		&& IsValid(WeldConstraint)
+		&& Body->IsSimulatingPhysics(WeldConstraint->ConstraintInstance.ConstraintBone2)
 		&& IsValid(PhysicalHand) 
 		&& PhysicalHand->IsSimulatingPhysics() 
-		&& IsValid(WeldConstraint) 
 		&& WeldConstraint->ConstraintInstance.IsValidConstraintInstance();
 }
 
@@ -114,15 +200,19 @@ bool UHandSlot::CreateWeld(IInteractableSlavePoint* SlavePoint, USceneComponent*
 		return false;
 
 	UPrimitiveComponent* Body = Cast<UPrimitiveComponent>(Root);
-	if (!Body || !Body->GetBodyInstance() || !Body->GetBodyInstance()->IsValidBodyInstance())
+	const UInteractionPoint* Point = Cast<UInteractionPoint>(SlavePoint->_getUObject());
+	const FName GripBone = Point && Point->GetOwner() == Root->GetOwner() ? Point->GripBodyBone : NAME_None;
+	if (!Body || (!GripBone.IsNone() && !Body->IsA<USkeletalMeshComponent>()))
+		return false;
+	const FBodyInstance* GripBody = Body->GetBodyInstance(GripBone);
+	if (!GripBody || !GripBody->IsValidBodyInstance())
 		return false;
 
 	const FTransform InitialHandTransform = PhysicalHand->GetComponentTransform();
 	const FTransform WeldTransform = bTeleportToSlave ? SlavePoint->GetPointTransform() : GetPointTransform();
 	if (bTeleportToSlave)
 	{
-		// The animated grip socket can be offset from the simulated hand body.
-		// Move that grip frame to the item without changing the tracking target.
+		// Move the IK hand frame to the item without changing the tracking target.
 		const FTransform GripInHand = GetPointTransform().GetRelativeTransform(InitialHandTransform);
 		const FQuat HandRotation = (WeldTransform.GetRotation() * GripInHand.GetRotation().Inverse()).GetNormalized();
 		const FVector HandLocation = WeldTransform.GetLocation() - HandRotation.RotateVector(InitialHandTransform.GetScale3D() * GripInHand.GetLocation());
@@ -135,8 +225,8 @@ bool UHandSlot::CreateWeld(IInteractableSlavePoint* SlavePoint, USceneComponent*
 	Body->SetSimulatePhysics(true);
 	WeldConstraint->SetWorldLocationAndRotation(WeldTransform.GetLocation(), WeldTransform.GetRotation());
 	WeldConstraint->SetDisableCollision(true);
-	WeldConstraint->SetConstrainedComponents(PhysicalHand, NAME_None, Body, NAME_None);
-	if (!Body->IsSimulatingPhysics()
+	WeldConstraint->SetConstrainedComponents(PhysicalHand, NAME_None, Body, GripBone);
+	if (!Body->IsSimulatingPhysics(GripBone)
 		|| !WeldConstraint->ConstraintInstance.IsValidConstraintInstance())
 	{
 		ReleaseConstraint();
@@ -172,6 +262,11 @@ void UHandSlot::ReleaseConstraint()
 
 bool UHandSlot::CanUseInteractionPoint(IInteractablePoint* Point)
 {
+	return CanReachInteractionPoint(Point) && CanInteractWith(Point);
+}
+
+bool UHandSlot::CanReachInteractionPoint(IInteractablePoint* Point) const
+{
 	if (!Point || !IsValid(Point->_getUObject())
 		|| Point == this
 		|| !Point->IsInteractionEnabled()
@@ -179,9 +274,20 @@ bool UHandSlot::CanUseInteractionPoint(IInteractablePoint* Point)
 		return false;
 	
 	const float Range = Point->GetInteractionRange();
-	return Range > 0.f 
-		&& FVector::DistSquared(GetPointLocation(), Point->GetPointLocation()) < FMath::Square(static_cast<double>(Range)) 
-		&& CanInteractWith(Point);
+	return Range > 0.f
+		&& FVector::DistSquared(GetPointLocation(), Point->GetPointLocation()) < FMath::Square(static_cast<double>(Range));
+}
+
+bool UHandSlot::CanUseInventorySlot(UInventorySlot* Slot)
+{
+	if (!CanReachInteractionPoint(Slot))
+		return false;
+	if (IsHandFree())
+		return CanInteractWith(Slot);
+	const UInteractionPoint* Source = Cast<UInteractionPoint>(GetRequestedInteractionPoint()
+		? GetRequestedInteractionPoint()->_getUObject() : nullptr);
+	// A pending or shared grip cannot be stored by ReleaseToInventory.
+	return IsValid(Source) && IsWeldedTo(Source) && Slot->FindDepositPoint(*this, *Source);
 }
 
 bool UHandSlot::GetInteractionRay(FVector& Start, FVector& End)
@@ -223,15 +329,15 @@ FInteractionPointResult UHandSlot::FindPointByRange()
 		if (!Point 
 			|| Point == this 
 			|| !Point->IsInteractionEnabled() 
-			|| !IsValid(Point->GetPointOwner())
-			|| !CanInteractWith(Point))
+			|| !IsValid(Point->GetPointOwner()))
 			continue;
 
 		const double DistanceSquared = FVector::DistSquared(Origin, Point->GetPointLocation());
 		const float Range = Point->GetInteractionRange();
 		if (Range > 0.f 
 			&& DistanceSquared < FMath::Square(static_cast<double>(Range)) 
-			&& DistanceSquared < ClosestDistanceSquared)
+			&& DistanceSquared < ClosestDistanceSquared
+			&& CanInteractWith(Point))
 		{
 			ClosestDistanceSquared = DistanceSquared;
 			Result.Point = Point;
@@ -297,20 +403,11 @@ bool UHandSlot::CanInteractWith(IInteractablePoint* Point)
 	}
 
 	UInventorySlot* Slot = Cast<UInventorySlot>(Point->_getUObject());
-	if (!Slot
-		|| Slot->GetOwner() != GetOwner()
-		|| Slot->GetInteractablePointType() != InteractablePointType::Outer
-		|| !Slot->IsAvailableForInteraction())
-		return false;
-
 	IInteractableSlavePoint* HeldPoint = GetWeldedPoint();
 	if (!HeldPoint)
 		HeldPoint = GetRequestedInteractionPoint();
 	AActor* HeldOwner = HeldPoint ? HeldPoint->GetPointOwner() : nullptr;
-	if (!IsValid(HeldOwner) || Slot->GetPointOwner() == HeldOwner)
-		return false;
-
-	return Slot->FindCompatiblePoint(HeldOwner) != nullptr;
+	return Slot && Slot->FindStoragePoint(*this, HeldOwner);
 }
 
 bool UHandSlot::IsHeldByOtherHand(const IInteractableSlavePoint* Point) const
@@ -363,6 +460,9 @@ void UHandSlot::BeginPlay()
 		UE_LOG(LogTemp, Warning, TEXT("%s: a physical hand on the owning VR player is required."), *GetPathName());
 		return;
 	}
+
+	// Replace legacy body-mesh/socket parenting while keeping authored local offsets.
+	AttachToComponent(PhysicalHand, FAttachmentTransformRules::KeepRelativeTransform);
 
 	const FName ConstraintName = MakeUniqueObjectName(Owner, UPhysicsConstraintComponent::StaticClass(),
 		FName(*(GetName() + TEXT("_WeldConstraint"))));

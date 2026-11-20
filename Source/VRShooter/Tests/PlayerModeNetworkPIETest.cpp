@@ -12,17 +12,14 @@
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 
 namespace
 {
 struct FPlayerModePIEState
 {
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	bool bPreviousSeparateServer;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	TSubclassOf<ULocalPlayer> PreviousLocalPlayerClass;
 	EPlayerPawnMode PreviousPrimaryMode;
 	EPlayerPawnMode PreviousSecondaryMode;
@@ -144,11 +141,7 @@ public:
 	explicit FRestorePlayerModePIE(TSharedRef<FPlayerModePIEState> InState) : State(InState) {}
 	virtual bool Update() override
 	{
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
-		Settings->bLaunchSeparateServer = State->bPreviousSeparateServer;
+		State->PlaySettings.Reset();
 		GEngine->LocalPlayerClass = State->PreviousLocalPlayerClass;
 		UPlayerModePIETestLocalPlayer* Defaults = GetMutableDefault<UPlayerModePIETestLocalPlayer>();
 		Defaults->PrimaryMode = State->PreviousPrimaryMode;
@@ -191,15 +184,7 @@ bool QueuePlayerModePIE(FAutomationTestBase* Test, EPlayerPawnMode PrimaryMode, 
 	Defaults->PrimaryMode = PrimaryMode;
 	Defaults->SecondaryMode = PrimaryMode == EPlayerPawnMode::VR ? EPlayerPawnMode::Flat : EPlayerPawnMode::VR;
 	Defaults->bLegacyOptions = bLegacy;
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	State->bPreviousSeparateServer = Settings->bLaunchSeparateServer;
-	Settings->SetPlayNetMode(bDedicated ? PIE_Client : PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(2);
-	Settings->bLaunchSeparateServer = bDedicated;
+	State->PlaySettings.Emplace(bDedicated ? PIE_Client : PIE_ListenServer, 2, bDedicated);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckPlayerModePIE>(Test, State));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());

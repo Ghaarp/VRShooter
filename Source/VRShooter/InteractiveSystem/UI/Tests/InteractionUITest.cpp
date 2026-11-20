@@ -4,6 +4,7 @@
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
 #include "InteractiveSystem/UI/InteractionUILayout.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/UI/InteractionPointWidgetComponent.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -230,6 +231,71 @@ bool FInteractionUIComponentTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Destroying UI destroys only its own lines"), Lines.Num(), ExistingMeshes.Num());
 	Player->Destroy();
 	Item->Destroy();
+	World->DestroyWorld(false);
+	GEngine->DestroyWorldContext(World);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInteractionUIConnectorOriginTest, "VRShooter.Interaction.UI.ConnectorOrigin",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInteractionUIConnectorOriginTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass()));
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	AActor* Player = World->SpawnActor<AActor>();
+	UCameraComponent* Camera = NewObject<UCameraComponent>(Player);
+	Player->SetRootComponent(Camera);
+	Camera->RegisterComponent();
+	UInteractionUIComponent* UI = NewObject<UInteractionUIComponent>(Player);
+	UI->RegisterComponent();
+	UI->Initialize(nullptr, Camera);
+	AActor* Item = World->SpawnActor<AActor>();
+	UInteractionPoint* Point = NewObject<UInteractionPoint>(Item);
+	Item->SetRootComponent(Point);
+	Point->RegisterComponent();
+	UInteractionPointWidgetComponent* Highlight = NewObject<UInteractionPointWidgetComponent>(Item);
+	Highlight->SetupAttachment(Point);
+	Highlight->RegisterComponent();
+	UI->SetTarget(Point);
+	UStaticMeshComponent* Connector = nullptr;
+	for (double WorldToMeters : {100., 200.})
+	{
+		World->GetWorldSettings()->WorldToMeters = WorldToMeters;
+		Camera->SetWorldLocationAndRotation(FVector(1300., -700., 420.), FRotator(15., 65., -10.));
+		const FTransform View(Camera->GetComponentQuat(), Camera->GetComponentLocation());
+		Point->SetWorldLocation(View.TransformPosition(FVector(200., 0., 0.)));
+		UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
+		TestFalse(TEXT("In-view point uses its Price Tag"), UI->IsCalloutVisible());
+		// Cross both FOV edges and both sides of the camera plane without changing targets.
+		for (const FVector& LocalPoint : {FVector(200., 1000., 40.), FVector(0.01, 200., 60.),
+			FVector(0., 200., 60.), FVector(-0.01, 200., 60.), FVector(-200., 100., 80.),
+			FVector(-200., -100., -60.), FVector(-200., 0., 50.), FVector(200., -1000., -40.)})
+		{
+			Point->SetWorldLocation(View.TransformPosition(LocalPoint));
+			UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
+			TestTrue(TEXT("Offscreen and rear targets retain the leash"), UI->IsCalloutVisible());
+			if (!Connector)
+				for (UStaticMeshComponent* Mesh : TInlineComponentArray<UStaticMeshComponent*>(Player))
+					if (Mesh->GetName().Contains(TEXT("_Connector")))
+						Connector = Mesh;
+			if (TestNotNull(TEXT("Leash creates its connector mesh"), Connector))
+			{
+				const double HalfLength = Connector->GetStaticMesh()->GetBounds().BoxExtent.Z * Connector->GetComponentScale().Z;
+				const FVector Start = Connector->GetComponentLocation() - Connector->GetUpVector() * HalfLength;
+				TestTrue(TEXT("Rendered connector starts at the actual InteractionPoint, including behind the camera"),
+					Start.Equals(Point->GetPointLocation(), 0.001));
+				TestTrue(TEXT("The same point keeps the right fixed anchor"), UI->GetSelectedAnchorIndex() == 0);
+			}
+		}
+		Point->SetWorldLocation(View.TransformPosition(FVector(200., 0., 0.)));
+		UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
+		TestFalse(TEXT("Returning to view switches back to the Price Tag"), UI->IsCalloutVisible());
+	}
+	UI->DestroyComponent();
+	Item->Destroy();
+	Player->Destroy();
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 	return true;

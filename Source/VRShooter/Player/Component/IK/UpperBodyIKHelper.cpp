@@ -95,8 +95,16 @@ FUpperIKData UUpperBodyIKHelper::CalculateUpperBodyIK(FIKParams& IKParams)
 
 void UUpperBodyIKHelper::UpdateHandsTransform(FUpperIKData& UpperIKData)
 {
-	UpperIKData.LeftHandTransform = LeftHandOffset * Owner->GetLeftHandSimulatedTransform();
-	UpperIKData.RightHandTransform = RightHandOffset * Owner->GetRightHandSimulatedTransform();
+	UpperIKData.LeftHandTransform = GetHandTargetTransform(true);
+	UpperIKData.RightHandTransform = GetHandTargetTransform(false);
+}
+
+FTransform UUpperBodyIKHelper::GetHandTargetTransform(bool bLeftHand) const
+{
+	if (!Owner.GetInterface())
+		return FTransform::Identity;
+	return bLeftHand ? LeftHandOffset * Owner->GetLeftHandSimulatedTransform()
+		: RightHandOffset * Owner->GetRightHandSimulatedTransform();
 }
 
 void UUpperBodyIKHelper::CalculateSpineRotation(FIKParams& IKParams, FUpperIKData& UpperIKData)

@@ -1,0 +1,232 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "VRShooter primitive rifle generator"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "SM_RifleMagazine",
+      "mesh": 0
+    }
+  ],
+  "meshes": [
+    {
+      "name": "SM_RifleMagazine",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "indices": 3,
+          "material": 0
+        },
+        {
+          "attributes": {
+            "POSITION": 4,
+            "NORMAL": 5,
+            "TEXCOORD_0": 6
+          },
+          "indices": 7,
+          "material": 2
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "M_RifleReceiver",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.105,
+          0.125,
+          0.145,
+          1
+        ],
+        "metallicFactor": 0.35,
+        "roughnessFactor": 0.65
+      }
+    },
+    {
+      "name": "M_RifleFurniture",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.27,
+          0.32,
+          0.2,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.85
+      }
+    },
+    {
+      "name": "M_RifleSteel",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.32,
+          0.36,
+          0.4,
+          1
+        ],
+        "metallicFactor": 0.65,
+        "roughnessFactor": 0.45
+      }
+    },
+    {
+      "name": "M_RifleAccent",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.9,
+          0.4,
+          0.07,
+          1
+        ],
+        "metallicFactor": 0.15,
+        "roughnessFactor": 0.65
+      }
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 1680,
+      "uri": "data:application/octet-stream;base64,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"
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 288
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 288,
+      "byteLength": 288
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 576,
+      "byteLength": 192
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 768,
+      "byteLength": 72
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 840,
+      "byteLength": 288
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1128,
+      "byteLength": 288
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1416,
+      "byteLength": 192
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1608,
+      "byteLength": 72
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3",
+      "min": [
+        -0.013879577738901366,
+        -0.14147446612490996,
+        -0.020499999999999997
+      ],
+      "max": [
+        0.05187957773890137,
+        -0.12252553387509002,
+        0.020499999999999997
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5123,
+      "count": 36,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3",
+      "min": [
+        -0.030450159129451697,
+        -0.1384939578407119,
+        -0.018000000000000002
+      ],
+      "max": [
+        0.04845015912945169,
+        0.008493957840711887,
+        0.018000000000000002
+      ]
+    },
+    {
+      "bufferView": 5,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 6,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 7,
+      "componentType": 5123,
+      "count": 36,
+      "type": "SCALAR"
+    }
+  ],
+  "extras": {
+    "parts": [
+      {
+        "name": "Magazine",
+        "bone": "root"
+      },
+      {
+        "name": "MagazineFloor",
+        "bone": "root"
+      }
+    ],
+    "units": "meters",
+    "unreal_forward": "+X",
+    "unreal_up": "+Z"
+  }
+}

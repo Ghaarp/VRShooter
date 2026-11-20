@@ -5,6 +5,7 @@
 #include "Camera/CameraComponent.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
 #include "InteractiveSystem/UI/InteractionPointWidgetComponent.h"
+#include "InteractiveSystem/UI/InventoryLeashSettings.h"
 #include "ConvexVolume.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -23,6 +24,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/SlateRenderer.h"
 #include "Fonts/FontMeasure.h"
+#include "Internationalization/TextLocalizationManager.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Widgets/Layout/SScaleBox.h"
 #include "Widgets/Layout/SBox.h"
@@ -44,6 +46,30 @@ UInteractionUIComponent::UInteractionUIComponent()
 	SegmentMesh = Mesh.Object;
 	WhiteTexture = Texture.Object;
 	WidgetMaterialTemplate = Material.Object;
+}
+
+void UInteractionUIComponent::ApplyLeashSettings(const FInventoryLeashSettings& Settings)
+{
+	// These values are captured by the Slate/material instances when visuals are created.
+	if (OverlayMaterial != Settings.OverlayMaterial || LabelFont != Settings.LabelFont)
+	{
+		DestroyVisuals();
+		bReportedMaterialError = false;
+	}
+	Distance = Settings.Distance;
+	AnchorRadiusPercent = Settings.AnchorRadiusPercent;
+	SafeHalfAngles = Settings.SafeHalfAngles;
+	LabelWidth = Settings.LabelWidth;
+	LabelHeight = Settings.LabelHeight;
+	LabelFont = Settings.LabelFont;
+	LabelPaddingSpaces = Settings.LabelPaddingSpaces;
+	LabelGap = Settings.LabelGap;
+	LineThickness = Settings.LineThickness;
+	LineThicknessPercent = Settings.LineThicknessPercent;
+	Color = Settings.Color;
+	LabelResolution = Settings.LabelResolution;
+	OverlayMaterial = Settings.OverlayMaterial;
+	SortPriority = Settings.SortPriority;
 }
 
 void UInteractionUIComponent::BeginPlay()
@@ -239,40 +265,46 @@ bool UInteractionUIComponent::EnsureVisuals()
 
 FVector2D UInteractionUIComponent::MeasureLabel()
 {
-	if (LabelText->GetFont() != LabelFont)
-	{
+	const uint16 TextRevision = FTextLocalizationManager::Get().GetTextRevision();
+	const float PaddingSpaces = FMath::Max(0.f, LabelPaddingSpaces);
+	const bool bFontChanged = LabelText->GetFont() != LabelFont;
+	if (CachedLabelSize.IsSet()
+		&& !bFontChanged
+		&& MeasuredLabelPaddingSpaces == PaddingSpaces
+		&& MeasuredTextRevision == TextRevision
+		&& MeasuredLabelText.IdenticalTo(TargetText))
+		return CachedLabelSize.GetValue();
+	if (bFontChanged)
 		LabelText->SetFont(LabelFont);
-		Label->RequestRedraw();
-	}
 	const FVector2D SpaceSize = FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(FText::FromString(TEXT(" ")), LabelFont);
-	const double Padding = SpaceSize.X * FMath::Max(0.f, LabelPaddingSpaces);
-	if (!FMath::IsNearlyEqual(CachedSpacePadding, Padding))
-	{
-		LabelContent->SetPadding(FMargin(Padding, 0.));
-		CachedSpacePadding = Padding;
-		Label->RequestRedraw();
-	}
+	LabelContent->SetPadding(FMargin(SpaceSize.X * PaddingSpaces, 0.));
 	// Measure the actual shaped Slate content, including two font-space margins.
 	LabelContent->SlatePrepass(1.f);
 	const FVector2D DesiredSize = LabelContent->GetDesiredSize();
-	return FVector2D(FMath::Max(1., DesiredSize.X), FMath::Max(1., DesiredSize.Y));
+	CachedLabelSize = FVector2D(FMath::Max(1., DesiredSize.X), FMath::Max(1., DesiredSize.Y));
+	MeasuredLabelText = FTextSnapshot(TargetText);
+	MeasuredLabelPaddingSpaces = PaddingSpaces;
+	MeasuredTextRevision = TextRevision;
+	Label->RequestRedraw();
+	return CachedLabelSize.GetValue();
 }
 
 void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	const bool bLocalView = IsLocalView();
 	if (bFollowHandSelection)
 	{
 		UHandSlot* Hand = HandSlot.Get();
 		const bool bUseSelection = Hand
 			&& Hand->IsActive()
 			&& Hand->IsComponentTickEnabled()
-			&& IsLocalView();
+			&& bLocalView;
 		SetTarget(bUseSelection ? Hand->GetCachedInteractionResult().Point.Get() : nullptr);
 	}
 	IInteractablePoint* Point = Target.Get();
 	if (!IsActive()
-		|| !IsLocalView()
+		|| !bLocalView
 		|| !Point
 		|| (bFollowHandSelection && !Point->IsInteractionEnabled())
 		|| !IsValid(Point->GetPointOwner()))
@@ -281,31 +313,42 @@ void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType
 		SetCalloutVisible(false);
 		return;
 	}
-	UInteractionPointWidgetComponent* PointWidget = nullptr;
-	if (UInteractionPoint* ItemPoint = Cast<UInteractionPoint>(Point->_getUObject()))
-		for (USceneComponent* Child : ItemPoint->GetAttachChildren())
-			if ((PointWidget = Cast<UInteractionPointWidgetComponent>(Child)))
-				break;
-	if (PointWidget && IsTargetInView(Point) && PointWidget->RequestHighlight(this, Camera.Get()))
+	if (TryShowPointHighlight(*Point))
 	{
-		if (ActivePointWidget.Get() != PointWidget)
-			ReleasePointHighlight();
-		ActivePointWidget = PointWidget;
 		SetCalloutVisible(false);
 		return;
 	}
 	ReleasePointHighlight();
+	if (bFollowHandSelection)
+		SetCalloutVisible(false);
+	else
+		UpdateCallout(*Point, DeltaTime);
+}
+
+bool UInteractionUIComponent::TryShowPointHighlight(const IInteractablePoint& Point)
+{
+	UInteractionPointWidgetComponent* PointWidget = nullptr;
+	if (const UInteractionPoint* ItemPoint = Cast<UInteractionPoint>(Point._getUObject()))
+		for (USceneComponent* Child : ItemPoint->GetAttachChildren())
+			if ((PointWidget = Cast<UInteractionPointWidgetComponent>(Child)))
+				break;
+	if (!PointWidget || !IsTargetInView(&Point) || !PointWidget->RequestHighlight(this, Camera.Get()))
+		return false;
+	if (ActivePointWidget.Get() != PointWidget)
+		ReleasePointHighlight();
+	ActivePointWidget = PointWidget;
+	return true;
+}
+
+void UInteractionUIComponent::UpdateCallout(const IInteractablePoint& Point, float DeltaTime)
+{
 	// Ignore actor/component scale. Only WorldToMeters changes physical UI size.
 	const FTransform View(Camera->GetComponentQuat(), Camera->GetComponentLocation());
 	const double UnitsPerCentimeter = FMath::Max(0.01f, GetWorld()->GetWorldSettings()->WorldToMeters / 100.f);
-	const FVector PointLocation = Point->GetPointLocation();
+	const FVector PointLocation = Point.GetPointLocation();
 	const InteractablePointHand Hand = HandSlot.IsValid() ? HandSlot->GetInteractablePointHand() : InteractablePointHand::None;
-	FVector LocalPoint = View.InverseTransformPosition(PointLocation) / UnitsPerCentimeter;
-	const FVector TargetLocalPoint = LocalPoint;
-	const bool bBehindCamera = LocalPoint.X <= UE_SMALL_NUMBER;
-	if (bBehindCamera)
-		LocalPoint = FVector(Distance, LocalPoint.Y < 0. ? -Distance * 2. : Distance * 2., 0.);
-	if (LocalPoint.ContainsNaN() || LocalPoint.X <= UE_SMALL_NUMBER || !EnsureVisuals())
+	const FVector LocalPoint = View.InverseTransformPosition(PointLocation) / UnitsPerCentimeter;
+	if (LocalPoint.ContainsNaN() || !EnsureVisuals())
 	{
 		SetCalloutVisible(false);
 		return;
@@ -315,7 +358,7 @@ void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType
 		FMath::Max(1.f, LabelWidth) / MeasuredSize.X);
 	const FVector2D DesiredSize = MeasuredSize * TextScale;
 	InteractionUILayout::FLayout Layout;
-	if (!BuildCalloutLayout(TargetLocalPoint, DesiredSize, Hand, DeltaTime, Layout))
+	if (!BuildCalloutLayout(LocalPoint, DesiredSize, Hand, DeltaTime, Layout))
 	{
 		SetCalloutVisible(false);
 		return;
@@ -324,7 +367,8 @@ void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType
 	const FVector Anchor = View.TransformPosition(Layout.Anchor * UnitsPerCentimeter);
 	const FVector End = View.TransformPosition(Layout.End * UnitsPerCentimeter);
 	const float Thickness = FMath::Max(0.01f, LineThickness) * (FMath::Max(1.f, LineThicknessPercent) / 100.f) * UnitsPerCentimeter;
-	UpdateSegment(Connector, bBehindCamera ? View.TransformPosition(LocalPoint * UnitsPerCentimeter) : PointLocation, Anchor, Thickness);
+	// Visibility and camera-plane crossings never replace the actual interaction point.
+	UpdateSegment(Connector, PointLocation, Anchor, Thickness);
 	UpdateSegment(Underline, Anchor, End, Thickness);
 	LineMaterial->SetVectorParameterValue(TEXT("TintColorAndOpacity"), Color);
 	LineMaterial->SetVectorParameterValue(TEXT("BackColor"), Color);
@@ -461,7 +505,8 @@ void UInteractionUIComponent::DestroyVisuals()
 	LabelText.Reset();
 	LabelContent.Reset();
 	LabelScaleBox.Reset();
-	CachedSpacePadding = -1.;
+	CachedLabelSize.Reset();
+	MeasuredLabelText = FTextSnapshot();
 	LineMaterial = nullptr;
 	ActiveMaterial = nullptr;
 }

@@ -9,13 +9,40 @@
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "Items/ItemCube.h"
 #include "Player/BasicPlayer.h"
+#include "Player/VRPlayer.h"
+#include "Tests/PlayerModeTestTypes.h"
+#include "Tests/ScopedPIESettings.h"
 
 namespace
 {
 struct FInteractionCachePIEState
 {
+	TSubclassOf<ULocalPlayer> PreviousLocalPlayerClass = GEngine->LocalPlayerClass;
+	EPlayerPawnMode PreviousPrimaryMode = GetDefault<UPlayerModePIETestLocalPlayer>()->PrimaryMode;
+	EPlayerPawnMode PreviousSecondaryMode = GetDefault<UPlayerModePIETestLocalPlayer>()->SecondaryMode;
+	bool bPreviousLegacyOptions = GetDefault<UPlayerModePIETestLocalPlayer>()->bLegacyOptions;
+	FScopedPIESettings PlaySettings{PIE_Standalone, 1, false};
 	TArray<TWeakObjectPtr<UGrabManager>> Managers;
 	double Deadline = FPlatformTime::Seconds() + 60.;
+
+	FInteractionCachePIEState()
+	{
+		// Select VR before login, independent of HMD, CLI mode and editor preferences.
+		GEngine->LocalPlayerClass = UPlayerModePIETestLocalPlayer::StaticClass();
+		UPlayerModePIETestLocalPlayer* Defaults = GetMutableDefault<UPlayerModePIETestLocalPlayer>();
+		Defaults->PrimaryMode = EPlayerPawnMode::VR;
+		Defaults->SecondaryMode = EPlayerPawnMode::VR;
+		Defaults->bLegacyOptions = false;
+	}
+
+	~FInteractionCachePIEState()
+	{
+		GEngine->LocalPlayerClass = PreviousLocalPlayerClass;
+		UPlayerModePIETestLocalPlayer* Defaults = GetMutableDefault<UPlayerModePIETestLocalPlayer>();
+		Defaults->PrimaryMode = PreviousPrimaryMode;
+		Defaults->SecondaryMode = PreviousSecondaryMode;
+		Defaults->bLegacyOptions = bPreviousLegacyOptions;
+	}
 };
 
 class FCheckInteractionCachePIE : public IAutomationLatentCommand
@@ -54,6 +81,7 @@ public:
 		{
 			if (!Player->IsLocallyControlled())
 				continue;
+			Test->TestNotNull(TEXT("The fixture explicitly spawns a VR pawn before possession"), Cast<AVRPlayer>(*Player));
 			UGrabManager* Manager = Player->GetGrabManager();
 			if (!Test->TestNotNull(TEXT("The local player has a grab manager"), Manager))
 				continue;
@@ -61,14 +89,14 @@ public:
 			Manager->SetInteractionDetectionCullingDistance(1000000.f);
 			Manager->RefreshNearbyInteractionPoints();
 			TInlineComponentArray<UHandSlot*> Hands(*Player);
-			Test->TestTrue(TEXT("The VR player has two hand slots"), Hands.Num() >= 2);
+			Test->TestEqual(TEXT("The VR player has exactly two hand slots"), Hands.Num(), 2);
 			Test->TestTrue(TEXT("The manager discovers nearby points in PIE"), !Manager->GetNearbyInteractionPoints().IsEmpty());
 			for (UHandSlot* Hand : Hands)
 				Test->TestTrue(TEXT("Both hand slots consume the same manager cache"), Hand->GetGrabManager() == Manager);
 			for (const TWeakInterfacePtr<IInteractablePoint>& Entry : Manager->GetNearbyInteractionPoints())
 				Test->TestTrue(TEXT("Every cached point belongs to the PIE world"), Entry.IsValid() && Entry.GetObject()->GetWorld() == World);
 		}
-		Test->TestTrue(TEXT("PIE has a local interaction manager"), !State->Managers.IsEmpty());
+		Test->TestEqual(TEXT("Standalone PIE has exactly one local interaction manager"), State->Managers.Num(), 1);
 		return true;
 	}
 

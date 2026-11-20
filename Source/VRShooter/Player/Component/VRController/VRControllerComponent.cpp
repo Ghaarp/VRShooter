@@ -12,14 +12,25 @@
 #include "Player/Component/VRController/Interface/VRControllable.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "InputAction.h"
 #include "InputActionValue.h"
 #include "Camera/CameraComponent.h"
 #include "InteractiveSystem/Interface/GrabManagerCompatible.h"
 #include "InteractiveSystem/Player/Component/GrabManager.h"
+#include "UObject/ConstructorHelpers.h"
 
 // Sets default values for this component's properties
 UVRControllerComponent::UVRControllerComponent()
 {
+	static ConstructorHelpers::FObjectFinder<UInputAction> LeftAction(TEXT("/Game/Input/IA_ActionLeft.IA_ActionLeft"));
+	static ConstructorHelpers::FObjectFinder<UInputAction> RightAction(TEXT("/Game/Input/IA_ActionRight.IA_ActionRight"));
+	LeftTriggerAction = LeftAction.Object;
+	RightTriggerAction = RightAction.Object;
+	static ConstructorHelpers::FObjectFinder<UInputAction> LeftReload(TEXT("/Game/Input/IA_ReloadActionLeft.IA_ReloadActionLeft"));
+	static ConstructorHelpers::FObjectFinder<UInputAction> RightReload(TEXT("/Game/Input/IA_ReloadActionRight.IA_ReloadActionRight"));
+	LeftReloadAction = LeftReload.Object;
+	RightReloadAction = RightReload.Object;
+
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.TickGroup = TG_PrePhysics;
 	
@@ -146,6 +157,40 @@ void UVRControllerComponent::BindPlayerInput(UInputComponent* PlayerInputCompone
 		EnhancedInputComponent->BindAction(RightGrabAction, ETriggerEvent::Completed, this, &UVRControllerComponent::ResetGrabInput, InteractablePointHand::Right);
 		EnhancedInputComponent->BindAction(RightGrabAction, ETriggerEvent::Canceled, this, &UVRControllerComponent::ResetGrabInput, InteractablePointHand::Right);
 	}
+	if (LeftTriggerAction)
+	{
+		EnhancedInputComponent->BindAction(LeftTriggerAction, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandleActionInput, InteractablePointHand::Left);
+		EnhancedInputComponent->BindAction(LeftTriggerAction, ETriggerEvent::Completed, this, &UVRControllerComponent::ResetActionInput, InteractablePointHand::Left);
+		EnhancedInputComponent->BindAction(LeftTriggerAction, ETriggerEvent::Canceled, this, &UVRControllerComponent::ResetActionInput, InteractablePointHand::Left);
+	}
+	if (RightTriggerAction)
+	{
+		EnhancedInputComponent->BindAction(RightTriggerAction, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandleActionInput, InteractablePointHand::Right);
+		EnhancedInputComponent->BindAction(RightTriggerAction, ETriggerEvent::Completed, this, &UVRControllerComponent::ResetActionInput, InteractablePointHand::Right);
+		EnhancedInputComponent->BindAction(RightTriggerAction, ETriggerEvent::Canceled, this, &UVRControllerComponent::ResetActionInput, InteractablePointHand::Right);
+	}
+	if (LeftReloadAction)
+		EnhancedInputComponent->BindAction(LeftReloadAction, ETriggerEvent::Started, this, &UVRControllerComponent::HandleReloadInput, InteractablePointHand::Left);
+	if (RightReloadAction)
+		EnhancedInputComponent->BindAction(RightReloadAction, ETriggerEvent::Started, this, &UVRControllerComponent::HandleReloadInput, InteractablePointHand::Right);
+}
+
+void UVRControllerComponent::HandleReloadInput(InteractablePointHand Hand)
+{
+	if (GrabManager)
+		GrabManager->ReloadAction(Hand);
+}
+
+void UVRControllerComponent::HandleActionInput(const FInputActionValue& Value, InteractablePointHand Hand)
+{
+	if (GrabManager)
+		GrabManager->ActionInput(Hand, Value.Get<float>() >= GrabThreshold);
+}
+
+void UVRControllerComponent::ResetActionInput(InteractablePointHand Hand)
+{
+	if (GrabManager)
+		GrabManager->ActionInput(Hand, false);
 }
 
 void UVRControllerComponent::HandleGrabInput(const FInputActionValue& Value, InteractablePointHand Hand)

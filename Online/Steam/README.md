@@ -1,6 +1,6 @@
 # Minimal Steam sessions
 
-Runtime plugin loaded from the project's `AdditionalPluginDirectories`. Existing gameplay classes are unchanged. Steam OSS provides lobbies/invites; SteamSockets provides the network transport. Development App ID: 480 (shared Spacewar test application).
+The project loads its Steam runtime plugin through `AdditionalPluginDirectories`. Steam OSS provides lobbies/invites; SteamSockets provides the network transport. Development App ID: 480 (shared Spacewar test application).
 
 ## Try with two players
 
@@ -23,9 +23,8 @@ Blueprints can use **Get Game Instance Subsystem (SteamSessionSubsystem)** and c
 - Existing editor module dependencies in the main game module may block packaged builds. They are outside this integration; editor `-game` is the initial development launch path.
 - A successful compile or offline smoke test does not verify Steam authentication, relay connectivity, two-PC invitations, or VR gameplay.
 
-## Validation (2026-11-12)
+## Validation
 
-- UE 5.7.4 Editor Win64 Development build passed, including UHT and the new runtime module.
-- Editor `-game -nosteam -nullrhi -nohmd` smoke run passed: all three console commands reached the subsystem, reported the expected unavailable/not-hosting states, and exited normally. Log: `Saved/Logs/SteamOfflineSmoke.log`. No Error/Fatal entries were found.
-- Game Win64 Development build failed before compilation on the existing `VRShooter -> BlueprintGraph -> KismetCompiler -> UnrealEd` dependency. Existing source classes and build rules were left unchanged.
-- Automation suite, Steam login, live invites, two-PC connectivity and headset behavior were not run.
+The offline `-game -nosteam -nullrhi -nohmd` smoke test exercised all three
+console commands with Steam unavailable. Live invitations and relay connectivity
+still require the two-account check above.

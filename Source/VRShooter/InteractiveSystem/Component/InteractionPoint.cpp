@@ -9,6 +9,8 @@
 #include "InteractiveSystem/Player/Component/ItemSlot.h"
 #include "InteractiveSystem/Component/InteractionPointSocket.h"
 #include "InteractiveSystem/Interface/Interactable.h"
+#include "InteractiveSystem/Interface/InteractionMaster.h"
+#include "Player/Component/IK/Interface/UpperIKCompatible.h"
 
 // Sets default values for this component's properties
 UInteractionPoint::UInteractionPoint()
@@ -25,9 +27,26 @@ FText UInteractionPoint::GetInteractionDisplayName() const
 	return Actor ? Actor->InteractionDisplayName : FText::GetEmpty();
 }
 
+AActor* UInteractionPoint::GetPointOwner() const
+{
+	auto* Item = Cast<AInteractableActor>(GetOwner());
+	if (!Item || PointType != InteractablePointType::Hand)
+		return GetOwner();
+	while (AInteractableActor* Parent = Item->GetMountParent())
+		Item = Parent;
+	return Item;
+}
+
 IInteractable* UInteractionPoint::GetInteractableOwner()
 {
-	return Cast<IInteractable>(GetOwner());
+	return Cast<IInteractable>(GetPointOwner());
+}
+
+AInteractableActor* UInteractionPoint::GetActionTarget(bool& bSecondary) const
+{
+	// Mounted points still invoke the action authored on the part itself.
+	bSecondary = !bIsMainPoint;
+	return bIsMainPoint || bUseSecondaryAction ? Cast<AInteractableActor>(GetOwner()) : nullptr;
 }
 
 void UInteractionPoint::Attach(IInteractableMasterPoint* MasterPoint, bool bIsInstant)
@@ -36,7 +55,7 @@ void UInteractionPoint::Attach(IInteractableMasterPoint* MasterPoint, bool bIsIn
 		return;
 	if (bIsInstant && ConnectionState.bIsConnected)
 		return;
-	if (const AInteractableActor* Actor = Cast<AInteractableActor>(GetOwner()))
+	if (const AInteractableActor* Actor = Cast<AInteractableActor>(GetPointOwner()))
 		if (Actor->IsAttaching() || (bIsInstant && MasterPoint->IsWeldedTo(this)))
 			return;
 
@@ -58,6 +77,16 @@ void UInteractionPoint::Attach(IInteractableMasterPoint* MasterPoint, bool bIsIn
 		return;
 
 	AttachmentSocket = MatchingSocket;
+	GripInPreviewSpace = FTransform::Identity;
+	if (MatchingSocket && PointType == InteractablePointType::Hand)
+	{
+		const UObject* MasterOwner = MasterPoint->GetPointOwner();
+		const auto* IKOwner = Cast<IUpperIKCompatible>(MasterOwner);
+		const auto* Master = Cast<IInteractionMaster>(MasterOwner);
+		const USkeletalMeshComponent* Mesh = Master ? Master->GetFullBodyMesh() : nullptr;
+		if (IKOwner && IKOwner->IsUpperBodyIKEnabled() && IsValid(Mesh))
+			GripInPreviewSpace = MatchingSocket->GetGripInPreviewSpace(Mesh->GetSkeletalMeshAsset());
+	}
 	if (IInteractable* InteractableOwner = GetInteractableOwner())
 		InteractableOwner->Attach(this, MasterPoint, bIsInstant);
 }
@@ -65,7 +94,7 @@ void UInteractionPoint::Attach(IInteractableMasterPoint* MasterPoint, bool bIsIn
 FTransform UInteractionPoint::GetPointTransform() const
 {
 	if (AttachmentSocket.IsValid() && AttachmentSocket->GetAttachParent() == this)
-		return AttachmentSocket->GetComponentTransform();
+		return GripInPreviewSpace * AttachmentSocket->GetComponentTransform();
 	return GetComponentTransform();
 }
 
@@ -89,9 +118,11 @@ void UInteractionPoint::Detach()
 {
 	if (AppliedMaster.IsValid())
 		AppliedMaster->ClearAttachedPoint(this);
+	IInteractable* Actor = AppliedActor.IsValid() ? static_cast<IInteractable*>(AppliedActor.Get()) : GetInteractableOwner();
 	ReleaseConnection();
-	if (IInteractable* InteractableOwner = GetInteractableOwner())
-		InteractableOwner->Detach(this);
+	if (Actor)
+		Actor->Detach(this);
+	AppliedActor.Reset();
 }
 
 void UInteractionPoint::SetConnection(IInteractableMasterPoint* MasterPoint)
@@ -172,10 +203,12 @@ void UInteractionPoint::Reserve(UItemSlot* Slot, uint32 OwnershipId, bool bInsta
 		return;
 	++AttachmentState.AttachmentId;
 	AttachmentState.MasterPoint = Slot;
+	AttachmentState.BindingActor = Cast<AInteractableActor>(GetPointOwner());
 	AttachmentState.OwnershipId = OwnershipId;
 	AttachmentState.IsWeld = false;
 	AttachmentState.bIsInstant = bInstant;
 	ReservationElapsed = 0.f;
+	RefreshGripOwners(AttachmentState.BindingActor);
 	GetOwner()->ForceNetUpdate();
 }
 
@@ -183,11 +216,23 @@ void UInteractionPoint::ReleaseReservation(UItemSlot* Slot)
 {
 	if (!GetOwner()->HasAuthority() || AttachmentState.MasterPoint != Slot)
 		return;
+	AInteractableActor* BindingActor = AttachmentState.BindingActor;
 	++AttachmentState.AttachmentId;
 	AttachmentState.MasterPoint = nullptr;
+	AttachmentState.BindingActor = nullptr;
 	AttachmentState.IsWeld = false;
+	RefreshGripOwners(BindingActor);
 	ReconcileAttachment();
 	GetOwner()->ForceNetUpdate();
+}
+
+void UInteractionPoint::RefreshGripOwners(AInteractableActor* BindingActor)
+{
+	if (!IsValid(BindingActor) || PointType != InteractablePointType::Hand)
+		return;
+	BindingActor->RefreshGripOwner(*BindingActor);
+	if (auto* Part = Cast<AInteractableActor>(GetOwner()); Part && Part != BindingActor)
+		Part->RefreshGripOwner(*BindingActor);
 }
 
 void UInteractionPoint::ConfirmWeld(UItemSlot* Slot, uint32 Id)
@@ -208,12 +253,12 @@ void UInteractionPoint::OnRep_AttachmentState()
 
 void UInteractionPoint::ReconcileAttachment()
 {
-	AInteractableActor* Actor = Cast<AInteractableActor>(GetOwner());
-	if (!Actor)
-		return;
+	AInteractableActor* Actor = AttachmentState.BindingActor;
 	UItemSlot* Slot = AttachmentState.MasterPoint;
-	const bool bReady = IsInteractionEnabled()
+	const bool bReady = IsValid(Actor)
 		&& IsValid(Slot)
+		&& Actor == GetPointOwner()
+		&& IsInteractionEnabled()
 		&& Slot->IsInteractionEnabled()
 		&& Slot->GetRequestedInteractionPoint() == this;
 	if (AppliedId != AttachmentState.AttachmentId
@@ -238,9 +283,12 @@ void UInteractionPoint::ReconcileAttachment()
 		// Preserve a binding already applied for this ownership generation.
 		// A confirmed snapshot reconstructs a held item immediately on late join.
 		Attach(Slot, AttachmentState.IsWeld || AttachmentState.bIsInstant || Actor->IsAttached());
+		if (AppliedMaster == Slot)
+			AppliedActor = Actor;
 	}
 	const APawn* Pawn = Cast<APawn>(Slot->GetOwner());
-	const bool bLocalDriver = Pawn ? Pawn->IsLocallyControlled() : GetWorld()->GetNetMode() == NM_Standalone;
+	const bool bLocalDriver = Pawn ? Pawn->IsLocallyControlled() : GetWorld()->GetNetMode() == NM_Standalone
+		|| (Slot->GetInteractablePointType() == InteractablePointType::Mount && Slot->GetOwner()->HasAuthority());
 	if (Slot->IsWeldedTo(this))
 	{
 		Slot->SetAttachedPoint(this);
@@ -275,8 +323,14 @@ void UInteractionPoint::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 	ReconcileAttachment();
 	if (GetOwner()->HasAuthority() && IsValid(AttachmentState.MasterPoint))
 	{
+		// Destroying a mount can remove a child grip while its hand still exists.
+		if (AttachmentState.BindingActor != GetPointOwner())
+		{
+			AttachmentState.MasterPoint->ForceRelease();
+			return;
+		}
 		ReservationElapsed += DeltaTime;
-		const AInteractableActor* Actor = Cast<AInteractableActor>(GetOwner());
+		const AInteractableActor* Actor = AttachmentState.BindingActor;
 		if (!AttachmentState.IsWeld && Actor && ReservationElapsed > Actor->GetAttachmentTime() + 10.f)
 			AttachmentState.MasterPoint->ForceRelease();
 	}

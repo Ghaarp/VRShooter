@@ -5,6 +5,13 @@
 #include "CoreMinimal.h"
 
 UENUM(BlueprintType)
+enum class EItemLifecycleState : uint8
+{
+	Idle,
+	Cycling,
+};
+
+UENUM(BlueprintType)
 enum class InteractionActorType :uint8 {
 	None,
 	OneHanded,
@@ -17,6 +24,7 @@ enum class InteractablePointType :uint8 {
 	Hand,
 	Outer,
 	Inner,
+	Mount,
 };
 
 UENUM(BlueprintType)

@@ -4,8 +4,10 @@
 #include "InteractiveSystem/Actor/InteractableActor.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "PhysicsEngine/PhysicsConstraintComponent.h"
+#include "Engine/World.h"
+#include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Component/ItemActionComponent.h"
 #include "InteractiveSystem/Player/Component/ItemSlot.h"
 #include "InteractiveSystem/Interface/InteractableMasterPoint.h"
 #include "InteractiveSystem/Interface/InteractableSlavePoint.h"
@@ -29,6 +31,7 @@ AInteractableActor::AInteractableActor()
 	// Follow hand and skeletal socket transforms after physics and animation updates.
 	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 	bReplicates = true;
+	ActionComponent = CreateDefaultSubobject<UItemActionComponent>(TEXT("ItemAction"));
 
 }
 
@@ -45,6 +48,7 @@ void AInteractableActor::BeginPlay()
 void AInteractableActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AInteractableActor, LifecycleState);
 	RESET_REPLIFETIME_CONDITION(AInteractableActor, AttachmentReplication, COND_Never);
 }
 
@@ -52,6 +56,7 @@ void AInteractableActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	CallDetach();
 	DetachAll();
+	PlayerCollisionIgnores.Clear(*this);
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -65,15 +70,111 @@ void AInteractableActor::Tick(float DeltaTime)
 		if (IsValid(Point))
 			Point->ValidateConnection();
 	AttachmentTick(DeltaTime);
+	PlayerCollisionIgnores.RestoreSeparated(*this);
 }
 
 bool AInteractableActor::IsAttached() const
 {
-	TInlineComponentArray<UInteractionPoint*> Points(this);
-	for (const UInteractionPoint* Point : Points)
+	for (const UInteractionPoint* Point : GetInteractionPoints())
 		if (IsValid(Point) && Point->GetConnectionState().bIsConnected)
 			return true;
 	return false;
+}
+
+AInteractableActor* AInteractableActor::GetMountParent() const
+{
+	auto* Parent = Cast<AInteractableActor>(GetAttachParentActor());
+	if (!Parent)
+		return nullptr;
+	for (UItemSlot* Slot : TInlineComponentArray<UItemSlot*>(Parent))
+		if (Slot->GetInteractablePointType() == InteractablePointType::Mount && Slot->GetWeldedRoot() == GetRootComponent())
+			return Parent;
+	return nullptr;
+}
+
+TInlineComponentArray<UInteractionPoint*> AInteractableActor::GetInteractionPoints() const
+{
+	TInlineComponentArray<UInteractionPoint*> Points(this);
+	if (GetMountParent())
+	{
+		Points.RemoveAll([](UInteractionPoint* Point) { return Point->GetInteractablePointType() == InteractablePointType::Hand; });
+		return Points;
+	}
+	TArray<AActor*> MountedItems;
+	GetAttachedActors(MountedItems);
+	for (int32 Index = 0; Index < MountedItems.Num(); ++Index)
+	{
+		auto* Item = Cast<AInteractableActor>(MountedItems[Index]);
+		if (!Item || !Item->GetMountParent())
+			continue;
+		for (UInteractionPoint* Point : TInlineComponentArray<UInteractionPoint*>(Item))
+			if (Point->GetInteractablePointType() == InteractablePointType::Hand)
+				Points.Add(Point);
+		Item->GetAttachedActors(MountedItems, false);
+	}
+	return Points;
+}
+
+void AInteractableActor::Action_Implementation(const FItemActionArgs& Args)
+{
+}
+
+void AInteractableActor::SecondaryAction_Implementation()
+{
+}
+
+void AInteractableActor::DispatchAction(bool bSecondary, const FItemActionArgs& Args)
+{
+	if (bSecondary)
+		SecondaryAction();
+	else
+		Action(Args);
+}
+
+void AInteractableActor::ActionInput_Implementation(const FItemActionInput& Input)
+{
+	if (Input.bJustPressed)
+		ActionComponent->ExecuteAction(Input);
+}
+
+void AInteractableActor::RefreshGripOwner(const AInteractableActor& BindingActor)
+{
+	AActor* Holder = nullptr;
+	for (const UInteractionPoint* Point : BindingActor.GetInteractionPoints())
+	{
+		const auto& State = Point->GetAttachmentState();
+		if (State.BindingActor == &BindingActor
+			&& IsValid(State.MasterPoint)
+			&& State.MasterPoint->GetInteractablePointType() == InteractablePointType::Hand
+			&& State.MasterPoint->GetRequestedInteractionPoint() == Point
+			&& (this == &BindingActor || Point->GetOwner() == this))
+		{
+			Holder = State.MasterPoint->GetOwner();
+			break;
+		}
+	}
+	if (IsValid(Holder))
+	{
+		if (!OwnerBeforeGrip.IsSet())
+			OwnerBeforeGrip.Emplace(GetOwner());
+	}
+	else if (OwnerBeforeGrip.IsSet())
+	{
+		Holder = OwnerBeforeGrip.GetValue().Get();
+		OwnerBeforeGrip.Reset();
+	}
+	else
+		return;
+
+	if (GetOwner() != Holder)
+	{
+		SetOwner(Holder);
+		ForceNetUpdate();
+	}
+}
+
+void AInteractableActor::ReloadAction_Implementation()
+{
 }
 
 IInteractableSlavePoint* AInteractableActor::GetMainPoint()
@@ -89,8 +190,7 @@ bool AInteractableActor::IsFreeForInteraction() const
 {
 	if (IsAttaching() || IsAttached())
 		return false;
-	TInlineComponentArray<UInteractionPoint*> Points(this);
-	for (const UInteractionPoint* Point : Points)
+	for (const UInteractionPoint* Point : GetInteractionPoints())
 		if (IsValid(Point) && IsValid(Point->GetAttachmentState().MasterPoint))
 			return false;
 	return true;
@@ -232,15 +332,14 @@ void AInteractableActor::Detach(IInteractableSlavePoint* SlavePoint)
 		ResetAttachment(true);
 	if (SlavePoint)
 		if (UInteractionPoint* Point = Cast<UInteractionPoint>(SlavePoint->_getUObject()))
-			if (Point->GetOwner() == this)
+			if (Point->GetPointOwner() == this)
 				Point->ReleaseConnection();
 	UpdateAttachmentPhysics(!IsAttached() && !IsAttaching());
 }
 
 void AInteractableActor::DetachAll()
 {
-	TInlineComponentArray<UInteractionPoint*> Points(this);
-	for (UInteractionPoint* Point : Points)
+	for (UInteractionPoint* Point : GetInteractionPoints())
 		if (IsValid(Point))
 			Point->Detach();
 	if (IsAttaching())
@@ -251,8 +350,7 @@ void AInteractableActor::CallDetach()
 {
 	if (!HasAuthority())
 		return;
-	TInlineComponentArray<UInteractionPoint*> Points(this);
-	for (UInteractionPoint* Point : Points)
+	for (UInteractionPoint* Point : GetInteractionPoints())
 		if (UItemSlot* Slot = Point->GetAttachmentState().MasterPoint)
 			if (Slot->GetRequestedInteractionPoint() == Point)
 				Slot->ForceRelease();
@@ -312,104 +410,90 @@ void AInteractableActor::ResetAttachment(bool bRestorePhysics)
 {
 	++AttachmentSerial;
 	if (bRestorePhysics)
-	{
 		for (const TWeakObjectPtr<UPrimitiveComponent>& Primitive : AttachmentSession.SimulatedComponents)
 			if (Primitive.IsValid())
 				Primitive->SetSimulatePhysics(true);
-		UpdateAttachmentPhysics(!IsAttached());
-	}
 
 	AttachmentSession = FAttachmentSession();
-}
-
-void AInteractableActor::ClearPlayerCollisionIgnores()
-{
-	for (const FPlayerCollisionIgnore& Pair : PlayerCollisionIgnores)
-	{
-		if (Pair.Constraint.IsValid())
-			Pair.Constraint->DestroyComponent();
-		if (Pair.Capsule.IsValid() && Pair.Body.IsValid())
-		{
-			Pair.Capsule->IgnoreComponentWhenMoving(Pair.Body.Get(), Pair.bCapsuleIgnoredBody);
-			Pair.Body->IgnoreComponentWhenMoving(Pair.Capsule.Get(), Pair.bBodyIgnoredCapsule);
-		}
-	}
-	PlayerCollisionIgnores.Reset();
+	if (bRestorePhysics)
+		UpdateAttachmentPhysics(!IsAttached());
 }
 
 void AInteractableActor::UpdateAttachmentCollision(bool bRestoreOriginal)
 {
 	TArray<UPrimitiveComponent*> Capsules;
+	TArray<UPrimitiveComponent*> ContactBodies;
 	bool bInventory = false;
+	bool bMounted = false;
 	auto AddMaster = [&](IInteractableMasterPoint* Master)
 	{
 		if (!Master || !IsValid(Master->GetPointOwner()))
 			return;
 		const UItemSlot* Slot = Cast<UItemSlot>(Master->_getUObject());
 		bInventory |= Slot && Slot->IsInventorySlot();
+		if (const UHandSlot* Hand = Cast<UHandSlot>(Slot))
+			if (IsValid(Hand->GetPhysicalHand()))
+				ContactBodies.AddUnique(Hand->GetPhysicalHand());
+		if (Slot && Master->GetInteractablePointType() == InteractablePointType::Mount)
+		{
+			bMounted = true;
+			if (auto* Carrier = Cast<UPrimitiveComponent>(Slot->GetOwner()->GetRootComponent()))
+				ContactBodies.AddUnique(Carrier);
+		}
 		if (UCapsuleComponent* Capsule = Master->GetPointOwner()->FindComponentByClass<UCapsuleComponent>())
 			Capsules.AddUnique(Capsule);
 	};
 	if (!bRestoreOriginal)
 	{
 		AddMaster(AttachmentSession.MasterPoint.Get());
-		TInlineComponentArray<UInteractionPoint*> Points(this);
-		for (UInteractionPoint* Point : Points)
+		for (UInteractionPoint* Point : GetInteractionPoints())
 			if (Point->GetConnectionState().bIsConnected)
 				AddMaster(Point->GetConnectionState().MasterPoint.Get());
 	}
+	// The assembly's grips protect each mounted item, while its own master
+	// still determines its collision mode and its contact with the carrier.
+	if (const AInteractableActor* Parent = GetMountParent())
+	{
+		const AInteractableActor* Assembly = Parent;
+		while (const AInteractableActor* Ancestor = Assembly->GetMountParent())
+			Assembly = Ancestor;
+
+		auto AddGrip = [&](IInteractableMasterPoint* Master)
+		{
+			if (Master && Master->GetInteractablePointType() == InteractablePointType::Hand)
+				AddMaster(Master);
+		};
+		AddGrip(Assembly->AttachmentSession.MasterPoint.Get());
+		for (UInteractionPoint* Point : Assembly->GetInteractionPoints())
+			if (Point->GetConnectionState().bIsConnected)
+				AddGrip(Point->GetConnectionState().MasterPoint.Get());
+	}
 	// Inventory removes both query and simulation collision, including child primitives.
-	if (bRestoreOriginal || bInventory)
-		ClearPlayerCollisionIgnores();
+	if (bInventory)
+		PlayerCollisionIgnores.Clear(*this);
+	TArray<UPrimitiveComponent*, TInlineAllocator<4>> CollidableBodies;
 	for (const FOriginalPhysicsState& State : OriginalPhysicsState)
 		if (UPrimitiveComponent* Body = State.Body.Get())
 		{
 			// The item owns inventory suspension and restores it after collision is back.
-			if (bInventory && Body->IsSimulatingPhysics())
+			if ((bInventory || bMounted) && Body->IsSimulatingPhysics())
 				Body->SetSimulatePhysics(false);
-			const ECollisionEnabled::Type Mode = bInventory ? ECollisionEnabled::NoCollision : State.CollisionEnabled;
+			ECollisionEnabled::Type Mode = State.CollisionEnabled;
+			if (bInventory)
+				Mode = ECollisionEnabled::NoCollision;
+			else if (bMounted && Mode == ECollisionEnabled::QueryAndPhysics)
+				Mode = ECollisionEnabled::QueryOnly;
 			if (Body->GetCollisionEnabled() != Mode)
 				Body->SetCollisionEnabled(Mode);
+			if (!bInventory && State.CollisionEnabled != ECollisionEnabled::NoCollision)
+				CollidableBodies.Add(Body);
 		}
-	if (bRestoreOriginal || bInventory)
-		return;
+	if (!bInventory)
+		PlayerCollisionIgnores.Update(*this, Capsules, ContactBodies, CollidableBodies);
 
-	// Keep existing pairs until the last grip ends; two hands share one exclusion.
-	for (UPrimitiveComponent* Capsule : Capsules)
-		for (const FOriginalPhysicsState& State : OriginalPhysicsState)
-		{
-			UPrimitiveComponent* Body = State.Body.Get();
-			if (!Body || State.CollisionEnabled == ECollisionEnabled::NoCollision)
-				continue;
-			FPlayerCollisionIgnore* Pair = PlayerCollisionIgnores.FindByPredicate([&](const FPlayerCollisionIgnore& Entry)
-			{
-				return Entry.Capsule == Capsule && Entry.Body == Body;
-			});
-			if (!Pair)
-			{
-				Pair = &PlayerCollisionIgnores.AddDefaulted_GetRef();
-				Pair->Capsule = Capsule;
-				Pair->Body = Body;
-				Pair->bCapsuleIgnoredBody = Capsule->GetMoveIgnoreComponents().Contains(Body);
-				Pair->bBodyIgnoredCapsule = Body->GetMoveIgnoreComponents().Contains(Capsule);
-				Capsule->IgnoreComponentWhenMoving(Body, true);
-				Body->IgnoreComponentWhenMoving(Capsule, true);
-				UPhysicsConstraintComponent* Constraint = NewObject<UPhysicsConstraintComponent>(this, NAME_None, RF_Transient);
-				AddInstanceComponent(Constraint);
-				Constraint->SetLinearXLimit(LCM_Free, 0.f);
-				Constraint->SetLinearYLimit(LCM_Free, 0.f);
-				Constraint->SetLinearZLimit(LCM_Free, 0.f);
-				Constraint->SetAngularSwing1Limit(ACM_Free, 0.f);
-				Constraint->SetAngularSwing2Limit(ACM_Free, 0.f);
-				Constraint->SetAngularTwistLimit(ACM_Free, 0.f);
-				Constraint->SetDisableCollision(true);
-				Constraint->RegisterComponent();
-				Pair->Constraint = Constraint;
-			}
-			// Body recreation during scaling/simulation changes can invalidate the joint.
-			if (Body->IsSimulatingPhysics()
-				&& Pair->Constraint.IsValid()
-				&& !Pair->Constraint->ConstraintInstance.IsValidConstraintInstance())
-				Pair->Constraint->SetConstrainedComponents(Capsule, NAME_None, Body, NAME_None);
-		}
+	TArray<AActor*> AttachedActors;
+	GetAttachedActors(AttachedActors);
+	for (AActor* Actor : AttachedActors)
+		if (auto* Item = Cast<AInteractableActor>(Actor); IsValid(Item) && Item->GetMountParent() == this)
+			Item->UpdateAttachmentCollision(false);
 }

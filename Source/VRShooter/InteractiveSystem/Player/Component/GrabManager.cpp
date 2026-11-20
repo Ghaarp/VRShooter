@@ -12,8 +12,10 @@
 #include "DrawDebugHelpers.h"
 #include "HAL/IConsoleManager.h"
 
+#if ENABLE_DRAW_DEBUG
 static TAutoConsoleVariable<int32> CVarShowInteractionRanges(
-	TEXT("vr.Interaction.ShowRanges"), 1, TEXT("Draw interaction ranges: green = usable cached point, yellow = inactive."), ECVF_Cheat);
+	TEXT("vr.Interaction.ShowRanges"), 1, TEXT("Draw interaction ranges for opted-in points."), ECVF_Cheat);
+#endif
 
 // Sets default values for this component's properties
 UGrabManager::UGrabManager()
@@ -32,27 +34,18 @@ void UGrabManager::BeginPlay()
 void UGrabManager::DiscoverSlots()
 {
 
-	ItemSlots.Reset();
 	HandSlots.Reset();
 	AActor* Player = GetOwner();
 	if (!Player)
 		return;
 
 	// Discover slots created in C++ and Blueprint construction scripts.
-	TInlineComponentArray<UActorComponent*> Slots(Player);
-	ItemSlots.Reserve(Slots.Num());
-	for (UActorComponent* Component : Slots)
+	for (UHandSlot* Hand : TInlineComponentArray<UHandSlot*>(Player))
 	{
-		IInteractableMasterPoint* Slot = Cast<IInteractableMasterPoint>(Component);
-		if (!IsValid(Component) || !Component->IsRegistered() || !Slot)
+		if (!IsValid(Hand) || !Hand->IsRegistered())
 			continue;
-
-		ItemSlots.Add(Slot);
-		if (UHandSlot* Hand = Cast<UHandSlot>(Component))
-		{
-			HandSlots.Add(Slot);
-			Hand->SetGrabManager(this);
-		}
+		HandSlots.Add(Hand);
+		Hand->SetGrabManager(this);
 	}
 }
 
@@ -82,7 +75,7 @@ void UGrabManager::TickComponent(float DeltaTime, ELevelTick TickType, FActorCom
 			TInlineComponentArray<UInteractionPoint*> Points(*Actor);
 			for (UInteractionPoint* Point : Points)
 			{
-				if (!IsValid(Point) || !Point->IsRegistered())
+				if (!IsValid(Point) || !Point->IsRegistered() || !Point->isDrawDebugSphere)
 					continue;
 				const bool bCached = NearbyInteractionPoints.ContainsByPredicate(
 					[Point](const TWeakInterfacePtr<IInteractablePoint>& Entry) { return Entry.GetObject() == Point; });
@@ -96,7 +89,7 @@ void UGrabManager::TickComponent(float DeltaTime, ELevelTick TickType, FActorCom
 								break;
 							}
 				DrawDebugSphere(GetWorld(), Point->GetPointLocation(), FMath::Max(Point->GetInteractionRange(), 0.f),
-					24, bUsable ? FColor::Green : FColor::Yellow, false, 0.f, 0, 1.f);
+					24, bUsable ? FColor::Green : FColor::Yellow, false, 0.f, 0, 0.5f);
 			}
 		}
 	}
@@ -150,7 +143,6 @@ void UGrabManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		if (UHandSlot* Hand = Cast<UHandSlot>(Slot.GetObject()))
 			if (Hand->GetGrabManager() == this)
 				Hand->SetGrabManager(nullptr);
-	ItemSlots.Reset();
 	HandSlots.Reset();
 	NearbyInteractionPoints.Reset();
 	bDetectionCacheInitialized = false;
@@ -174,4 +166,24 @@ void UGrabManager::Release(InteractablePointHand Hand)
 		if (UHandSlot* Slot = Cast<UHandSlot>(Entry.GetObject()))
 			if (Slot->GetInteractablePointHand() == Hand)
 				Slot->Release();
+}
+
+void UGrabManager::ActionInput(InteractablePointHand Hand, bool bHeld)
+{
+	for (const auto& Entry : HandSlots)
+		if (UHandSlot* Slot = Cast<UHandSlot>(Entry.GetObject()); Slot && Slot->GetInteractablePointHand() == Hand)
+		{
+			Slot->ActionInput(bHeld);
+			return;
+		}
+}
+
+void UGrabManager::ReloadAction(InteractablePointHand Hand)
+{
+	for (const auto& Entry : HandSlots)
+		if (UHandSlot* Slot = Cast<UHandSlot>(Entry.GetObject()); Slot && Slot->GetInteractablePointHand() == Hand)
+		{
+			Slot->ReloadAction();
+			return;
+		}
 }

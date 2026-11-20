@@ -10,7 +10,7 @@ public class VRShooter : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "UMG", "Slate", "SlateCore", "AnimGraphRuntime", "BlueprintGraph", "Niagara", "RigVM", "ControlRig", "AnimGraph", "XRBase", "VRShooterXRBridge" });
 
-        PrivateDependencyModuleNames.AddRange(new string[] { "HeadMountedDisplay", "NetCore", "OpenXRHMD" });
+        PrivateDependencyModuleNames.AddRange(new string[] { "HeadMountedDisplay", "NetCore", "OpenXRHMD", "PhysicsCore", "Chaos" });
 
         if (Target.bBuildEditor)
         {

@@ -10,6 +10,7 @@
 #include "ItemSlot.generated.h"
 
 class UInteractionPoint;
+class UInventorySlot;
 class UPrimitiveComponent;
 
 UCLASS( Abstract, ClassGroup=(Custom))
@@ -51,6 +52,7 @@ public:
 	virtual AActor* GetPointOwner() const override { return GetOwner(); }
 	virtual InteractablePointType GetInteractablePointType() {return PointType; };
 	virtual InteractablePointHand GetInteractablePointHand() {return PointHand; };
+	InteractablePointHand GetInteractablePointHand() const { return PointHand; }
 	virtual bool UsesPhysicsAttachment() const override { return false; }
 	virtual bool Weld(IInteractableSlavePoint* SlavePoint, bool bTeleportToSlave = false) override;
 	virtual void Unweld(IInteractableSlavePoint* SlavePoint) override;
@@ -71,7 +73,7 @@ protected:
 	virtual void DestroyWeld();
 	virtual bool IsWeldValid() const;
 
-	void ReleaseToInventory(UItemSlot* Target, UInteractionPoint* SourcePoint, uint32 SourceAttachmentId,
+	void ReleaseToInventory(UInventorySlot* Target, UInteractionPoint* SourcePoint, uint32 SourceAttachmentId,
 		uint32 ExpectedRevision, uint32 TargetRevision);
 
 private:

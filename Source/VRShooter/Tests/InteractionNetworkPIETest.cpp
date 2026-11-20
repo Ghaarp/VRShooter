@@ -7,7 +7,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "Tests/InteractionNetworkTestTypes.h"
 
@@ -15,9 +15,7 @@ namespace
 {
 struct FInteractionNetworkPIEState
 {
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	int32 Stage = 0;
 	double Deadline = FPlatformTime::Seconds() + 60.;
 	TWeakObjectPtr<AInteractionNetworkTestItem> ServerItem;
@@ -148,10 +146,7 @@ public:
 		if (GEditor->PlayWorld && FPlatformTime::Seconds() < State->Deadline + 10.)
 			return false;
 		Test->TestNull(TEXT("Network PIE shuts down"), GEditor->PlayWorld);
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
+		State->PlaySettings.Reset();
 		return true;
 	}
 
@@ -169,13 +164,7 @@ bool FInteractionNetworkPIETest::RunTest(const FString& Parameters)
 	UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
 	World->GetWorldSettings()->DefaultGameMode = AInteractionNetworkTestGameMode::StaticClass();
 	const TSharedRef<FInteractionNetworkPIEState> State = MakeShared<FInteractionNetworkPIEState>();
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	Settings->SetPlayNetMode(PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(2);
+	State->PlaySettings.Emplace(PIE_ListenServer, 2);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckInteractionNetworkPIE>(this, State));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());

@@ -2,6 +2,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
+#include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
 #include "Player/VRPlayer.h"
 #include "UObject/UnrealType.h"
 
@@ -13,7 +14,7 @@ bool FInteractionUIBindingTest::RunTest(const FString& Parameters)
 	auto CheckPlayer = [this](const AVRPlayer* Player)
 	{
 		const TInlineComponentArray<UInteractionUIComponent*> Callouts(Player);
-		TestEqual(TEXT("Player has exactly two callouts"), Callouts.Num(), 2);
+		TestEqual(TEXT("Player has two hand Price Tag sources and four inventory leashes"), Callouts.Num(), 6);
 		for (const FName Name : {FName(TEXT("LeftInteractionUI")), FName(TEXT("RightInteractionUI"))})
 		{
 			const FObjectPropertyBase* Property = FindFProperty<FObjectPropertyBase>(AVRPlayer::StaticClass(), Name);
@@ -26,6 +27,18 @@ bool FInteractionUIBindingTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("Callout uses the original fixed-anchor implementation"), Callout->GetClass() == UInteractionUIComponent::StaticClass());
 			TestTrue(TEXT("Callout retains its original named subobject"), Callout->GetFName() == Name && Callouts.Contains(Callout));
 			TestTrue(TEXT("Callout follows the hand selection cache"), Callout->bFollowHandSelection);
+		}
+		const FName SlotNames[] = {TEXT("LeftSpineInteractionUI"), TEXT("RightSpineInteractionUI"), TEXT("LeftBeltInteractionUI"), TEXT("RightBeltInteractionUI")};
+		for (int32 Index = 0; Index < 4; ++Index)
+		{
+			const FObjectPropertyBase* Property = FindFProperty<FObjectPropertyBase>(AVRPlayer::StaticClass(), SlotNames[Index]);
+			if (!TestNotNull(TEXT("Inventory leash property exists"), Property))
+				continue;
+			const auto* Callout = Cast<UInventoryInteractionUIComponent>(Property->GetObjectPropertyValue_InContainer(Player));
+			if (!TestNotNull(TEXT("Inventory has a dedicated leash component"), Callout))
+				continue;
+			TestEqual(TEXT("Slot owns its diagonal anchor independent of the interacting hand"), static_cast<int32>(Callout->SlotAnchor), Index);
+			TestFalse(TEXT("Inventory leash does not follow one hand's cache"), Callout->bFollowHandSelection);
 		}
 	};
 	CheckPlayer(GetDefault<AVRPlayer>());

@@ -19,6 +19,7 @@ class VRSHOOTER_API UInteractionPointSocket : public USkeletalMeshComponent
 public:
 	InteractablePointHand GetHand() const { return Hand; }
 	void SetHand(InteractablePointHand InHand) { Hand = InHand; }
+	FTransform GetGripInPreviewSpace(const USkeletalMesh* PlayerMesh) const;
 	UInteractionPoint* GetParent() const { return Parent; }
 	void SetParent(UInteractionPoint* InParent) { Parent = InParent; }
 

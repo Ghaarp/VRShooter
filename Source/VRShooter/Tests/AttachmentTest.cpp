@@ -3,18 +3,40 @@
 #include "Misc/AutomationTest.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/SkeletalMesh.h"
+#include "EnhancedInputComponent.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Engine/World.h"
+#include "InteractiveSystem/Physics/CollisionSeparation.h"
+#include "InteractiveSystem/Physics/ChaosCollisionIgnoreSubsystem.h"
 #include "GameFramework/Pawn.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Component/ItemActionComponent.h"
 #include "InteractiveSystem/Component/InteractionPointSocket.h"
 #include "Items/ItemCube.h"
+#include "Items/Rifle/Rifle.h"
+#include "Items/Rifle/RifleMagazine.h"
+#include "Items/Rifle/MagazineWell.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "InteractiveSystem/Player/Component/GrabManager.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "Chaos/Collision/CollisionConstraintFlags.h"
+#include "Chaos/PBDRigidsEvolutionGBF.h"
+#include "PBDRigidsSolver.h"
+#include "Physics/PhysicsInterfaceCore.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Tests/AttachmentTestTypes.h"
+#include "Player/VRPlayer.h"
+#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/VRController/VRControllerComponent.h"
+#include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
 #include "UObject/UnrealType.h"
 
 namespace
@@ -28,7 +50,7 @@ struct FAttachmentWorld
 	UAttachmentTestSlot* Slot;
 	UStaticMeshComponent* Body;
 
-	FAttachmentWorld(bool bUseUncontrolledPawn = false)
+	FAttachmentWorld(bool bUseUncontrolledPawn = false, TSubclassOf<AItemCube> ItemClass = AItemCube::StaticClass())
 	{
 		const FName Name = MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass());
 		const UWorld::InitializationValues Settings = UWorld::InitializationValues()
@@ -36,7 +58,7 @@ struct FAttachmentWorld
 		World = UWorld::CreateWorld(EWorldType::Game, false, Name, nullptr, true, ERHIFeatureLevel::Num, &Settings);
 		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
 		World->InitializeActorsForPlay(FURL());
-		Item = World->SpawnActor<AItemCube>();
+		Item = World->SpawnActor<AItemCube>(ItemClass);
 		Body = CastChecked<UStaticMeshComponent>(Item->GetRootComponent());
 		Body->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
 		Point = AddPoint();
@@ -144,10 +166,35 @@ bool FAttachmentCollisionTest::RunTest(const FString& Parameters)
 		UInteractionPoint* OtherPoint = Scene.AddPoint();
 		OtherPoint->Attach(OtherHand, true);
 		Scene.Point->Detach();
+		PhysicalHand->SetWorldLocation(Scene.Body->GetComponentLocation(), false, nullptr, ETeleportType::TeleportPhysics);
 		TestTrue(TEXT("Second hand retains capsule exclusion"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		UChaosCollisionIgnoreSubsystem* Registry = Scene.World->GetSubsystem<UChaosCollisionIgnoreSubsystem>();
+		Scene.Item->Tick(10.f);
+		TestEqual(TEXT("Released hand stays excluded while overlapping beyond former timeout"), Registry->GetRequestCount(PhysicalHand, Scene.Body), 1);
+		PhysicalHand->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+		Scene.Item->Tick(0.f);
+		TestEqual(TEXT("Released hand collision returns on separation while second hand holds"), Registry->GetRequestCount(PhysicalHand, Scene.Body), 0);
+		TestEqual(TEXT("Holding hand still excludes all item bodies"), Registry->GetRequestCount(OtherHandBody, Scene.Body), 1);
+		TestTrue(TEXT("Capsule stays excluded even when clear if another hand holds"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
 		OtherPoint->Detach();
-		TestFalse(TEXT("Last release restores capsule sweeps"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
-
+		Capsule->SetWorldLocation(Scene.Body->GetComponentLocation());
+		OtherHandBody->SetWorldLocation(Scene.Body->GetComponentLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+		Scene.Item->Tick(10.f);
+		TestTrue(TEXT("Last release retains capsule sweeps for as long as overlap persists"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		OtherPoint->Attach(OtherHand, true);
+		Capsule->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.));
+		OtherHandBody->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+		Scene.Item->Tick(0.f);
+		TestTrue(TEXT("Regrab cancels pending capsule restoration even when separated"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		TestEqual(TEXT("Regrab cancels pending hand restoration even when separated"), Registry->GetRequestCount(OtherHandBody, Scene.Body), 1);
+		OtherPoint->Detach();
+		OtherHandBody->SetWorldLocation(Scene.Body->GetComponentLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+		Scene.Item->Tick(0.f);
+		TestFalse(TEXT("Separated capsule restores immediately after final release"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		TestEqual(TEXT("Hand still overlapping stays excluded independently of capsule"), Registry->GetRequestCount(OtherHandBody, Scene.Body), 1);
+		OtherHandBody->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+		Scene.Item->Tick(0.f);
+		TestEqual(TEXT("Last hand simulation collision restored on separation"), Registry->GetRequestCount(OtherHandBody, Scene.Body), 0);
 		UInventorySlot* Inventory = NewObject<UInventorySlot>(Scene.Player);
 		Scene.Player->AddInstanceComponent(Inventory);
 		Inventory->SetupAttachment(Scene.Player->GetRootComponent());
@@ -171,7 +218,7 @@ bool FAttachmentCollisionTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Inventory release restores root mode"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::QueryAndPhysics);
 		TestEqual(TEXT("Inventory release restores distinct child mode"), Child->GetCollisionEnabled(), ECollisionEnabled::QueryOnly);
 		Scene.Point->Attach(Inventory);
-		Scene.Item->Tick(0.5f);
+		Scene.Item->Tick(Scene.Item->GetAttachmentTime() * 0.5f);
 		Scene.Point->Detach();
 		TestEqual(TEXT("Cancelled inventory transition restores collision"), Scene.Body->GetCollisionEnabled(), ECollisionEnabled::QueryAndPhysics);
 		// Cancellation must preserve exclusions that existed before the grab.
@@ -179,11 +226,267 @@ bool FAttachmentCollisionTest::RunTest(const FString& Parameters)
 		Scene.Point->Attach(Hand);
 		Scene.Point->Detach();
 		TestTrue(TEXT("Cancellation preserves pre-existing sweep ignores"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+		Capsule->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.));
+		Scene.Item->Tick(0.f);
 		TestFalse(TEXT("Cancellation removes only its reverse ignore"), Scene.Body->GetMoveIgnoreComponents().Contains(Capsule));
 	}
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReleaseCollisionMotionTest, "VRShooter.Interaction.Attachment.ReleaseCollisionMotion",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReleaseCollisionMotionTest::RunTest(const FString& Parameters)
+{
+	FAttachmentWorld Scene;
+	UCapsuleComponent* Capsule = NewObject<UCapsuleComponent>(Scene.Player);
+	Scene.Player->AddInstanceComponent(Capsule);
+	Capsule->SetupAttachment(Scene.Player->GetRootComponent());
+	Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Capsule->SetCollisionResponseToAllChannels(ECR_Block);
+	Capsule->RegisterComponent();
+	UStaticMeshComponent* PhysicalHand;
+	UHandSlot* Hand = Scene.AddHand(PhysicalHand);
+	PhysicalHand->SetCollisionResponseToAllChannels(ECR_Block);
+	Scene.Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Scene.Body->SetCollisionResponseToAllChannels(ECR_Block);
+	Scene.Body->SetEnableGravity(false);
+	Scene.Body->SetLinearDamping(0.f);
+	Scene.Body->SetAngularDamping(0.f);
+	Scene.Body->SetSimulatePhysics(true);
+	Scene.Point->Attach(Hand, true);
+	Scene.World->BeginPlay();
+	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+	auto Step = [&]()
+	{
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, 1.f / 60.f);
+	};
+	Step();
+	const FVector Velocity(120., 0., 0.);
+	Scene.Body->SetPhysicsLinearVelocity(Velocity);
+	Scene.Body->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+	Scene.Point->Detach();
+	const FVector Start = Scene.Body->GetComponentLocation();
+	TestTrue(TEXT("Release preserves existing linear velocity"), Scene.Body->GetPhysicsLinearVelocity().Equals(Velocity, 0.01));
+	for (int32 Index = 0; Index < 36; ++Index)
+		Step();
+	TestTrue(TEXT("Overlapping hand and capsule do not launch the released item"),
+		Scene.Body->GetPhysicsLinearVelocity().Equals(Velocity, 0.1));
+	TestTrue(TEXT("Released item follows its existing motion until separation"),
+		Scene.Body->GetComponentLocation().Equals(Start + Velocity * 0.6, 0.5));
+	TestTrue(TEXT("World collision stays enabled until separation"),
+		Scene.Body->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics);
+	TestTrue(TEXT("Capsule overlap remains excluded beyond former half-second timeout"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+	Capsule->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.));
+	Scene.Item->Tick(0.f);
+	TestFalse(TEXT("Actual moving item restores capsule collision once clear"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+	Scene.Point->Attach(Hand, true);
+	Scene.Point->Detach();
+	Scene.Item->Destroy();
+	TestFalse(TEXT("Destroying item clears pending capsule sweep ignore"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+	Scene.Item->Tick(0.f);
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReleaseCollisionRegrabTransferTest, "VRShooter.Interaction.Attachment.ReleaseCollisionRegrabTransfer",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReleaseCollisionRegrabTransferTest::RunTest(const FString& Parameters)
+{
+	for (bool bInstant : {false, true})
+		for (bool bReverseHands : {false, true})
+		{
+			FAttachmentWorld Scene;
+			UCapsuleComponent* Capsule = NewObject<UCapsuleComponent>(Scene.Player);
+			Scene.Player->AddInstanceComponent(Capsule);
+			Capsule->SetupAttachment(Scene.Player->GetRootComponent());
+			Capsule->InitCapsuleSize(20.f, 40.f);
+			Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+			Capsule->SetCollisionResponseToAllChannels(ECR_Block);
+			Capsule->RegisterComponent();
+			UStaticMeshComponent* Hands[2];
+			UHandSlot* Slots[2] = {Scene.AddHand(Hands[0]), Scene.AddHand(Hands[1])};
+			UHandSlot* First = Slots[bReverseHands ? 1 : 0];
+			UHandSlot* Second = Slots[bReverseHands ? 0 : 1];
+			UStaticMeshComponent* FirstBody = CastChecked<UStaticMeshComponent>(First->GetPhysicalHand());
+			UStaticMeshComponent* SecondBody = CastChecked<UStaticMeshComponent>(Second->GetPhysicalHand());
+			for (UStaticMeshComponent* HandBody : Hands)
+				HandBody->SetCollisionResponseToAllChannels(ECR_Block);
+			SecondBody->SetWorldLocation(FVector(1000., 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+			Scene.Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+			Scene.Body->SetCollisionResponseToAllChannels(ECR_Block);
+			Scene.Body->SetEnableGravity(false);
+			Scene.Body->SetSimulatePhysics(true);
+			UInteractionPoint* OtherPoint = Scene.AddPoint();
+			UChaosCollisionIgnoreSubsystem* Registry = Scene.World->GetSubsystem<UChaosCollisionIgnoreSubsystem>();
+			if (!TestNotNull(TEXT("Collision registry exists"), Registry))
+				return false;
+			// Isolate item filtering from fixture hand/hand and hand/capsule self contacts.
+			// Keep every hand/item response blocking so only the item lifecycle controls those pairs.
+			Registry->SetIgnored(Scene.Player, FirstBody, SecondBody, true);
+			Registry->SetIgnored(Scene.Player, Capsule, FirstBody, true);
+			Registry->SetIgnored(Scene.Player, Capsule, SecondBody, true);
+			Scene.World->BeginPlay();
+			TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+			auto Step = [&](int32 Count)
+			{
+				for (int32 Index = 0; Index < Count; ++Index)
+				{
+					++GFrameCounter;
+					Scene.World->Tick(LEVELTICK_All, 1.f / 60.f);
+				}
+			};
+			auto IsIgnoredInSolver = [&](UPrimitiveComponent* Other)
+			{
+				bool bIgnored = false;
+				FPhysicsCommand::ExecuteRead(Other->GetBodyInstance()->GetPhysicsActor(), Scene.Body->GetBodyInstance()->GetPhysicsActor(),
+					[&](const FPhysicsActorHandle& A, const FPhysicsActorHandle& B)
+					{
+						Chaos::FPhysicsSolver* Solver = A->GetSolver<Chaos::FPhysicsSolver>();
+						if (Solver && Solver == B->GetSolver<Chaos::FPhysicsSolver>())
+							bIgnored = Solver->GetEvolution()->GetBroadPhase().GetIgnoreCollisionManager().IgnoresCollision(
+								A->GetGameThreadAPI().UniqueIdx(), B->GetGameThreadAPI().UniqueIdx());
+					});
+				return bIgnored;
+			};
+			auto CheckState = [&](const TCHAR* Stage, bool bFirst, bool bSecond, bool bCapsule)
+			{
+				Step(2); // Consume registry changes in Chaos, not just the game-thread owner list.
+				UPrimitiveComponent* Endpoints[] = {FirstBody, SecondBody, Capsule};
+				const bool Expected[] = {bFirst, bSecond, bCapsule};
+				for (int32 Index = 0; Index < 3; ++Index)
+				{
+					const FString Label = FString::Printf(TEXT("Instant=%d Reverse=%d %s pair=%d"), bInstant, bReverseHands, Stage, Index);
+					TestEqual(Label + TEXT(" registry owners"), Registry->GetRequestCount(Endpoints[Index], Scene.Body), Expected[Index] ? 1 : 0);
+					TestEqual(Label + TEXT(" Chaos filter"), IsIgnoredInSolver(Endpoints[Index]), Expected[Index]);
+					TestEqual(Label + TEXT(" endpoint sweep"), Endpoints[Index]->GetMoveIgnoreComponents().Contains(Scene.Body), Expected[Index]);
+					TestEqual(Label + TEXT(" item sweep"), Scene.Body->GetMoveIgnoreComponents().Contains(Endpoints[Index]), Expected[Index]);
+				}
+			};
+			auto MoveAway = [&](UPrimitiveComponent* Component, const FVector& Offset)
+			{
+				Component->SetWorldLocation(Scene.Body->GetComponentLocation() + Offset, false, nullptr, ETeleportType::TeleportPhysics);
+			};
+
+			Scene.Point->Attach(First, bInstant);
+			Scene.Item->Tick(3.f);
+			TestTrue(TEXT("First grip completes"), First->IsWeldedTo(Scene.Point));
+			CheckState(TEXT("first grip"), true, false, true);
+			Scene.Point->Detach();
+			Step(40); // Stay inside longer than the removed fixed timeout.
+			TestFalse(TEXT("First release really overlaps the hand"), InteractionCollision::AreComponentsSeparated(FirstBody, Scene.Body));
+			TestFalse(TEXT("First release really overlaps the capsule"), InteractionCollision::AreComponentsSeparated(Capsule, Scene.Body));
+			CheckState(TEXT("released inside first hand"), true, false, true);
+
+			Scene.Point->Attach(First, bInstant);
+			Scene.Item->Tick(3.f);
+			TestTrue(TEXT("Same hand regrabs before separation"), First->IsWeldedTo(Scene.Point));
+			// Prove regrab cancelled pending restoration even if the hand briefly clears.
+			const FTransform HandPose = FirstBody->GetComponentTransform();
+			MoveAway(FirstBody, FVector(1000., 0., 0.));
+			Scene.Item->Tick(0.f);
+			TestEqual(TEXT("Regrabbed hand cannot restore from a stale pending release"), Registry->GetRequestCount(FirstBody, Scene.Body), 1);
+			FirstBody->SetWorldTransform(HandPose, false, nullptr, ETeleportType::TeleportPhysics);
+			MoveAway(Capsule, FVector(0., 1000., 0.));
+			CheckState(TEXT("regrab retains clear capsule while held"), true, false, true);
+			Capsule->SetWorldLocation(Scene.Body->GetComponentLocation());
+			OtherPoint->Attach(Second, true);
+			TestTrue(TEXT("Second hand joins the regrabbed item"), Second->IsWeldedTo(OtherPoint));
+			CheckState(TEXT("both hands after regrab"), true, true, true);
+			Scene.Point->Detach();
+			CheckState(TEXT("transferred to second hand with first still overlapping"), true, true, true);
+			OtherPoint->Detach();
+			Step(40);
+			TestFalse(TEXT("Final release still overlaps first hand"), InteractionCollision::AreComponentsSeparated(FirstBody, Scene.Body));
+			TestFalse(TEXT("Final release still overlaps second hand"), InteractionCollision::AreComponentsSeparated(SecondBody, Scene.Body));
+			TestFalse(TEXT("Final release still overlaps capsule"), InteractionCollision::AreComponentsSeparated(Capsule, Scene.Body));
+			CheckState(TEXT("other hand released last inside all endpoints"), true, true, true);
+
+			MoveAway(FirstBody, FVector(1000., 0., 0.));
+			CheckState(TEXT("first hand cleared"), false, true, true);
+			MoveAway(Capsule, FVector(0., 1000., 0.));
+			CheckState(TEXT("capsule cleared"), false, true, false);
+			MoveAway(SecondBody, FVector(-1000., 0., 0.));
+			CheckState(TEXT("every endpoint cleared"), false, false, false);
+			Step(40);
+			CheckState(TEXT("no stale exclusion returns"), false, false, false);
+			FHitResult Hit;
+			Capsule->MoveComponent(FVector(0., -2000., 0.), FQuat::Identity, true, &Hit);
+			TestTrue(TEXT("Restored capsule performs a real blocking sweep against the item"), Hit.bBlockingHit && Hit.GetComponent() == Scene.Body);
+		}
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReleaseCollisionGeometryTest, "VRShooter.Interaction.Attachment.ReleaseCollisionGeometry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FReleaseCollisionGeometryTest::RunTest(const FString& Parameters)
+{
+	FAttachmentWorld Scene;
+	USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/XRMannequins/Meshes/SKM_MannyXR_left.SKM_MannyXR_left"));
+	if (!TestTrue(TEXT("Two-bone skeletal fixture loads"), Mesh && Mesh->GetRefSkeleton().GetNum() >= 2))
+		return false;
+	UPhysicsAsset* Asset = NewObject<UPhysicsAsset>();
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		USkeletalBodySetup* Setup = NewObject<USkeletalBodySetup>(Asset);
+		Setup->BoneName = Mesh->GetRefSkeleton().GetBoneName(Index);
+		Setup->PhysicsType = PhysType_Kinematic;
+		FKBoxElem Box(10.f, 10.f, 10.f);
+		Box.Center = FVector(40., 0., 0.);
+		Setup->AggGeom.BoxElems.Add(Box);
+		Asset->SkeletalBodySetups.Add(Setup);
+	}
+	Asset->UpdateBodySetupIndexMap();
+	Asset->UpdateBoundsBodiesArray();
+	auto AddSkeletal = [&](AActor* Owner)
+	{
+		USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(Owner);
+		Owner->AddInstanceComponent(Component);
+		Component->SetSkeletalMeshAsset(Mesh);
+		Component->SetPhysicsAsset(Asset);
+		Component->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+		Component->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Component->SetGenerateOverlapEvents(false);
+		Component->RegisterComponent();
+		return Component;
+	};
+	USkeletalMeshComponent* First = AddSkeletal(Scene.Item);
+	USkeletalMeshComponent* Second = AddSkeletal(Scene.Player);
+	auto PlaceBody = [&](USkeletalMeshComponent* Component, int32 Index, const FVector& Location)
+	{
+		FBodyInstance* Body = Component->GetBodyInstance(Asset->SkeletalBodySetups[Index]->BoneName);
+		if (!Body || !Body->IsValidBodyInstance())
+			return false;
+		Body->SetBodyTransform(FTransform(Location), ETeleportType::TeleportPhysics);
+		return true;
+	};
+	if (!TestTrue(TEXT("All kinematic skeletal bodies exist"),
+		PlaceBody(First, 0, FVector::ZeroVector) && PlaceBody(First, 1, FVector(300., 0., 0.))
+		&& PlaceBody(Second, 0, FVector(1000., 0., 0.)) && PlaceBody(Second, 1, FVector(300., 0., 0.))))
+		return false;
+	TestFalse(TEXT("Child-only skeletal/skeletal intersection is detected without queries or events"),
+		InteractionCollision::AreComponentsSeparated(First, Second));
+	PlaceBody(Second, 1, FVector(500., 0., 0.));
+	TestTrue(TEXT("Skeletal components separate only when every body pair clears"),
+		InteractionCollision::AreComponentsSeparated(First, Second));
+	Scene.Body->SetWorldScale3D(FVector(0.1));
+	Scene.Body->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+	Scene.Body->SetGenerateOverlapEvents(false);
+	Scene.Body->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Scene.Body->SetWorldLocation(FVector(340., 0., 0.));
+	TestFalse(TEXT("Authored local shape offset is included for a child skeletal body"),
+		InteractionCollision::AreComponentsSeparated(First, Scene.Body));
+	Scene.Body->SetWorldLocation(FVector(300., 0., 0.));
+	TestTrue(TEXT("Empty space at the bone origin is not treated as shape overlap"),
+		InteractionCollision::AreComponentsSeparated(First, Scene.Body));
+	Scene.Body->DestroyPhysicsState();
+	TestFalse(TEXT("Missing physics state cannot prematurely restore collision"),
+		InteractionCollision::AreComponentsSeparated(First, Scene.Body));
+	Scene.Body->RecreatePhysicsState();
+	TestTrue(TEXT("Separated recreated body can restore collision"),
+		InteractionCollision::AreComponentsSeparated(First, Scene.Body));
+	return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPhysicsRestoreTest, "VRShooter.Interaction.Attachment.PhysicsRestore",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -249,7 +552,7 @@ bool FPhysicsRestoreTest::RunTest(const FString& Parameters)
 				Check();
 				Reset();
 				Scene.Point->Attach(Hand);
-				Scene.Item->Tick(0.5f);
+				Scene.Item->Tick(Scene.Item->GetAttachmentTime() * 0.5f);
 				Scene.Point->Detach();
 				Check();
 				Reset();
@@ -300,6 +603,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAttachmentDurationTest, "VRShooter.Interaction
 bool FAttachmentDurationTest::RunTest(const FString& Parameters)
 {
 	FAttachmentWorld Scene;
+	TestEqual(TEXT("Attachment defaults to 200 ms"), Scene.Item->GetAttachmentTime(), 0.2f);
 	UInteractionPoint* OtherPoint = Scene.AddPoint();
 	bool bLockedDuringWeld = false;
 	Scene.Slot->OnWeld = [&Scene, OtherPoint, &bLockedDuringWeld]()
@@ -309,13 +613,13 @@ bool FAttachmentDurationTest::RunTest(const FString& Parameters)
 	};
 
 	Scene.Point->Attach(Scene.Slot);
-	Scene.Item->Tick(1.f);
+	Scene.Item->Tick(0.05f);
 	OtherPoint->Attach(Scene.Slot);
-	Scene.Item->Tick(1.f);
+	Scene.Item->Tick(0.05f);
 	Scene.Point->Attach(Scene.Slot);
-	TestEqual(TEXT("Weld is not called before the three-second deadline"), Scene.Slot->WeldCount, 0);
-	Scene.Item->Tick(1.f);
-	TestEqual(TEXT("Repeated Attach calls do not restart the three-second timer"), Scene.Slot->WeldCount, 1);
+	TestEqual(TEXT("Weld is not called before the 200 ms deadline"), Scene.Slot->WeldCount, 0);
+	Scene.Item->Tick(0.1f);
+	TestEqual(TEXT("Repeated Attach calls do not restart the 200 ms timer"), Scene.Slot->WeldCount, 1);
 	TestTrue(TEXT("The actor remains locked throughout Weld"), bLockedDuringWeld);
 	TestFalse(TEXT("Attachment unlocks after Weld and rejects reentrant Attach"), Scene.Item->IsAttaching());
 	Scene.Item->Tick(5.f);
@@ -343,6 +647,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAttachmentMovingTargetTest, "VRShooter.Interac
 bool FAttachmentMovingTargetTest::RunTest(const FString& Parameters)
 {
 	FAttachmentWorld Scene;
+	const float AttachmentTime = Scene.Item->GetAttachmentTime();
 	Scene.Item->SetActorTransform(FTransform(FRotator(20., -35., 15.), FVector(100., -40., 60.), FVector(0.75, 1.25, 1.5)));
 	Scene.Point->SetRelativeTransform(FTransform(FRotator(-20., 40., 10.), FVector(30., -15., 12.), FVector(0.8)));
 	UInteractionPoint* OtherPoint = Scene.AddPoint();
@@ -356,8 +661,8 @@ bool FAttachmentMovingTargetTest::RunTest(const FString& Parameters)
 	Scene.Item->Tick(0.f);
 	TestTrue(TEXT("Zero elapsed time preserves the actor transform"), Scene.Item->GetActorTransform().Equals(StartActor));
 
-	Scene.Item->Tick(1.f);
-	TestTrue(TEXT("The point travels one third of the initial distance in one second"),
+	Scene.Item->Tick(AttachmentTime / 3.f);
+	TestTrue(TEXT("The point travels one third of the initial distance in one third of the attachment time"),
 		Scene.Point->GetComponentLocation().Equals(FMath::Lerp(StartPoint.GetLocation(), Scene.Slot->GetComponentLocation(), 1. / 3.), 0.001));
 	TestTrue(TEXT("Actor scale interpolates toward ScaleRatio rather than the slot's world scale"),
 		Scene.Item->GetActorScale3D().Equals(FMath::Lerp(StartActor.GetScale3D(), StartActor.GetScale3D() * 1.5, 1. / 3.), 0.001));
@@ -366,7 +671,7 @@ bool FAttachmentMovingTargetTest::RunTest(const FString& Parameters)
 	Scene.Slot->SetWorldLocationAndRotation(FVector(200., -160., 90.), FRotator(-15., 130., 25.));
 	Scene.Slot->ScaleRatio = 2.f;
 	OtherPoint->Attach(Scene.Slot);
-	Scene.Item->Tick(1.f);
+	Scene.Item->Tick(AttachmentTime / 3.f);
 	TestTrue(TEXT("The original grip follows the moving target using total elapsed time"),
 		Scene.Point->GetComponentLocation().Equals(FMath::Lerp(StartPoint.GetLocation(), Scene.Slot->GetComponentLocation(), 2. / 3.), 0.001));
 	TestTrue(TEXT("The point rotation follows the current target rotation"),
@@ -382,9 +687,9 @@ bool FAttachmentMovingTargetTest::RunTest(const FString& Parameters)
 			Scene.Point->GetComponentQuat().Equals(Scene.Slot->GetComponentQuat(), 0.001) &&
 			Scene.Item->GetActorScale3D().Equals(StartActor.GetScale3D() * Scene.Slot->ScaleRatio, 0.001);
 	};
-	Scene.Item->Tick(1.f);
+	Scene.Item->Tick(AttachmentTime / 3.f);
 	TestTrue(TEXT("Weld sees the grip already aligned in position, rotation, and actor scale"), bAlignedAtWeld);
-	TestEqual(TEXT("A moving target still completes in exactly three seconds"), Scene.Slot->WeldCount, 1);
+	TestEqual(TEXT("A moving target still completes at the attachment deadline"), Scene.Slot->WeldCount, 1);
 	TestFalse(TEXT("Completion clears the attachment lock"), Scene.Item->IsAttaching());
 	TestFalse(TEXT("Physics stays disabled for the Weld implementation to manage"), Scene.Body->IsSimulatingPhysics());
 	return true;
@@ -421,9 +726,8 @@ bool FHandWeldTest::RunTest(const FString& Parameters)
 		return false;
 	TArray<UPhysicsConstraintComponent*> ItemConstraints;
 	Scene.Item->GetComponents(ItemConstraints);
-	Constraints.Append(ItemConstraints);
+	TestEqual(TEXT("Collision filtering creates no item-owned constraints"), ItemConstraints.Num(), 0);
 	UPhysicsConstraintComponent* Constraint = nullptr;
-	UPhysicsConstraintComponent* CollisionConstraint = nullptr;
 	UPrimitiveComponent* FirstBody;
 	UPrimitiveComponent* SecondBody;
 	FName FirstBone;
@@ -433,23 +737,11 @@ bool FHandWeldTest::RunTest(const FString& Parameters)
 		Candidate->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
 		if (FirstBody == PhysicalHand)
 			Constraint = Candidate;
-		if (FirstBody == Capsule)
-			CollisionConstraint = Candidate;
 	}
-	if (!TestNotNull(TEXT("Hand joint exists"), Constraint)
-		|| !TestNotNull(TEXT("Capsule collision joint exists"), CollisionConstraint))
+	if (!TestNotNull(TEXT("Hand joint exists"), Constraint))
 		return false;
-	CollisionConstraint->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
-	TestTrue(TEXT("Capsule joint connects the held item"), SecondBody == Scene.Body);
-	TestTrue(TEXT("Item owns capsule collision exclusion"), CollisionConstraint->GetOwner() == Scene.Item);
-	TestTrue(TEXT("Capsule collision joint is active"), CollisionConstraint->ConstraintInstance.IsValidConstraintInstance());
-	TestTrue(TEXT("Collision between capsule and held item is disabled"), CollisionConstraint->ConstraintInstance.IsCollisionDisabled());
-	TestEqual(TEXT("Capsule joint leaves X free"), CollisionConstraint->ConstraintInstance.GetLinearXMotion(), LCM_Free);
-	TestEqual(TEXT("Capsule joint leaves Y free"), CollisionConstraint->ConstraintInstance.GetLinearYMotion(), LCM_Free);
-	TestEqual(TEXT("Capsule joint leaves Z free"), CollisionConstraint->ConstraintInstance.GetLinearZMotion(), LCM_Free);
-	TestEqual(TEXT("Capsule joint leaves swing one free"), CollisionConstraint->ConstraintInstance.GetAngularSwing1Motion(), ACM_Free);
-	TestEqual(TEXT("Capsule joint leaves swing two free"), CollisionConstraint->ConstraintInstance.GetAngularSwing2Motion(), ACM_Free);
-	TestEqual(TEXT("Capsule joint leaves twist free"), CollisionConstraint->ConstraintInstance.GetAngularTwistMotion(), ACM_Free);
+	TestTrue(TEXT("Capsule movement ignores the held item"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
+	TestTrue(TEXT("Held item movement ignores its owning capsule"), Scene.Body->GetMoveIgnoreComponents().Contains(Capsule));
 	Constraint->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
 	TestTrue(TEXT("Constraint endpoint one is the physical hand"), FirstBody == PhysicalHand);
 	TestTrue(TEXT("Constraint endpoint two is the item root body"), SecondBody == Scene.Body);
@@ -496,22 +788,204 @@ bool FHandWeldTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Gravity returns after release"), Scene.Body->IsGravityEnabled());
 	TestTrue(TEXT("The actual hand binding is free after release"), Hand->IsHandFree());
 	TestFalse(TEXT("The constraint is terminated after release"), Constraint->ConstraintInstance.IsValidConstraintInstance());
-	TestFalse(TEXT("Release destroys the capsule collision joint"), IsValid(CollisionConstraint));
+	TestTrue(TEXT("Release retains capsule movement exclusion until separation"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
 	Constraint->GetConstrainedComponents(FirstBody, FirstBone, SecondBody, SecondBone);
 	TestNull(TEXT("Release clears the second endpoint without attaching to the world"), SecondBody);
 	Scene.Point->Attach(Hand);
 	Scene.Item->Tick(3.f);
 	TestTrue(TEXT("The same prepared constraint supports another grab"), Hand->IsWeldedTo(Scene.Point));
 	Scene.Item->GetComponents(ItemConstraints);
-	if (!TestEqual(TEXT("Another grab recreates one item-owned exclusion"), ItemConstraints.Num(), 1))
+	if (!TestEqual(TEXT("Another grab still creates no collision-only constraints"), ItemConstraints.Num(), 0))
 		return false;
-	CollisionConstraint = ItemConstraints[0];
-	TestTrue(TEXT("Another grab recreates capsule collision filtering"), CollisionConstraint->ConstraintInstance.IsValidConstraintInstance());
+	TestTrue(TEXT("Another grab restores capsule sweep filtering"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
 	Hand->DestroyComponent();
 	TestTrue(TEXT("Destroying the hand immediately restores gravity"), Scene.Body->IsGravityEnabled());
 	Scene.Item->Tick(0.f);
-	TestFalse(TEXT("Item validation removes destroyed hand collision exclusion"), IsValid(CollisionConstraint));
+	Capsule->SetWorldLocation(Scene.Body->GetComponentLocation() + FVector(1000., 0., 0.));
+	Scene.Item->Tick(0.f);
+	TestFalse(TEXT("Item validation restores destroyed hand capsule collision after separation"), Capsule->GetMoveIgnoreComponents().Contains(Scene.Body));
 	TestFalse(TEXT("The actor clears a destroyed hand binding"), Scene.Item->IsAttached());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHandIKOffsetAttachmentTest, "VRShooter.Interaction.Attachment.HandIKOffset",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHandIKOffsetAttachmentTest::RunTest(const FString& Parameters)
+{
+	UClass* PlayerClass = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
+	const TCHAR* RiflePath = TEXT("/Game/Items/Weapons/BlockoutRifle/BP_Rifle.BP_Rifle_C");
+	UClass* RifleClass = LoadClass<ARifle>(nullptr, RiflePath);
+	if (!TestNotNull(TEXT("The saved VR player loads"), PlayerClass)
+		|| !TestNotNull(TEXT("The saved rifle loads"), RifleClass))
+		return false;
+	for (bool bInstant : {false, true})
+	{
+		for (bool bLeft : {false, true})
+		{
+			for (bool bIdentityOffset : {false, true})
+			{
+				FAttachmentWorld Scene;
+				Scene.Player->Destroy();
+				AVRPlayer* Player = Scene.World->SpawnActor<AVRPlayer>(PlayerClass);
+				Scene.Player = Player;
+				if (!TestNotNull(TEXT("The saved VR player spawns"), Player))
+					return false;
+				Player->SetActorTransform(FTransform(FRotator(0., 37., 0.), FVector(140., -90., 220.), FVector(bLeft ? 1. : 1.5)));
+				Player->DispatchBeginPlay();
+				UUpperBodyIKHelper* IK = Player->FindComponentByClass<UUpperBodyIKHelper>();
+				USkeletalMeshComponent* Mesh = Player->GetMesh();
+				FStructProperty* LeftOffset = FindFProperty<FStructProperty>(IK->GetClass(), TEXT("LeftHandOffset"));
+				FStructProperty* RightOffset = FindFProperty<FStructProperty>(IK->GetClass(), TEXT("RightHandOffset"));
+				if (!TestNotNull(TEXT("The left IK offset setting exists"), LeftOffset)
+					|| !TestNotNull(TEXT("The right IK offset setting exists"), RightOffset))
+					return false;
+				const FTransform LeftTargetOffset(FRotator(25., -35., 15.), FVector(9., -7., 13.));
+				const FTransform RightTargetOffset(FRotator(-20., 40., -30.), FVector(-11., 6., 8.));
+				*LeftOffset->ContainerPtrToValuePtr<FTransform>(IK) = bIdentityOffset ? FTransform::Identity : LeftTargetOffset;
+				*RightOffset->ContainerPtrToValuePtr<FTransform>(IK) = bIdentityOffset ? FTransform::Identity : RightTargetOffset;
+				UHandSlot* Hand = nullptr;
+				UHandSlot* OtherHand = nullptr;
+				for (UHandSlot* Candidate : TInlineComponentArray<UHandSlot*>(Player))
+				{
+					if (Candidate->GetInteractablePointHand() == (bLeft ? InteractablePointHand::Left : InteractablePointHand::Right))
+						Hand = Candidate;
+					else
+						OtherHand = Candidate;
+				}
+				UStaticMeshComponent* Physical = FindObject<UStaticMeshComponent>(Player, bLeft ? TEXT("LeftHandSimulated") : TEXT("RightHandSimulated"));
+				if (!TestNotNull(TEXT("The physical hand exists"), Physical)
+					|| !TestNotNull(TEXT("The hand slot exists"), Hand)
+					|| !TestNotNull(TEXT("The other hand slot exists"), OtherHand))
+					return false;
+				TestTrue(TEXT("The hand slot stays parented to its physical hand after BeginPlay"), Hand->GetAttachParent() == Physical);
+				TestTrue(TEXT("The hand slot no longer uses a body-mesh socket"), Hand->GetAttachSocketName().IsNone());
+				// Use simple collision bodies and reachable hand targets; imported editor meshes
+				// and arbitrary world positions are not a reliable physics/arm-reach fixture.
+				Mesh->TickAnimation(1.f / 60.f, false);
+				Mesh->RefreshBoneTransforms();
+				for (bool bPrepareLeft : {false, true})
+				{
+					UStaticMeshComponent* HandBody = FindObject<UStaticMeshComponent>(Player, bPrepareLeft ? TEXT("LeftHandSimulated") : TEXT("RightHandSimulated"));
+					FTransform Bone = Mesh->GetSocketTransform(bPrepareLeft ? TEXT("hand_l") : TEXT("hand_r"));
+					const FVector Shoulder = Mesh->GetSocketLocation(bPrepareLeft ? TEXT("upperarm_l") : TEXT("upperarm_r"));
+					Bone.SetLocation(FMath::Lerp(Shoulder, Bone.GetLocation(), 0.7));
+					const FTransform Offset = bIdentityOffset ? FTransform::Identity : (bPrepareLeft ? LeftTargetOffset : RightTargetOffset);
+					const FQuat Rotation = (Bone.GetRotation() * Offset.GetRotation().Inverse()).GetNormalized();
+					HandBody->SetStaticMesh(Scene.Body->GetStaticMesh());
+					HandBody->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+					HandBody->SetCollisionResponseToAllChannels(ECR_Ignore);
+					HandBody->SetSimulatePhysics(true);
+					HandBody->SetWorldLocationAndRotation(Bone.GetLocation() - Rotation.RotateVector(Offset.GetLocation()), Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+				}
+				const FTransform PhysicalBefore = Physical->GetComponentTransform();
+				TestTrue(TEXT("The saved player's physical hand is simulating"), Physical->IsSimulatingPhysics());
+				TestTrue(TEXT("The selection origin follows the physical hand before the body pose is refreshed"), Hand->GetPointLocation().Equals(Physical->GetComponentLocation(), 0.001));
+				Scene.Body->SetSimulatePhysics(true);
+				Scene.Point->SetPointType(InteractablePointType::Hand);
+				Scene.Point->SetRelativeLocationAndRotation(FVector(20., -12., 7.), FRotator(15., 30., -10.));
+				ARifle* Rifle = Scene.World->SpawnActor<ARifle>(RifleClass);
+				if (!TestNotNull(TEXT("The saved rifle spawns"), Rifle))
+					return false;
+				const auto AddPreview = [&](UInteractionPoint* Point, const TCHAR* TemplateName) -> UInteractionPointSocket*
+				{
+					const auto* Template = FindObject<UInteractionPointSocket>(Rifle, TemplateName);
+					if (!TestNotNull(TEXT("The rifle grip preview exists"), Template))
+						return nullptr;
+					auto* Preview = NewObject<UInteractionPointSocket>(Scene.Item);
+					Scene.Item->AddInstanceComponent(Preview);
+					Preview->SetupAttachment(Point);
+					Preview->SetHand(Template->GetHand());
+					Preview->SetSkeletalMeshAsset(Template->GetSkeletalMeshAsset());
+					Preview->SetRelativeTransform(Template->GetRelativeTransform());
+					Preview->RegisterComponent();
+					return Preview;
+				};
+				const UInteractionPointSocket* Socket = AddPreview(Scene.Point, bLeft ? TEXT("GripHandleLeft") : TEXT("GripHandleRight"));
+				if (!Socket || !TestNotNull(TEXT("The main grip has a preview mesh"), Socket->GetSkeletalMeshAsset()))
+					return false;
+				Scene.Item->DispatchBeginPlay();
+				FIKParams Params;
+				Params.MeshTransform = Mesh->GetComponentTransform();
+				const FUpperIKData Targets = IK->CalculateUpperBodyIK(Params);
+				const FTransform Expected = (bLeft ? Targets.LeftHandTransform : Targets.RightHandTransform) * Params.MeshTransform;
+				FTransform UnscaledPhysical = Physical->GetComponentTransform();
+				UnscaledPhysical.SetScale3D(FVector::OneVector);
+				const FTransform Offset = bIdentityOffset ? FTransform::Identity : (bLeft ? LeftTargetOffset : RightTargetOffset);
+				TestTrue(TEXT("IK applies the configured local offset once without collision-body scaling"), Expected.Equals(Offset * UnscaledPhysical, 0.001));
+				TestTrue(TEXT("Attachment uses the actual IK target instead of the animated slot"), Hand->GetPointTransform().Equals(Expected, 0.001));
+				Scene.Point->Attach(Hand, bInstant);
+				if (!bInstant)
+				{
+					Scene.Item->Tick(Scene.Item->GetAttachmentTime() * 0.5f);
+					TestTrue(TEXT("Interpolated attachment is still in progress halfway through"), Scene.Item->IsAttaching());
+					Physical->SetWorldLocationAndRotation(Physical->GetComponentLocation() + FVector(0., 0., 2.), Physical->GetComponentQuat(), false, nullptr, ETeleportType::TeleportPhysics);
+					Scene.Item->Tick(Scene.Item->GetAttachmentTime());
+				}
+				TestTrue(TEXT("The real hand weld completes"), Hand->IsWeldedTo(Scene.Point));
+				TestTrue(TEXT("The main grip matches the current IK hand position"), Scene.Point->GetPointTransform().GetLocation().Equals(Hand->GetPointTransform().GetLocation(), 0.001));
+				TestTrue(TEXT("The main grip matches the current IK hand rotation"), Scene.Point->GetPointTransform().GetRotation().Equals(Hand->GetPointTransform().GetRotation(), 0.001));
+				if (bInstant)
+					TestTrue(TEXT("Primary instant attach preserves the physical hand"), Physical->GetComponentTransform().Equals(PhysicalBefore));
+
+				// A second grip must solve the physical-hand pose from its own IK offset.
+				UInteractionPoint* SecondPoint = Scene.AddPoint();
+				SecondPoint->SetPointType(InteractablePointType::Hand);
+				SecondPoint->SetRelativeLocationAndRotation(FVector(-25., 15., 10.), FRotator(-20., 50., 25.));
+				FTransform SecondTarget = OtherHand->GetPointTransform();
+				SecondTarget.AddToTranslation(FVector(0., 0., 2.));
+				SecondTarget.SetRotation((FQuat(FVector::UpVector, FMath::DegreesToRadians(17.)) * SecondTarget.GetRotation()).GetNormalized());
+				SecondPoint->SetWorldTransform(SecondTarget);
+				UInteractionPointSocket* SecondSocket = AddPreview(SecondPoint, bLeft ? TEXT("GripForeendRight") : TEXT("GripForeendLeft"));
+				if (!SecondSocket || !TestNotNull(TEXT("The support grip has a preview mesh"), SecondSocket->GetSkeletalMeshAsset()))
+					return false;
+				// Keep the targets within reach while retaining the preview mesh and its axes.
+				SecondSocket->SetRelativeLocation(FVector::ZeroVector);
+				const FTransform HeldItem = Scene.Item->GetActorTransform();
+				const FTransform FirstHand = Physical->GetComponentTransform();
+				SecondPoint->Attach(OtherHand, true);
+				TestTrue(TEXT("The second physical weld completes"), OtherHand->IsWeldedTo(SecondPoint));
+				TestTrue(TEXT("The second grip preserves the held item"), Scene.Item->GetActorTransform().Equals(HeldItem, 0.001));
+				TestTrue(TEXT("The second grip preserves the first physical hand"), Physical->GetComponentTransform().Equals(FirstHand, 0.001));
+				TestTrue(TEXT("After second-hand snapping its IK hand position matches the grip"), OtherHand->GetPointTransform().GetLocation().Equals(SecondPoint->GetPointTransform().GetLocation(), 0.001));
+				TestTrue(TEXT("After second-hand snapping its IK hand rotation matches the grip"), OtherHand->GetPointTransform().GetRotation().Equals(SecondPoint->GetPointTransform().GetRotation(), 0.001));
+				Mesh->TickAnimation(1.f / 60.f, false);
+				Mesh->RefreshBoneTransforms();
+				const UInteractionPointSocket* Previews[] = {Socket, SecondSocket};
+				for (const UInteractionPointSocket* Preview : Previews)
+				{
+					const bool bPreviewLeft = Preview->GetHand() == InteractablePointHand::Left;
+					const FName WristName = bPreviewLeft ? TEXT("hand_l") : TEXT("hand_r");
+					const FName MiddleName = bPreviewLeft ? TEXT("middle_01_l") : TEXT("middle_01_r");
+					const FName IndexName = bPreviewLeft ? TEXT("index_01_l") : TEXT("index_01_r");
+					const FName PinkyName = bPreviewLeft ? TEXT("pinky_01_l") : TEXT("pinky_01_r");
+					const FTransform ActualWrist = Mesh->GetSocketTransform(WristName);
+					const auto& RefSkeleton = Mesh->GetSkeletalMeshAsset()->GetRefSkeleton();
+					const auto RefPosition = [&](FName Bone)
+					{
+						return RefSkeleton.GetBoneAbsoluteTransform(RefSkeleton.FindBoneIndex(Bone)).GetLocation();
+					};
+					const FTransform RefWrist = RefSkeleton.GetBoneAbsoluteTransform(RefSkeleton.FindBoneIndex(WristName));
+					const auto ActualDirection = [&](const FVector& RefDirection)
+					{
+						return ActualWrist.TransformVectorNoScale(RefWrist.InverseTransformVectorNoScale(RefDirection)).GetSafeNormal();
+					};
+					const FVector PreviewWrist = Preview->GetSocketLocation(WristName);
+					const FVector PreviewAlong = (Preview->GetSocketLocation(MiddleName) - PreviewWrist).GetSafeNormal();
+					const FVector PreviewAcross = (Preview->GetSocketLocation(IndexName) - Preview->GetSocketLocation(PinkyName)).GetSafeNormal();
+					TestTrue(TEXT("The evaluated wrist is at the visible preview wrist"), ActualWrist.GetLocation().Equals(PreviewWrist, 0.05));
+					TestTrue(TEXT("The evaluated hand follows the preview's palm direction"),
+						FVector::DotProduct(ActualDirection(RefPosition(MiddleName) - RefWrist.GetLocation()), PreviewAlong) > 0.999);
+					TestTrue(TEXT("The evaluated hand matches the preview's palm roll"),
+						FVector::DotProduct(ActualDirection(RefPosition(IndexName) - RefPosition(PinkyName)), PreviewAcross) > 0.999);
+				}
+				// Deliberately stale component/socket poses must not change attachment targets.
+				const FTransform TargetBefore = Hand->GetPointTransform();
+				Hand->SetRelativeLocationAndRotation(FVector(300., -200., 100.), FRotator(70., -80., 40.));
+				TestTrue(TEXT("Animated slot offsets cannot apply the IK offset twice"), Hand->GetPointTransform().Equals(TargetBefore, 0.001));
+			}
+		}
+	}
 	return true;
 }
 
@@ -730,6 +1204,7 @@ bool FInteractionObserverWeldFailureTest::RunTest(const FString& Parameters)
 		State.MasterPoint = Hand;
 		State.AttachmentId = 1;
 		State.OwnershipId = 1;
+		State.BindingActor = Scene.Item;
 		State.IsWeld = bConfirmedSnapshot;
 		auto SetRequest = [&](UInteractionPoint* Point)
 		{
@@ -806,10 +1281,12 @@ bool FInteractionOrderTest::RunTest(const FString& Parameters)
 	FStructProperty* State = FindFProperty<FStructProperty>(UInteractionPoint::StaticClass(), TEXT("AttachmentState"));
 	*Request->ContainerPtrToValuePtr<TScriptInterface<IInteractableSlavePoint>>(SecondSlot) = TScriptInterface<IInteractableSlavePoint>(Secondary);
 	auto* SecondState = State->ContainerPtrToValuePtr<FInteractionAttachmentState>(Secondary);
+	SecondState->BindingActor = Scene.Item;
 	SecondState->MasterPoint = SecondSlot; SecondState->AttachmentId = 1; SecondState->OwnershipId = 1; SecondState->bIsInstant = true;
 	Secondary->ReconcileAttachment();
 	*Request->ContainerPtrToValuePtr<TScriptInterface<IInteractableSlavePoint>>(Scene.Slot) = TScriptInterface<IInteractableSlavePoint>(Scene.Point);
 	auto* FirstState = State->ContainerPtrToValuePtr<FInteractionAttachmentState>(Scene.Point);
+	FirstState->BindingActor = Scene.Item;
 	FirstState->MasterPoint = Scene.Slot; FirstState->AttachmentId = 1; FirstState->OwnershipId = 1;
 	Scene.Point->ReconcileAttachment();
 	TestTrue(TEXT("Earlier secondary grip survives primary arrival"), SecondSlot->IsWeldedTo(Secondary));
@@ -899,6 +1376,445 @@ bool FInteractionPhysicalTwoHandsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRiflePhysicalBoltTest, "VRShooter.Interaction.Attachment.RiflePhysicalBolt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRiflePhysicalBoltTest::RunTest(const FString& Parameters)
+{
+	UClass* RifleClass = LoadClass<ARifle>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_Rifle.BP_Rifle_C"));
+	if (!TestNotNull(TEXT("Blockout Rifle Blueprint"), RifleClass))
+		return false;
+	FAttachmentWorld Scene;
+	UStaticMeshComponent* SupportBody;
+	UStaticMeshComponent* PullBody;
+	UHandSlot* Support = Scene.AddHand(SupportBody);
+	UHandSlot* Pull = Scene.AddHand(PullBody);
+	Support->SetPointType(InteractablePointType::Hand);
+	Pull->SetPointType(InteractablePointType::Hand);
+	Support->SetPointHand(InteractablePointHand::Left);
+	Pull->SetPointHand(InteractablePointHand::Right);
+	SupportBody->SetCollisionResponseToAllChannels(ECR_Ignore);
+	PullBody->SetCollisionResponseToAllChannels(ECR_Ignore);
+	SupportBody->SetMassOverrideInKg(NAME_None, 10.f);
+	PullBody->SetMassOverrideInKg(NAME_None, 1.f);
+	SupportBody->SetWorldLocation(FVector(0., 0., 150.), false, nullptr, ETeleportType::TeleportPhysics);
+	ARifle* Rifle = Scene.World->SpawnActor<ARifle>(RifleClass, FVector(0., 0., 150.), FRotator::ZeroRotator);
+	Rifle->DispatchBeginPlay();
+	Scene.World->BeginPlay();
+	auto* Mesh = CastChecked<USkeletalMeshComponent>(Rifle->GetRootComponent());
+	auto* Handle = Cast<UInteractionPoint>(Rifle->GetMainPoint() ? Rifle->GetMainPoint()->_getUObject() : nullptr);
+	auto* Grip = FindObjectFast<UInteractionPoint>(Rifle, TEXT("GripBolt"));
+	if (!TestNotNull(TEXT("Main grip"), Handle) || !TestNotNull(TEXT("Bolt grip"), Grip))
+		return false;
+	Support->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Handle));
+	TestTrue(TEXT("Both bodies suspend during pickup"), Rifle->IsAttaching()
+		&& !Mesh->IsSimulatingPhysics(TEXT("root")) && !Mesh->IsSimulatingPhysics(TEXT("bolt")));
+	Rifle->Tick(Rifle->GetAttachmentTime());
+	Handle->ReconcileAttachment();
+	Pull->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip));
+	if (!TestTrue(TEXT("Main physical grip confirmed"), Handle->GetAttachmentState().IsWeld)
+		|| !TestTrue(TEXT("Bolt physical grip confirmed"), Grip->GetAttachmentState().IsWeld))
+		return false;
+	auto* Joint = Mesh->FindConstraintInstance(TEXT("BoltSlide"));
+	if (!TestTrue(TEXT("Live inter-bone slider"), Joint && Joint->IsValidConstraintInstance())
+		|| !TestTrue(TEXT("Dynamic bolt"), Mesh->IsSimulatingPhysics(TEXT("bolt"))))
+		return false;
+
+	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+	auto Step = [&]()
+	{
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, 1.f / 60.f);
+	};
+	Step();
+	const FBodyInstance* Receiver = Mesh->GetBodyInstance(TEXT("root"));
+	const FBodyInstance* Bolt = Mesh->GetBodyInstance(TEXT("bolt"));
+	auto RelativeBoltPose = [&]()
+	{
+		return Bolt->GetUnrealWorldTransform().GetRelativeTransform(Receiver->GetUnrealWorldTransform());
+	};
+	const FTransform Home = RelativeBoltPose();
+	const FVector StartAxis = Receiver->GetUnrealWorldTransform().GetUnitAxis(EAxis::X);
+	TestTrue(TEXT("Starts at home"), Rifle->GetBoltTravel() < 0.1f);
+	UMagazineWell* Well = Rifle->GetMagazineWell();
+	TestTrue(TEXT("Rifle starts idle with an empty chamber and well"), !Rifle->HasChamberedRound()
+		&& Rifle->GetLifecycleState() == EItemLifecycleState::Idle && !Well->GetSeatedMagazine());
+	Support->ActionInput(true);
+	Support->ActionInput(false);
+	TestEqual(TEXT("Empty action does not start a stroke"), Rifle->GetVirtualShots(), 0);
+	auto* MagazineClass = LoadClass<ARifleMagazine>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_RifleMagazine.BP_RifleMagazine_C"));
+	if (!TestNotNull(TEXT("Blockout Magazine Blueprint"), MagazineClass))
+		return false;
+	auto* Magazine = Scene.World->SpawnActor<ARifleMagazine>(MagazineClass, Well->GetComponentLocation(), Well->GetComponentRotation());
+	if (!TestNotNull(TEXT("Test magazine spawned"), Magazine))
+		return false;
+	if (!Magazine->HasActorBegunPlay())
+		Magazine->DispatchBeginPlay();
+	auto* Anchor = Magazine->GetInsertionPoint();
+	if (!TestNotNull(TEXT("Authored insertion point"), Anchor))
+		return false;
+	Well->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Anchor), true);
+	if (!TestTrue(TEXT("Test magazine seats with two virtual rounds"), Well->GetSeatedMagazine() == Magazine && Magazine->GetRoundsRemaining() == 2))
+		return false;
+	const FVector Side = Receiver->GetUnrealWorldTransform().GetUnitAxis(EAxis::Y);
+	for (int32 Frame = 0; Frame < 4; ++Frame)
+	{
+		PullBody->AddForce(Side * 2400.);
+		Step();
+	}
+	TestTrue(TEXT("Side load reaches the receiver through the bolt"), FVector::DotProduct(
+		Mesh->GetPhysicsLinearVelocity(TEXT("root")), Side) > 1.);
+	TestTrue(TEXT("Side load preserves bolt position on the receiver"),
+		RelativeBoltPose().GetLocation().Equals(Home.GetLocation(), 0.5));
+	// Exercise the hand joint and the asset constraint together. Only the hand receives the load.
+	for (int32 Frame = 0; Frame < 12; ++Frame)
+	{
+		PullBody->AddForce(-Receiver->GetUnrealWorldTransform().GetUnitAxis(EAxis::X) * 12000.);
+		Step();
+	}
+	const FVector Delta = RelativeBoltPose().GetLocation() - Home.GetLocation();
+	AddInfo(FString::Printf(TEXT("Hand pull: travel %.3f, receiver-local delta %s"), Rifle->GetBoltTravel(), *Delta.ToString()));
+	TestTrue(TEXT("Hand pulls bolt to rear stop"), Rifle->GetBoltTravel() > 0.9f);
+	TestTrue(TEXT("Rear crossing transfers once while the physical hand holds the bolt"), Rifle->HasChamberedRound()
+		&& Magazine->GetRoundsRemaining() == 1 && !Rifle->CanFire());
+	TestTrue(TEXT("Relative travel stays on the limited axis"), FMath::IsNearlyEqual(Delta.X, -2. * Joint->GetLinearLimit(), 0.8)
+		&& FMath::Abs(Delta.Y) < 0.5 && FMath::Abs(Delta.Z) < 0.5);
+	TestTrue(TEXT("Bolt rotation remains locked"), RelativeBoltPose().GetRotation().AngularDistance(Home.GetRotation()) < 0.1);
+	TestTrue(TEXT("Pull moves the dynamic receiver along the loading direction"),
+		FVector::DotProduct(Mesh->GetPhysicsLinearVelocity(TEXT("root")), -StartAxis) > 1.);
+	Pull->SetRequestedInteractionPoint(nullptr);
+	int32 ReturnFrames = 0;
+	while (ReturnFrames < 180 && !Rifle->CanFire())
+	{
+		Step();
+		++ReturnFrames;
+	}
+	AddInfo(FString::Printf(TEXT("Manual spring return took %d simulation frames, joint target %s"),
+		ReturnFrames, *Joint->GetLinearPositionTarget().ToString()));
+	TestTrue(TEXT("Drive returns the released bolt"), Rifle->GetBoltTravel() < 0.1f);
+	TestTrue(TEXT("Main grip survives bolt release"), Support->IsWeldedTo(Handle));
+	TestTrue(TEXT("Returning home enables a chambered round"), Rifle->CanFire());
+	TestTrue(TEXT("Rifle mesh has a recoil socket"), Mesh->DoesSocketExist(TEXT("Recoil")));
+	const FTransform RecoilSocket = Mesh->GetSocketTransform(TEXT("Recoil"));
+	const FVector RecoilAxis = RecoilSocket.GetUnitAxis(EAxis::X);
+	const FVector RecoilLever = RecoilSocket.GetLocation() - Mesh->GetCenterOfMass(TEXT("root"));
+	// Chaos integrates queued impulses on its next step.
+	const auto& ReceiverPhysics = Receiver->GetPhysicsActor()->GetGameThreadAPI();
+	const FVector BeforeRecoil = ReceiverPhysics.LinearImpulseVelocity();
+	const FVector BeforeAngularRecoil = ReceiverPhysics.AngularImpulseVelocity();
+	Support->ActionInput(true);
+	const FVector RecoilVelocity = ReceiverPhysics.LinearImpulseVelocity() - BeforeRecoil;
+	const FVector AngularRecoil = ReceiverPhysics.AngularImpulseVelocity() - BeforeAngularRecoil;
+	TestTrue(TEXT("Shot accelerates the receiver along the recoil socket X axis"),
+		!RecoilVelocity.IsNearlyZero() && RecoilVelocity.GetSafeNormal().Equals(RecoilAxis, 0.01));
+	TestTrue(TEXT("Off-center recoil rotates the receiver"),
+		FVector::DotProduct(AngularRecoil, FVector::CrossProduct(RecoilLever, RecoilAxis)) > 0.);
+	TestTrue(TEXT("One accepted shot consumes only the chamber and starts the stroke"), Rifle->GetVirtualShots() == 1
+		&& !Rifle->HasChamberedRound() && Magazine->GetRoundsRemaining() == 1 && !Rifle->CanFire());
+	Support->ActionInput(false);
+	Support->ActionInput(true);
+	Support->ActionInput(false);
+	bool bObservedRear = false;
+	int32 StrokeFrames = 0;
+	for (; StrokeFrames < 60 && !Rifle->CanFire(); ++StrokeFrames)
+	{
+		Step();
+		if (Rifle->GetBoltTravel() >= 0.9f)
+			bObservedRear = true;
+		if (Rifle->HasChamberedRound() && Well->GetSeatedMagazine())
+		{
+			TestTrue(TEXT("Animated bolt body has travelled back at feed"), RelativeBoltPose().GetLocation().X < Home.GetLocation().X - Joint->GetLinearLimit());
+			Well->Eject();
+		}
+	}
+	TestTrue(TEXT("Automatic rear crossing feeds the last round exactly once"), bObservedRear && Magazine->GetRoundsRemaining() == 0);
+	TestTrue(TEXT("Magazine removal after feed preserves the chamber at home"), Rifle->CanFire() && !Well->GetSeatedMagazine());
+	TestTrue(TEXT("The default 120 RPM cycle takes half a second"), FMath::IsNearlyEqual(StrokeFrames / 60.f, 0.5f, 1.f / 60.f));
+	Support->ActionInput(true);
+	Support->ActionInput(false);
+	// A single long frame covers both marks. An empty magazine at rear cannot supply a round.
+	Well->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Anchor), true);
+	Rifle->Tick(0.75f);
+	TestTrue(TEXT("Last virtual shot completes even across a hitch"), Rifle->GetVirtualShots() == 2
+		&& Rifle->GetLifecycleState() == EItemLifecycleState::Idle && !Rifle->HasChamberedRound() && !Rifle->CanFire());
+	TestEqual(TEXT("Empty magazine cannot underflow"), Magazine->GetRoundsRemaining(), 0);
+	Well->Eject();
+	Magazine->Destroy();
+	Support->SetRequestedInteractionPoint(nullptr);
+	TestTrue(TEXT("Both bodies simulate after the last grip releases"),
+		Mesh->IsSimulatingPhysics(TEXT("root")) && Mesh->IsSimulatingPhysics(TEXT("bolt")));
+	Rifle->Destroy();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRifleMagazineTest, "VRShooter.Interaction.Attachment.RifleMagazine",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRifleMagazineTest::RunTest(const FString& Parameters)
+{
+	FAttachmentWorld Scene;
+	auto* Capsule = NewObject<UCapsuleComponent>(Scene.Player);
+	Scene.Player->AddInstanceComponent(Capsule);
+	Capsule->InitCapsuleSize(20.f, 40.f);
+	Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Capsule->RegisterComponent();
+	UStaticMeshComponent* LeftBody;
+	UStaticMeshComponent* RightBody;
+	UHandSlot* Left = Scene.AddHand(LeftBody);
+	UHandSlot* Right = Scene.AddHand(RightBody);
+	Left->SetPointHand(InteractablePointHand::Left);
+	Right->SetPointHand(InteractablePointHand::Right);
+	Left->SetPointType(InteractablePointType::Hand);
+	Right->SetPointType(InteractablePointType::Hand);
+	RightBody->SetWorldLocation(FVector(100., 0., 200.), false, nullptr, ETeleportType::TeleportPhysics);
+	auto* RifleClass = LoadClass<ARifle>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_Rifle.BP_Rifle_C"));
+	auto* MagazineClass = LoadClass<ARifleMagazine>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_RifleMagazine.BP_RifleMagazine_C"));
+	if (!TestNotNull(TEXT("Test Rifle Blueprint"), RifleClass) || !TestNotNull(TEXT("Test Magazine Blueprint"), MagazineClass))
+		return false;
+	ARifle* Rifle = Scene.World->SpawnActor<ARifle>(RifleClass, FVector(100., 0., 200.), FRotator::ZeroRotator);
+	auto* Magazine = Scene.World->SpawnActor<ARifleMagazine>(MagazineClass, FVector(130., 0., 200.), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Test magazine spawned"), Magazine))
+		return false;
+	Rifle->DispatchBeginPlay();
+	Magazine->DispatchBeginPlay();
+	Scene.World->BeginPlay();
+	IInteractableSlavePoint* MainPoint = Magazine->GetMainPoint();
+	auto* Grip = MainPoint ? Cast<UInteractionPoint>(MainPoint->_getUObject()) : nullptr;
+	auto* Handle = Cast<UInteractionPoint>(Rifle->GetMainPoint() ? Rifle->GetMainPoint()->_getUObject() : nullptr);
+	auto* Bolt = FindObjectFast<UInteractionPoint>(Rifle, TEXT("GripBolt"));
+	if (!TestTrue(TEXT("Authored grips available"), Grip && Handle && Bolt))
+		return false;
+	auto* Mesh = CastChecked<UStaticMeshComponent>(Magazine->GetRootComponent());
+	auto* Receiver = CastChecked<USkeletalMeshComponent>(Rifle->GetRootComponent());
+	auto* Well = Rifle->GetMagazineWell();
+	auto* Registry = Scene.World->GetSubsystem<UChaosCollisionIgnoreSubsystem>();
+	TestTrue(TEXT("Magazine anchor survives the mesh split"), Receiver->DoesSocketExist(TEXT("magazine"))
+		&& Receiver->GetComponentTransform().InverseTransformPosition(Well->GetComponentLocation()).Equals(FVector(11., 0., 1.), 0.01));
+	auto PlaceAt = [&](const FTransform& Transform)
+	{
+		Magazine->SetActorTransform(Transform, false, nullptr, ETeleportType::TeleportPhysics);
+		Magazine->Tick(0.f);
+	};
+	Right->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Handle), true);
+	TestTrue(TEXT("Loose magazine has gravity"), Mesh->IsSimulatingPhysics() && Mesh->IsGravityEnabled());
+	PlaceAt(Well->GetComponentTransform());
+	TestNull(TEXT("Loose magazine cannot snap itself in"), Well->GetRequestedInteractionPoint());
+	Left->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip), true);
+	FTransform Backwards = Well->GetComponentTransform();
+	Backwards.ConcatenateRotation(FQuat(FVector::UpVector, PI));
+	PlaceAt(Backwards);
+	TestTrue(TEXT("Wrong orientation leaves magazine in hand"), Left->IsWeldedTo(Grip));
+	PlaceAt(Well->GetComponentTransform());
+	if (!TestTrue(TEXT("Capture seats the same instance and frees the hand"),
+		Mesh->GetAttachParent() == Well && Left->IsHandFree() && !Mesh->IsSimulatingPhysics()))
+		return false;
+	TestEqual(TEXT("Inserted pair has an exclusion"), Registry->GetRequestCount(Mesh, Receiver), 1);
+	TestTrue(TEXT("Seated magazine inherits the capsule sweep exclusion"),
+		Capsule->GetMoveIgnoreComponents().Contains(Mesh) && Mesh->GetMoveIgnoreComponents().Contains(Capsule));
+	TestEqual(TEXT("Seated magazine inherits the gripping hand exclusion"), Registry->GetRequestCount(Mesh, RightBody), 1);
+
+	const FVector MagazineCenter = Mesh->Bounds.Origin;
+	const FVector Away = MagazineCenter + FVector(0., 0., 500.);
+	Capsule->SetWorldLocation(MagazineCenter, false, nullptr, ETeleportType::TeleportPhysics);
+	RightBody->SetWorldLocation(MagazineCenter, false, nullptr, ETeleportType::TeleportPhysics);
+	Right->ForceRelease();
+	Magazine->Tick(0.f);
+	TestTrue(TEXT("Released capsule remains excluded inside the seated magazine"),
+		Capsule->GetMoveIgnoreComponents().Contains(Mesh));
+	TestEqual(TEXT("Released hand remains excluded inside the seated magazine"), Registry->GetRequestCount(Mesh, RightBody), 1);
+	RightBody->SetWorldLocation(Away, false, nullptr, ETeleportType::TeleportPhysics);
+	Magazine->Tick(0.f);
+	TestEqual(TEXT("Separated hand regains collision independently"), Registry->GetRequestCount(Mesh, RightBody), 0);
+	TestTrue(TEXT("Overlapping capsule remains excluded when the hand separates"), Capsule->GetMoveIgnoreComponents().Contains(Mesh));
+	Capsule->SetWorldLocation(Away, false, nullptr, ETeleportType::TeleportPhysics);
+	Magazine->Tick(0.f);
+	TestFalse(TEXT("Separated capsule regains collision with the seated magazine"), Capsule->GetMoveIgnoreComponents().Contains(Mesh));
+
+	Right->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Handle), true);
+	TestTrue(TEXT("Grabbing a loaded rifle excludes its already seated magazine"),
+		Right->IsWeldedTo(Handle) && Capsule->GetMoveIgnoreComponents().Contains(Mesh)
+		&& Registry->GetRequestCount(Mesh, RightBody) == 1);
+	Left->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Bolt), true);
+	Left->ReloadAction();
+	TestTrue(TEXT("Secondary grip cannot eject"), Mesh->GetAttachParent() == Well);
+	Left->ForceRelease();
+	Left->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip));
+	if (!TestTrue(TEXT("Seated grip holds the receiver as a secondary hand"),
+		Left->IsWeldedTo(Grip) && Grip->GetPointOwner() == Rifle && !Grip->IsMainPoint()
+		&& Mesh->GetAttachParent() == Well && Right->IsWeldedTo(Handle)))
+		return false;
+	auto* Inventory = NewObject<UInventorySlot>(Scene.Player);
+	Scene.Player->AddInstanceComponent(Inventory);
+	Inventory->RegisterComponent();
+	TestNull(TEXT("Main hand cannot store a two-hand assembly"), Inventory->FindDepositPoint(*Right, *Handle));
+	TestNull(TEXT("Magazine hand cannot store a two-hand assembly"), Inventory->FindDepositPoint(*Left, *Grip));
+	Right->ForceRelease();
+	UInteractionPoint* Outer = Inventory->FindDepositPoint(*Left, *Grip);
+	if (!TestNotNull(TEXT("Last hand on magazine can store the rifle"), Outer))
+		return false;
+	TestTrue(TEXT("Releasing main grip preserves support"), Left->IsWeldedTo(Grip) && Mesh->GetAttachParent() == Well);
+	Left->ServerReleaseToInventory(Inventory, Grip, Grip->GetAttachmentState().AttachmentId,
+		Left->GetRequestRevision(), Inventory->GetRequestRevision());
+	Rifle->Tick(Rifle->GetAttachmentTime());
+	Outer->ReconcileAttachment();
+	TestTrue(TEXT("Inventory receives the complete assembly from the child grip"),
+		Inventory->GetStoredMainPoint() == Handle && Mesh->GetAttachParent() == Well && Left->IsHandFree());
+	TestFalse(TEXT("Stored child grip cannot bypass the inventory"), Left->CanReserveInteractionPoint(Grip));
+	Right->ServerGrabFromInventory(Inventory, Handle, Right->GetRequestRevision(),
+		Inventory->GetRequestRevision(), Outer->GetAttachmentState().AttachmentId);
+	Rifle->Tick(Rifle->GetAttachmentTime());
+	Handle->ReconcileAttachment();
+	TestTrue(TEXT("Retrieving the rifle preserves its magazine"), Right->IsWeldedTo(Handle) && Mesh->GetAttachParent() == Well);
+	Left->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip));
+	Left->ReloadAction();
+	TestTrue(TEXT("Face button on magazine leaves it seated"), Mesh->GetAttachParent() == Well);
+	FItemActionInput PreviousInput;
+	PreviousInput.Point = Grip;
+	PreviousInput.AttachmentId = Grip->GetAttachmentState().AttachmentId;
+	TestTrue(TEXT("Mounted action target shares the holder's network owner"),
+		Rifle->GetOwner() == Scene.Player && Magazine->GetOwner() == Scene.Player);
+	Left->ForceRelease();
+	TestTrue(TEXT("Releasing support leaves magazine seated"), Mesh->GetAttachParent() == Well);
+	TestTrue(TEXT("Releasing support clears only the magazine's network owner"),
+		Rifle->GetOwner() == Scene.Player && Magazine->GetOwner() == nullptr);
+	Left->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip));
+	TestFalse(TEXT("Action component rejects stale grip input"), Magazine->GetActionComponent()->ExecuteAction(PreviousInput));
+	TestTrue(TEXT("An old support reservation cannot release the magazine"), Mesh->GetAttachParent() == Well);
+	Left->ActionInput(true);
+	TestTrue(TEXT("Trigger extracts the same magazine into the supporting hand"),
+		Left->IsWeldedTo(Grip) && Grip->GetPointOwner() == Magazine && Well->IsAvailableForInteraction()
+		&& Right->IsWeldedTo(Handle) && Grip->IsMainPoint());
+	PlaceAt(Well->GetComponentTransform());
+	TestTrue(TEXT("Extraction suppresses immediate recapture"), Left->IsWeldedTo(Grip));
+	FTransform Outside = Well->GetComponentTransform();
+	Outside.AddToTranslation(FVector(50., 0., 0.));
+	PlaceAt(Outside);
+	PlaceAt(Well->GetComponentTransform());
+	TestTrue(TEXT("Returning to the well seats it again"), Mesh->GetAttachParent() == Well);
+	Right->ReloadAction();
+	TestTrue(TEXT("Main-hand reload drops a simulated magazine under gravity"),
+		Well->IsAvailableForInteraction() && !Mesh->GetAttachParent() && Mesh->IsSimulatingPhysics() && Mesh->IsGravityEnabled());
+	// Force a definite penetration and separation so restoration is independent of solver timing.
+	PlaceAt(FTransform(Receiver->GetComponentQuat(), Receiver->GetComponentTransform().TransformPosition(FVector(9., 0., 9.))));
+	TestEqual(TEXT("Contact keeps the pair excluded after ejection"), Registry->GetRequestCount(Mesh, Receiver), 1);
+	PlaceAt(Outside);
+	TestEqual(TEXT("Leaving contact restores magazine/rifle collision"), Registry->GetRequestCount(Mesh, Receiver), 0);
+	TestTrue(TEXT("Eject preserves the main rifle grip"), Right->IsWeldedTo(Handle));
+	const double DropHeight = Mesh->GetComponentLocation().Z;
+	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+	for (int32 Frame = 0; Frame < 15; ++Frame)
+	{
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, 1.f / 60.f);
+	}
+	TestTrue(TEXT("Released magazine falls under world gravity"), Mesh->GetComponentLocation().Z < DropHeight - 1.);
+	Right->ForceRelease();
+	Magazine->Destroy();
+	Rifle->Destroy();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHeldItemActionTest, "VRShooter.Interaction.Action.HeldPointRouting",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHeldItemActionTest::RunTest(const FString& Parameters)
+{
+	const UClass* PlayerClass = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
+	const FObjectProperty* ControllerProperty = FindFProperty<FObjectProperty>(AVRPlayer::StaticClass(), TEXT("VRControllerComponent"));
+	if (!TestNotNull(TEXT("VR player Blueprint"), PlayerClass) || !TestNotNull(TEXT("VR controller property"), ControllerProperty))
+		return false;
+	UVRControllerComponent* Controller = Cast<UVRControllerComponent>(ControllerProperty->GetObjectPropertyValue_InContainer(PlayerClass->GetDefaultObject()));
+	UInputMappingContext* Context = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR"));
+	if (!TestNotNull(TEXT("VR controller on the player Blueprint"), Controller) || !TestNotNull(TEXT("VR input mapping context"), Context))
+		return false;
+	UEnhancedInputComponent* Input = NewObject<UEnhancedInputComponent>();
+	Controller->BindPlayerInput(Input);
+	for (const TCHAR* Hand : {TEXT("Left"), TEXT("Right")})
+	{
+		const FString ReloadName = FString(TEXT("IA_ReloadAction")) + Hand;
+		const FKey ReloadKey = FCString::Strcmp(Hand, TEXT("Left")) == 0 ? EKeys::OculusTouch_Left_X_Click : EKeys::OculusTouch_Right_A_Click;
+		const auto* ReloadBinding = Input->GetActionEventBindings().FindByPredicate([&](const auto& Entry)
+		{
+			return Entry->GetAction() && Entry->GetAction()->GetName() == ReloadName && Entry->GetTriggerEvent() == ETriggerEvent::Started;
+		});
+		if (!TestNotNull(ReloadName + TEXT(" press binding"), ReloadBinding))
+			return false;
+		TestTrue(ReloadName + TEXT(" Oculus face button"), Context->GetMappings().ContainsByPredicate([&](const FEnhancedActionKeyMapping& Mapping)
+		{
+			return Mapping.Action == (*ReloadBinding)->GetAction() && Mapping.Key == ReloadKey;
+		}));
+		const FString Name = FString(TEXT("IA_Action")) + Hand;
+		const auto* Binding = Input->GetActionEventBindings().FindByPredicate([&Name](const auto& Entry)
+		{
+			return Entry->GetAction() && Entry->GetAction()->GetName() == Name && Entry->GetTriggerEvent() == ETriggerEvent::Triggered;
+		});
+		if (!TestNotNull(FString::Printf(TEXT("%s Triggered binding"), *Name), Binding))
+			return false;
+		const UInputAction* Action = (*Binding)->GetAction();
+		TestEqual(TEXT("Trigger input uses an analog axis"), Action->ValueType, EInputActionValueType::Axis1D);
+		for (const TCHAR* Profile : {TEXT("OculusTouch"), TEXT("ValveIndex"), TEXT("Vive"), TEXT("MixedReality")})
+		{
+			const FKey Key(*FString::Printf(TEXT("%s_%s_Trigger_Axis"), Profile, Hand));
+			TestTrue(FString::Printf(TEXT("%s maps to %s"), *Key.ToString(), *Name), Context->GetMappings().ContainsByPredicate(
+				[Action, &Key](const FEnhancedActionKeyMapping& Mapping) { return Mapping.Action == Action && Mapping.Key == Key; }));
+		}
+	}
+
+	FAttachmentWorld Scene(false, AAttachmentActionTestItem::StaticClass());
+	AAttachmentActionTestItem* Item = CastChecked<AAttachmentActionTestItem>(Scene.Item);
+	UStaticMeshComponent* LeftBody;
+	UHandSlot* Left = Scene.AddHand(LeftBody);
+	Left->SetPointHand(InteractablePointHand::Left);
+	UStaticMeshComponent* RightBody;
+	UHandSlot* Right = Scene.AddHand(RightBody);
+	Right->SetPointHand(InteractablePointHand::Right);
+	UGrabManager* Manager = Scene.Player->FindComponentByClass<UGrabManager>();
+	Manager->RefreshNearbyInteractionPoints();
+	UInteractionPoint* RightPoint = Scene.AddPoint();
+	Scene.Point->SetPointType(InteractablePointType::Hand);
+	RightPoint->SetPointType(InteractablePointType::Hand);
+	Left->SetPointType(InteractablePointType::Hand);
+	Right->SetPointType(InteractablePointType::Hand);
+	FBoolProperty* MainFlag = FindFProperty<FBoolProperty>(UInteractionPoint::StaticClass(), TEXT("bIsMainPoint"));
+	FBoolProperty* SecondaryFlag = FindFProperty<FBoolProperty>(UInteractionPoint::StaticClass(), TEXT("bUseSecondaryAction"));
+	if (!TestNotNull(TEXT("Reflected main point flag"), MainFlag) || !TestNotNull(TEXT("Reflected secondary action flag"), SecondaryFlag))
+		return false;
+	MainFlag->SetPropertyValue_InContainer(Scene.Point, true);
+	SecondaryFlag->SetPropertyValue_InContainer(Scene.Point, true);
+	Scene.Body->SetSimulatePhysics(true);
+
+	Left->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Scene.Point));
+	Manager->ActionInput(InteractablePointHand::Left, true);
+	TestEqual(TEXT("A pending grip ignores action input"), Item->Actions, 0);
+	Item->Tick(3.f);
+	Scene.Point->ReconcileAttachment();
+	Manager->ActionInput(InteractablePointHand::Right, true);
+	TestEqual(TEXT("The free hand cannot route to the other hand's point"), Item->Actions, 0);
+	Right->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(RightPoint));
+	TestTrue(TEXT("Both hands grip their respective points"), Left->IsWeldedTo(Scene.Point) && Right->IsWeldedTo(RightPoint));
+
+	Manager->ActionInput(InteractablePointHand::Left, true);
+	Manager->ActionInput(InteractablePointHand::Left, true);
+	Manager->ActionInput(InteractablePointHand::Right, true);
+	TestEqual(TEXT("Default item executes one action while the trigger is held"), Item->Actions, 1);
+	Manager->ActionInput(InteractablePointHand::Left, false);
+	Manager->ActionInput(InteractablePointHand::Left, true);
+	TestEqual(TEXT("The main point takes priority and the unflagged point stays silent"), Item->SecondaryActions, 0);
+	SecondaryFlag->SetPropertyValue_InContainer(RightPoint, true);
+	Manager->ActionInput(InteractablePointHand::Right, true);
+	Manager->ActionInput(InteractablePointHand::Right, true);
+	TestEqual(TEXT("The flagged non-main point executes one secondary action per press"), Item->SecondaryActions, 1);
+	Right->SetRequestedInteractionPoint(nullptr);
+	TestEqual(TEXT("One hand still owns the item"), Item->GetOwner(), Scene.Player);
+	Left->SetRequestedInteractionPoint(nullptr);
+	TestNull(TEXT("Last release clears grip ownership"), Item->GetOwner());
+	Manager->ActionInput(InteractablePointHand::Left, true);
+	Manager->ActionInput(InteractablePointHand::Right, true);
+	TestEqual(TEXT("A released main grip stays silent"), Item->Actions, 2);
+	TestEqual(TEXT("A released secondary grip stays silent"), Item->SecondaryActions, 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInstantPrimaryAttachmentTest, "VRShooter.Interaction.Attachment.InstantPrimary",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -963,6 +1879,7 @@ bool FInteractionLateJoinTest::RunTest(const FString& Parameters)
 		{
 			auto* Snapshot = State->ContainerPtrToValuePtr<FInteractionAttachmentState>(Point);
 			Snapshot->MasterPoint = Hand;
+			Snapshot->BindingActor = CastChecked<AInteractableActor>(Point->GetOwner());
 			Snapshot->AttachmentId = 1;
 			Snapshot->OwnershipId = 1;
 			Snapshot->IsWeld = true;
@@ -1039,6 +1956,8 @@ bool FSecondHandSnapTest::RunTest(const FString& Parameters)
 	const FTransform TrackingTarget = SecondBody->GetComponentTransform();
 	const FTransform SlotTarget = Second->GetPointTransform();
 	const FTransform GripInHand = SlotTarget.GetRelativeTransform(TrackingTarget);
+	const FTransform SlotRelativeTransform = Second->GetRelativeTransform();
+	TestTrue(TEXT("The secondary slot follows its physical hand"), Second->GetAttachParent() == SecondBody);
 
 	// Use the same free axes and position/orientation drives as AVRPlayer.
 	UStaticMeshComponent* TargetBody = NewObject<UStaticMeshComponent>(Scene.Player);
@@ -1088,7 +2007,12 @@ bool FSecondHandSnapTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Both hand joints survive the snap"), First->IsWeldedTo(Scene.Point) && Second->IsWeldedTo(SecondPoint));
 	TestTrue(TEXT("Second-hand snapping preserves the item transform and scale"), Scene.Item->GetActorTransform().Equals(HeldItem));
 	TestTrue(TEXT("Second-hand snapping preserves the first hand"), FirstBody->GetComponentTransform().Equals(InitialFirstHand));
-	TestTrue(TEXT("Second-hand snapping preserves the animated slot target"), Second->GetPointTransform().Equals(SlotTarget));
+	TestTrue(TEXT("Second-hand snapping preserves the slot's local hand offset"), Second->GetRelativeTransform().Equals(SlotRelativeTransform));
+	TestTrue(TEXT("The slot follows the snapped hand with its original grip offset"),
+		Second->GetPointTransform().Equals(GripInHand * SecondBody->GetComponentTransform(), 0.001));
+	TestTrue(TEXT("The snapped slot matches the secondary grip position and rotation"),
+		Second->GetPointTransform().GetLocation().Equals(SecondSocket->GetComponentLocation(), 0.001)
+		&& Second->GetPointTransform().GetRotation().Equals(SecondPoint->GetPointTransform().GetRotation(), 0.001));
 	TestTrue(TEXT("Second-hand snapping preserves the tracking target"), TargetBody->GetComponentTransform().Equals(TrackingTarget));
 	TestTrue(TEXT("Teleport updates the simulated hand body as well as the component"),
 		SecondBody->GetBodyInstance()->GetUnrealWorldTransform().GetLocation().Equals(SecondBody->GetComponentLocation(), 0.001)
@@ -1265,7 +2189,8 @@ bool FAttachmentSocketTest::RunTest(const FString& Parameters)
 		for (UInteractionPointSocket* Expected : {Left, Right})
 		{
 			Scene.Point->Detach();
-			Scene.Item->SetActorTransform(FTransform(FRotator(10., 30., -20.), FVector(100., 40., -50.), FVector(0.8)));
+			const FVector AuthoredScale(0.8, 1.2, 0.6);
+			Scene.Item->SetActorTransform(FTransform(FRotator(10., 30., -20.), FVector(100., 40., -50.), AuthoredScale));
 			Scene.Slot->SetPointHand(Expected->GetHand());
 			Scene.Slot->ScaleRatio = 1.5f;
 			Scene.Slot->SetWorldLocationAndRotation(FVector(-80., 150., 60.), FRotator(25., -60., 10.));
@@ -1273,18 +2198,21 @@ bool FAttachmentSocketTest::RunTest(const FString& Parameters)
 			Scene.Point->Attach(Scene.Slot, bInstant);
 			if (!bInstant)
 			{
-				Scene.Item->Tick(1.f);
+				Scene.Item->Tick(Scene.Item->GetAttachmentTime() / 3.f);
 				TestTrue(TEXT("Interpolation moves the selected socket toward the slot"), Expected->GetComponentLocation().Equals(
 					FMath::Lerp(Start.GetLocation(), Scene.Slot->GetPointLocation(), 1. / 3.), 0.001));
 				Scene.Slot->SetWorldLocationAndRotation(FVector(50., -110., 90.), FRotator(-10., 80., 15.));
-				Scene.Item->Tick(2.f);
+				Scene.Item->Tick(Scene.Item->GetAttachmentTime() * (2.f / 3.f));
 			}
 			TestTrue(TEXT("The selected socket aligns with slot position and rotation"),
 				Expected->GetComponentLocation().Equals(Scene.Slot->GetPointLocation(), 0.001)
 				&& Expected->GetComponentQuat().Equals(Scene.Slot->GetPointTransform().GetRotation(), 0.001));
 			TestTrue(TEXT("The point exposes the final socket frame to Weld"), Scene.Point->GetPointTransform().Equals(Expected->GetComponentTransform()));
 			TestTrue(TEXT("Socket alignment preserves the point as binding identity"), Scene.Slot->IsWeldedTo(Scene.Point));
-			TestTrue(TEXT("Socket alignment applies player scale"), Scene.Item->GetActorScale3D().Equals(FVector(1.5), 0.001));
+			TestTrue(TEXT("Socket alignment multiplies authored scale by the player ratio"),
+				Scene.Item->GetActorScale3D().Equals(AuthoredScale * 1.5, 0.001));
+			Scene.Point->Detach();
+			TestTrue(TEXT("Socket release restores authored nonuniform scale"), Scene.Item->GetActorScale3D().Equals(AuthoredScale, 0.001));
 		}
 		Scene.Point->Detach();
 		Scene.Slot->SetPointType(InteractablePointType::Outer);

@@ -5,11 +5,15 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "InteractiveSystem/Interface/Interactable.h"
+#include "InteractiveSystem/Physics/ItemCollisionIgnores.h"
 #include "UObject/WeakInterfacePtr.h"
 #include "InteractableActor.generated.h"
 
 class UPrimitiveComponent;
-class UPhysicsConstraintComponent;
+class UInteractionPoint;
+class UItemActionComponent;
+struct FItemActionArgs;
+struct FItemActionInput;
 
 USTRUCT(BlueprintType)
 struct VRSHOOTER_API FAttachmentSession
@@ -48,6 +52,9 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true"))
 	InteractionActorType ActorType = InteractionActorType::None;
+
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Interaction")
+	EItemLifecycleState LifecycleState = EItemLifecycleState::Idle;
 	
 public:	
 	// Called every frame
@@ -56,6 +63,30 @@ public:
 	virtual InteractionActorType GetInteractionActorType() const override { return ActorType; }
 	virtual IInteractableSlavePoint* GetMainPoint() override;
 	bool IsFreeForInteraction() const;
+	AInteractableActor* GetMountParent() const;
+	TInlineComponentArray<UInteractionPoint*> GetInteractionPoints() const;
+
+	/** Local Trigger sample. The item decides when to execute an action. */
+	UFUNCTION(BlueprintNativeEvent, Category = "Interaction")
+	void ActionInput(const FItemActionInput& Input);
+	virtual void ActionInput_Implementation(const FItemActionInput& Input);
+	virtual void OnActionInputReleased(UInteractionPoint* Point, uint32 AttachmentId) {}
+
+	UItemActionComponent* GetActionComponent() const { return ActionComponent; }
+
+	UFUNCTION(BlueprintNativeEvent, Category = "Interaction")
+	void Action(const FItemActionArgs& Args);
+	virtual void Action_Implementation(const FItemActionArgs& Args);
+	virtual bool CanExecuteItemAction(bool bSecondary) const { return true; }
+	EItemLifecycleState GetLifecycleState() const { return LifecycleState; }
+
+	UFUNCTION(BlueprintNativeEvent, Category = "Interaction")
+	void ReloadAction();
+	virtual void ReloadAction_Implementation();
+
+	UFUNCTION(BlueprintNativeEvent, Category = "Interaction")
+	void SecondaryAction();
+	virtual void SecondaryAction_Implementation();
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction")
 	FText InteractionDisplayName = NSLOCTEXT("Interaction", "Item", "Item");
@@ -70,16 +101,26 @@ public:
 	float GetAttachmentTime() const { return AttachmentTime; }
 
 protected:
+	virtual void BuildActionArgs(FItemActionArgs& Args) const {}
 	void AttachmentTick(float DeltaTime);
 
 private:
+	friend class UInteractionPoint;
+	friend class UItemActionComponent;
+	void DispatchAction(bool bSecondary, const FItemActionArgs& Args);
+	void RefreshGripOwner(const AInteractableActor& BindingActor);
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UItemActionComponent> ActionComponent;
+
+	TOptional<TWeakObjectPtr<AActor>> OwnerBeforeGrip;
+
 	void UpdateAttachmentTransform(float Alpha);
 	void CompleteAttachment(bool bTeleportMasterToSlave = false);
 	void ResetAttachment(bool bRestorePhysics);
 	void UpdateAttachmentPhysics(bool bRestoreOriginal);
 	void CapturePhysicsState();
 	void UpdateAttachmentCollision(bool bRestoreOriginal);
-	void ClearPlayerCollisionIgnores();
 	struct FOriginalPhysicsState
 	{
 		TWeakObjectPtr<UPrimitiveComponent> Body;
@@ -87,20 +128,12 @@ private:
 		bool bGravity;
 		ECollisionEnabled::Type CollisionEnabled;
 	};
-	struct FPlayerCollisionIgnore
-	{
-		TWeakObjectPtr<UPrimitiveComponent> Capsule;
-		TWeakObjectPtr<UPrimitiveComponent> Body;
-		TWeakObjectPtr<UPhysicsConstraintComponent> Constraint;
-		bool bCapsuleIgnoredBody;
-		bool bBodyIgnoredCapsule;
-	};
-	TArray<FPlayerCollisionIgnore> PlayerCollisionIgnores;
+	FItemCollisionIgnores PlayerCollisionIgnores;
 	TArray<FOriginalPhysicsState> OriginalPhysicsState;
 	TOptional<FVector> OriginalActorScale;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true", ClampMin = "0.0", Units = "s"))
-	float AttachmentTime = 3.f;
+	float AttachmentTime = 0.2f;
 
 	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true"))
 	FAttachmentSession AttachmentSession;

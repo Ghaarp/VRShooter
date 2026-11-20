@@ -87,26 +87,6 @@ The default spawn/possess path creates the selected pawn directly. Placed
 auto-possessed pawns or Blueprint overrides that bypass this path remain outside
 the selection mechanism. Changing stereo after login does not switch pawn class.
 
-## Possible BasicPlayer extraction: analysis only
-
-Most common functionality already lives in BasicPlayer: locomotion, mesh,
-camera reference, lower/upper IK providers, GrabManager and inventory slots.
-Mapping-context installation already lives in the shared PlayerController.
-There is little justification for moving the rest of VRPlayer wholesale.
-
-| Candidate | Assessment |
-| --- | --- |
-| Mesh, ABP, locomotion actions/curves and shared body settings in BP_VRPlayer | Good candidate for a common BasicPlayer Blueprint or a shared configuration asset. A desktop C++ sibling cannot inherit defaults from BP_VRPlayer. Preserve CharacterMesh0 and existing serialized component names during any migration. |
-| GatherCurrentMovement and rotation quantization | Potential base behavior: GatherCurrentMovement uses the common virtual GetLocomotionVelocity, whose default already returns GetVelocity. The room-scale velocity override must remain in VRPlayer. Quantization is a general network quality setting, currently configured only by VRPlayer. |
-| GetIKOffset | A getter for a base-owned value can move to BasicPlayer when a common consumer needs it. No current desktop feature requires that move. |
-| HandSlot creation, grab/release routing, interaction UI initialization | Reusable interaction concepts, but current wiring depends on physics hands and per-hand XR UI. Prefer a hand/interaction component with mode-specific transform and selection providers before moving these into BasicPlayer. Desktop currently needs no simulated hands. |
-| Physics constraint setup | Linear/angular drives and capsule collision exclusion are generic, but FPhysicsBasedHand mixes those settings with MotionController components. Extract a helper/component with explicit primitive endpoints if another mode needs physical hands; do not add motion controllers to BasicPlayer. |
-| Hand-ray debug drawing and configurable ray offsets | Can share a provider-based debug helper. Current physical-hand -Z ray convention and AVRPlayer coupling should remain VR-specific until desktop interaction is designed. |
-
-VROrigin, HMD sampling/cache, recenter handling, pose transport/interpolation,
-motion-controller polling, VRViewPoint camera, calibrated height and tracking
-stream initialization remain VR-specific. They should stay outside BasicPlayer.
-
 ## Validation scope
 
 Focused tests: VRShooter.Player.FlatScreen.Runtime and

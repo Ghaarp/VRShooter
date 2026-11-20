@@ -6,7 +6,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "Tests/InventoryTestTypes.h"
 #include "UObject/UnrealType.h"
@@ -15,9 +15,7 @@ namespace
 {
 struct FInventoryPIEState
 {
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	int32 Stage = 0;
 	bool bUseStick = false;
 	double Deadline = FPlatformTime::Seconds() + 90.;
@@ -110,6 +108,8 @@ public:
 		{
 			if (!ClientOuter->GetAttachmentState().IsWeld || !ServerOuter->GetAttachmentState().IsWeld)
 				return false;
+			Test->TestTrue(TEXT("Network deposit requests instant Outer attachment"),
+				ClientOuter->GetAttachmentState().bIsInstant && ServerOuter->GetAttachmentState().bIsInstant);
 			Test->TestTrue(TEXT("Owner and server use real inventory attachments"),
 				ClientPawn->Inventory->IsWeldedTo(ClientOuter) && ServerPawn->Inventory->IsWeldedTo(ServerOuter));
 			Test->TestTrue(TEXT("Owner and server align the actual Outer frame"),
@@ -162,11 +162,46 @@ public:
 			Test->TestTrue(TEXT("Network extraction restores a real hand weld"), ClientPawn->Hand->IsWeldedTo(ClientGrip));
 			Test->TestTrue(TEXT("Network extraction requests instant MainPoint attachment"),
 				ClientGrip->GetAttachmentState().bIsInstant && ServerGrip->GetAttachmentState().bIsInstant);
-			ClientPawn->Hand->RequestInteraction(nullptr);
-			State->Stage = 6;
+			if (auto* ActionItem = Cast<AInventoryTestItem>(ClientItem))
+			{
+				if (ClientItem->GetOwner() != ClientPawn)
+					return false;
+				Test->TestEqual(TEXT("The server assigns the holder as the item's net owner"), State->ServerItem->GetOwner(), static_cast<AActor*>(ServerPawn));
+				for (int32 Index = 0; Index < 6; ++Index)
+					ClientPawn->Hand->ActionInput(true);
+				Test->TestEqual(TEXT("Client receives every held-trigger sample"), ActionItem->ActionInputs, 6);
+				Test->TestEqual(TEXT("Item immediately executes only the actions it chose"), ActionItem->Actions, 2);
+				State->Stage = 6;
+			}
+			else
+			{
+				ClientPawn->Hand->RequestInteraction(nullptr);
+				State->Stage = 7;
+			}
 		}
-		else if (State->Stage == 6 && !ClientItem->IsAttached() && !ClientItem->IsAttaching() && !State->ServerItem->IsAttached())
+		else if (State->Stage == 6)
+		{
+			AInventoryTestItem* ObserverItem = nullptr;
+			if (LateWorld)
+				for (TActorIterator<AInventoryTestItem> It(LateWorld); It; ++It)
+					ObserverItem = *It;
+			auto* ServerActionItem = CastChecked<AInventoryTestItem>(State->ServerItem.Get());
+			if (!ObserverItem || ObserverItem->Actions < 2 || ServerActionItem->Actions < 2)
+				return false;
+			Test->TestEqual(TEXT("Server runs each accepted action once"), ServerActionItem->Actions, 2);
+			Test->TestEqual(TEXT("Observer receives each action once"), ObserverItem->Actions, 2);
+			Test->TestEqual(TEXT("Multicast skips the originating client"), CastChecked<AInventoryTestItem>(ClientItem)->Actions, 2);
+			Test->TestEqual(TEXT("Server and observer receive no input samples"), ServerActionItem->ActionInputs + ObserverItem->ActionInputs, 0);
+			ClientPawn->Hand->RequestInteraction(nullptr);
+			State->Stage = 7;
+		}
+		else if (State->Stage == 7 && !ClientItem->IsAttached() && !ClientItem->IsAttaching() && !State->ServerItem->IsAttached())
+		{
+			if (ClientItem->GetOwner())
+				return false;
+			Test->TestNull(TEXT("Release removes the server's grip owner"), State->ServerItem->GetOwner());
 			return true;
+		}
 		return false;
 	}
 private:
@@ -182,10 +217,7 @@ public:
 	{
 		if (GEditor->PlayWorld && FPlatformTime::Seconds() < State->Deadline + 10.)
 			return false;
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
+		State->PlaySettings.Reset();
 		return true;
 	}
 private:
@@ -197,13 +229,7 @@ bool QueueInventoryNetworkPIE(FAutomationTestBase* Test, bool bUseStick)
 	World->GetWorldSettings()->DefaultGameMode = AInventoryTestGameMode::StaticClass();
 	const TSharedRef<FInventoryPIEState> State = MakeShared<FInventoryPIEState>();
 	State->bUseStick = bUseStick;
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	Settings->SetPlayNetMode(PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(2);
+	State->PlaySettings.Emplace(PIE_ListenServer, 2);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckInventoryPIE>(Test, State));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());

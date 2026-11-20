@@ -1,0 +1,28 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+class AActor;
+class UPrimitiveComponent;
+
+struct FItemCollisionIgnores
+{
+	void Update(AActor& Item, TConstArrayView<UPrimitiveComponent*> Capsules,
+		TConstArrayView<UPrimitiveComponent*> Hands, TConstArrayView<UPrimitiveComponent*> Bodies);
+	void RestoreSeparated(AActor& Item);
+	void Clear(AActor& Item);
+
+private:
+	struct FPair
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Other;
+		TWeakObjectPtr<UPrimitiveComponent> Body;
+		bool bOtherIgnoredBody = false;
+		bool bBodyIgnoredOther = false;
+		bool bReleased = false;
+
+		void RestoreMovementIgnores() const;
+	};
+
+	TArray<FPair> Pairs;
+};

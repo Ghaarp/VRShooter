@@ -10,6 +10,7 @@
 
 class UInteractionPointSocket;
 class UItemSlot;
+class AInteractableActor;
 
 // Local physical connection, independent of replicated reservation/confirmation.
 struct FInteractionConnectionState
@@ -24,6 +25,9 @@ struct FInteractionAttachmentState
 	GENERATED_BODY()
 	UPROPERTY()
 	TObjectPtr<UItemSlot> MasterPoint;
+	// The body this reservation controls, even if mount replication arrives later.
+	UPROPERTY()
+	TObjectPtr<AInteractableActor> BindingActor;
 	UPROPERTY()
 	uint32 AttachmentId = 0;
 	UPROPERTY()
@@ -52,6 +56,7 @@ public:
 	void ReleaseReservation(UItemSlot* Slot);
 	void ConfirmWeld(UItemSlot* Slot, uint32 Id);
 	void ReconcileAttachment();
+	AInteractableActor* GetActionTarget(bool& bSecondary) const;
 
 	virtual InteractablePointType GetInteractablePointType() override { return PointType; }
 	virtual FVector GetPointLocation() const override { return GetComponentLocation(); }
@@ -59,18 +64,27 @@ public:
 	virtual float GetInteractionRange() const override { return InteractionRange; }
 	virtual bool IsInteractionEnabled() const override { return IsRegistered() && HasBegunPlay(); }
 	void SetInteractionRange(float InRange) { InteractionRange = FMath::Max(InRange, 0.f); }
-	virtual AActor* GetPointOwner() const override { return GetOwner(); }
+	/** Physics body on the item's skeletal root to grip. None uses the root body. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interaction|Physics")
+	FName GripBodyBone = NAME_None;
+	virtual AActor* GetPointOwner() const override;
 	virtual IInteractable* GetInteractableOwner() override;
 	virtual FText GetInteractionDisplayName() const override;
 
 	/** Empty uses the owning interactable actor's name. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction")
 	FText InteractionDisplayName;
+
+	/** Draw this point's interaction range: green when usable, yellow otherwise. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction|Debug")
+	bool isDrawDebugSphere = false;
+
 	virtual void Attach(IInteractableMasterPoint* MasterPoint, bool bIsInstant = false) override;
 	virtual void Detach() override;
 	virtual bool SupportsHand(InteractablePointHand Hand) const override;
 	void SetPointType(InteractablePointType InPointType) { PointType = InPointType; }
-	bool IsMainPoint() const { return bIsMainPoint; }
+	bool IsMainPoint() const { return bIsMainPoint && GetPointOwner() == GetOwner(); }
+	void SetMainPoint(bool bMain) { bIsMainPoint = bMain; }
 
 protected:
 	// Called when the game starts
@@ -87,16 +101,19 @@ private:
 	void SetConnection(IInteractableMasterPoint* MasterPoint);
 	void ReleaseConnection();
 	void ValidateConnection();
+	void RefreshGripOwners(AInteractableActor* BindingActor);
 	FInteractionConnectionState ConnectionState;
 
 	// Keep the resolved grip frame through actor-side DetachAll during attachment.
 	TWeakObjectPtr<UInteractionPointSocket> AttachmentSocket;
+	FTransform GripInPreviewSpace = FTransform::Identity;
 
 	UFUNCTION()
 	void OnRep_AttachmentState();
 	UPROPERTY(ReplicatedUsing=OnRep_AttachmentState)
 	FInteractionAttachmentState AttachmentState;
 	TWeakObjectPtr<UItemSlot> AppliedMaster;
+	TWeakObjectPtr<AInteractableActor> AppliedActor;
 	uint32 AppliedId = 0;
 	uint32 ReportedId = 0;
 	uint32 FailedId = 0;
@@ -107,6 +124,10 @@ private:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true"))
 	bool bIsMainPoint = false;
+
+	/** Routes trigger input from a held non-main point to SecondaryAction. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true"))
+	bool bUseSecondaryAction = false;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true"))
 	InteractablePointType PointType = InteractablePointType::None;

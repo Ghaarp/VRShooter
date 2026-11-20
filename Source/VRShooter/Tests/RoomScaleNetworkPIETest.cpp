@@ -16,17 +16,14 @@
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 
 namespace
 {
 struct FRoomScalePIEState
 {
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	bool bPreviousSeparateServer;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	float PreviousForceCorrections;
 	int32 Stage = 0;
 	double Deadline = FPlatformTime::Seconds() + 120.;
@@ -307,11 +304,7 @@ public:
 	{
 		if (GEditor->PlayWorld && FPlatformTime::Seconds() < State->Deadline + 10.)
 			return false;
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
-		Settings->bLaunchSeparateServer = State->bPreviousSeparateServer;
+		State->PlaySettings.Reset();
 		IConsoleManager::Get().FindConsoleVariable(TEXT("p.NetForceClientAdjustmentPercent"))->Set(State->PreviousForceCorrections, ECVF_SetByCode);
 		return true;
 	}
@@ -346,15 +339,7 @@ bool QueueRoomScalePIE(FAutomationTestBase* Test, bool bDedicated, bool bRecente
 	const TSharedRef<FRoomScalePIEState> State = MakeShared<FRoomScalePIEState>();
 	State->bDedicated = bDedicated;
 	State->bRecenter = bRecenter;
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	State->bPreviousSeparateServer = Settings->bLaunchSeparateServer;
-	Settings->SetPlayNetMode(bDedicated ? PIE_Client : PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(bDedicated ? 2 : 3);
-	Settings->bLaunchSeparateServer = bDedicated;
+	State->PlaySettings.Emplace(bDedicated ? PIE_Client : PIE_ListenServer, bDedicated ? 2 : 3, bDedicated);
 	IConsoleVariable* ForceCorrections = IConsoleManager::Get().FindConsoleVariable(TEXT("p.NetForceClientAdjustmentPercent"));
 	State->PreviousForceCorrections = ForceCorrections->GetFloat();
 	ForceCorrections->Set(1.f, ECVF_SetByCode);

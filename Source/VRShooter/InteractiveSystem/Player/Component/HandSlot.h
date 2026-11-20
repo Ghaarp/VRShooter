@@ -11,6 +11,7 @@ class UPhysicsConstraintComponent;
 class UPrimitiveComponent;
 class UGrabManager;
 class UInventorySlot;
+class AInteractableActor;
 
 USTRUCT()
 struct FInteractionPointResult
@@ -32,13 +33,21 @@ public:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	void SetPhysicalHand(UPrimitiveComponent* InPhysicalHand);
+	UPrimitiveComponent* GetPhysicalHand() const { return PhysicalHand.Get(); }
 	void SetGrabManager(UGrabManager* InGrabManager);
 	UGrabManager* GetGrabManager() const { return GrabManager.Get(); }
 	virtual bool UsesPhysicsAttachment() const override { return true; }
+	// Attachment follows the live IK target; selection keeps the component origin.
+	virtual FTransform GetPointTransform() const override;
 	FInteractionPointResult FindPointForInteraction();
 	void Grab();
 	const FInteractionPointResult& GetCachedInteractionResult() const { return CachedInteractionResult; }
 	void Release();
+	void ActionInput(bool bHeld);
+	void ReloadAction();
+
+	UFUNCTION(Server, Reliable)
+	void ServerReloadAction(UInteractionPoint* Point, uint32 AttachmentId);
 
 	UFUNCTION(Server, Reliable)
 	void ServerReleaseToInventory(UInventorySlot* Target, UInteractionPoint* SourcePoint, uint32 SourceAttachmentId,
@@ -50,6 +59,7 @@ public:
 	
 	bool GetInteractionRay(FVector& Start, FVector& End);
 	bool CanUseInteractionPoint(IInteractablePoint* Point);
+	bool CanUseInventorySlot(UInventorySlot* Slot);
 
 protected:
 	virtual void BeginPlay() override;
@@ -59,6 +69,7 @@ protected:
 	virtual bool IsWeldValid() const override;
 
 private:
+	bool CanReachInteractionPoint(IInteractablePoint* Point) const;
 	bool CanInteractWith(IInteractablePoint* Point);
 	bool IsHeldByOtherHand(const IInteractableSlavePoint* Point) const;
 	UPrimitiveComponent* GetWeldedBody() const;
@@ -71,6 +82,9 @@ private:
 	TObjectPtr<UPhysicsConstraintComponent> WeldConstraint;
 
 	TWeakObjectPtr<UGrabManager> GrabManager;
+	TWeakObjectPtr<UInteractionPoint> ActiveActionPoint;
+	TWeakObjectPtr<AInteractableActor> ActiveActionItem;
+	uint32 ActiveActionAttachmentId = 0;
 	// Updated by TickComponent; Grab consumes the last selection without another query.
 	FInteractionPointResult CachedInteractionResult;
 	

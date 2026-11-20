@@ -8,6 +8,7 @@
 #include "GameFramework/Actor.h"
 #include "Net/UnrealNetwork.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/Actor/InteractableActor.h"
 
 // Sets default values for this component's properties
@@ -31,13 +32,13 @@ void UItemSlot::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetim
 
 bool UItemSlot::CanReserveInteractionPoint(const UInteractionPoint* Point) const
 {
-	if (!IsValid(Point) || !IsValid(Point->GetOwner()))
+	const auto* Actor = IsValid(Point) ? Cast<AInteractableActor>(Point->GetPointOwner()) : nullptr;
+	if (!Actor)
 		return false;
 	const auto& State = Point->GetAttachmentState();
 	if (IsValid(State.MasterPoint) && (!State.IsWeld || State.MasterPoint->GetOwner() == GetOwner()))
 		return false;
-	TInlineComponentArray<UInteractionPoint*> Points(Point->GetOwner());
-	for (const UInteractionPoint* Other : Points)
+	for (const UInteractionPoint* Other : Actor->GetInteractionPoints())
 	{
 		const auto& OtherState = Other->GetAttachmentState();
 		if (IsValid(OtherState.MasterPoint) && (!OtherState.IsWeld || IsInventorySlot() || OtherState.MasterPoint->IsInventorySlot()))
@@ -51,7 +52,7 @@ void UItemSlot::SetRequestedInteractionPoint(const TScriptInterface<IInteractabl
 	if (!GetOwner() || !GetOwner()->HasAuthority() || InPoint.GetObject() == RequestedInteractionPoint.GetObject())
 		return;
 	UInteractionPoint* Point = Cast<UInteractionPoint>(InPoint.GetObject());
-	AInteractableActor* Actor = Point ? Cast<AInteractableActor>(Point->GetOwner()) : nullptr;
+	AInteractableActor* Actor = Point ? Cast<AInteractableActor>(Point->GetPointOwner()) : nullptr;
 	uint32 OwnershipId = 0;
 	if (InPoint.GetObject() && (!Point || !Actor))
 		return;
@@ -59,15 +60,16 @@ void UItemSlot::SetRequestedInteractionPoint(const TScriptInterface<IInteractabl
 	{
 		if (!CanReserveInteractionPoint(Point))
 			return;
-		TInlineComponentArray<UInteractionPoint*> Points(Actor);
 		bool bOtherPlayer = false;
 		bool bFromInventory = false;
-		for (UInteractionPoint* Other : Points)
+		bool bFromMount = false;
+		for (UInteractionPoint* Other : Actor->GetInteractionPoints())
 		{
 			const auto& OtherState = Other->GetAttachmentState();
 			if (!IsValid(OtherState.MasterPoint))
 				continue;
 			bFromInventory |= OtherState.MasterPoint->IsInventorySlot();
+			bFromMount |= OtherState.MasterPoint->GetInteractablePointType() == InteractablePointType::Mount;
 			if (OtherState.MasterPoint->GetOwner() == GetOwner())
 			{
 				bInstant = true;
@@ -79,7 +81,7 @@ void UItemSlot::SetRequestedInteractionPoint(const TScriptInterface<IInteractabl
 		if (bOtherPlayer || bFromInventory)
 		{
 			Actor->CallDetach();
-			bInstant = false;
+			bInstant = bFromMount;
 			OwnershipId = 0;
 		}
 		if (!OwnershipId)
@@ -101,7 +103,7 @@ void UItemSlot::RequestInteraction(UInteractionPoint* Point)
 	ServerRequestInteraction(Point, RequestRevision);
 }
 
-void UItemSlot::ReleaseToInventory(UItemSlot* Target, UInteractionPoint* SourcePoint,
+void UItemSlot::ReleaseToInventory(UInventorySlot* Target, UInteractionPoint* SourcePoint,
 	uint32 SourceAttachmentId, uint32 ExpectedRevision, uint32 TargetRevision)
 {
 	if (ExpectedRevision != RequestRevision
@@ -111,33 +113,16 @@ void UItemSlot::ReleaseToInventory(UItemSlot* Target, UInteractionPoint* SourceP
 		|| SourcePoint->GetAttachmentState().AttachmentId != SourceAttachmentId)
 		return;
 
-	AInteractableActor* Item = Cast<AInteractableActor>(SourcePoint->GetOwner());
-	UInteractionPoint* Outer = IsValid(Target) && Item ? Target->FindCompatiblePoint(Item) : nullptr;
-	bool bCanStore = IsValid(Target)
-		&& Target->IsInventorySlot()
-		&& Target->GetOwner() == GetOwner()
-		&& Target->GetWorld() == GetWorld()
-		&& Target->IsInteractionEnabled()
-		&& Target->GetInteractablePointType() == InteractablePointType::Outer
-		&& Target->RequestRevision == TargetRevision
-		&& Target->IsAvailableForInteraction()
-		&& SourcePoint->GetAttachmentState().IsWeld
-		&& Outer;
-	if (bCanStore)
-	{
-		TInlineComponentArray<UInteractionPoint*> Points(Item);
-		for (const UInteractionPoint* Point : Points)
-			if (IsValid(Point->GetAttachmentState().MasterPoint) && Point->GetAttachmentState().MasterPoint != this)
-				bCanStore = false;
-	}
+	UInteractionPoint* Outer = IsValid(Target) && Target->GetRequestRevision() == TargetRevision
+		? Target->FindDepositPoint(*this, *SourcePoint) : nullptr;
 	// Release still happens when a candidate became unavailable while the RPC was in flight.
 	SetRequestedInteractionPoint(nullptr);
-	if (bCanStore)
+	if (IsValid(Outer) && IsValid(Target))
 	{
 		TScriptInterface<IInteractableSlavePoint> Destination;
 		Destination.SetObject(Outer);
 		Destination.SetInterface(Outer);
-		Target->SetRequestedInteractionPoint(Destination);
+		Target->SetRequestedInteractionPoint(Destination, true);
 	}
 }
 
@@ -195,7 +180,8 @@ UInteractionPoint* UItemSlot::FindCompatiblePoint(AActor* Actor) const
 {
 	if (!IsValid(Actor))
 		return nullptr;
-	TInlineComponentArray<UInteractionPoint*> Points(Actor);
+	const auto* Item = Cast<AInteractableActor>(Actor);
+	const auto Points = Item ? Item->GetInteractionPoints() : TInlineComponentArray<UInteractionPoint*>(Actor);
 	for (UInteractionPoint* Point : Points)
 		if (IsValid(Point)
 			&& Point->IsInteractionEnabled()
@@ -297,6 +283,9 @@ void UItemSlot::DestroyWeld()
 void UItemSlot::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (UsesPhysicsAttachment() || PointType == InteractablePointType::Mount)
+		return;
 
 	AActor* Owner = GetOwner();
 

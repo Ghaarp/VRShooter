@@ -12,6 +12,7 @@
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Component/ItemActionComponent.h"
 #include "Items/ItemCube.h"
 #include "UObject/ConstructorHelpers.h"
 #include "InventoryTestTypes.generated.h"
@@ -91,6 +92,15 @@ public:
 		Outer->SetRelativeLocationAndRotation(FVector(20., -10., 15.), FRotator(15., 30., -20.));
 		CastChecked<UPrimitiveComponent>(GetRootComponent())->SetSimulatePhysics(true);
 	}
+	virtual void Action_Implementation(const FItemActionArgs& Args) override { ++Actions; }
+	virtual void ActionInput_Implementation(const FItemActionInput& Input) override
+	{
+		if (++ActionInputs % 3 == 0)
+			GetActionComponent()->ExecuteAction(Input);
+	}
+	int32 ActionInputs = 0;
+	int32 Actions = 0;
+
 	UPROPERTY() TObjectPtr<UInteractionPoint> Grip;
 	UPROPERTY() TObjectPtr<UInteractionPoint> Outer;
 };

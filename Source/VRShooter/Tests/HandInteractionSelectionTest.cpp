@@ -15,6 +15,7 @@
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
+#include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Player/VRPlayer.h"
 #include "Components/CapsuleComponent.h"
@@ -160,11 +161,11 @@ bool FHandSelectionUITest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Before the first hand tick there is no UI selection"), UI->IsCalloutVisible());
 	Hand->TickComponent(0.01f, LEVELTICK_All, nullptr);
 	UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
-	TestTrue(TEXT("UI follows the hand's selected item"), UI->IsCalloutVisible());
+	TestFalse(TEXT("Hand UI does not draw a leash for an item without a Price Tag"), UI->IsCalloutVisible());
 	TestTrue(TEXT("Point text is localized callout text"), UI->ResolveTargetText(Point).EqualTo(Point->InteractionDisplayName));
 	Point->SetRelativeLocation(FVector(500., 0., 0.));
 	UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
-	TestTrue(TEXT("UI consumes the cache without another selection query"), UI->IsCalloutVisible());
+	TestFalse(TEXT("Cached item selection still does not draw an item leash"), UI->IsCalloutVisible());
 	Hand->TickComponent(0.01f, LEVELTICK_All, nullptr);
 	UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
 	TestFalse(TEXT("Empty hand selection hides the callout"), UI->IsCalloutVisible());
@@ -172,7 +173,7 @@ bool FHandSelectionUITest::RunTest(const FString& Parameters)
 	Hand->TickComponent(0.01f, LEVELTICK_All, nullptr);
 	TestTrue(TEXT("Occupied hand selects a compatible inventory destination"), Hand->GetCachedInteractionResult().Point.Get() == Slot);
 	UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
-	TestTrue(TEXT("Inventory destination shows a callout"), UI->IsCalloutVisible());
+	TestFalse(TEXT("Hand UI leaves inventory callouts to their per-slot components"), UI->IsCalloutVisible());
 	TestTrue(TEXT("Inventory text comes from the slot"), UI->ResolveTargetText(Slot).EqualTo(Slot->InteractionDisplayName));
 	Hand->Deactivate();
 	UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
@@ -186,6 +187,7 @@ bool FHandSelectionUITest::RunTest(const FString& Parameters)
 
 	const AVRPlayer* Defaults = GetDefault<AVRPlayer>();
 	TInlineComponentArray<UInteractionUIComponent*> Callouts(Defaults);
+	Callouts.RemoveAll([](const UInteractionUIComponent* Component) { return Component->IsA<UInventoryInteractionUIComponent>(); });
 	TestEqual(TEXT("VR player creates one native callout per hand"), Callouts.Num(), 2);
 	for (const UInteractionUIComponent* Callout : Callouts)
 		TestTrue(TEXT("Native callouts follow hand selection"), Callout->bFollowHandSelection);
@@ -201,6 +203,7 @@ bool FHandSelectionUITest::RunTest(const FString& Parameters)
 	if (TestNotNull(TEXT("Existing VR player Blueprint loads"), BlueprintClass))
 	{
 		TInlineComponentArray<UInteractionUIComponent*> BlueprintCallouts(BlueprintClass->GetDefaultObject<AVRPlayer>());
+		BlueprintCallouts.RemoveAll([](const UInteractionUIComponent* Component) { return Component->IsA<UInventoryInteractionUIComponent>(); });
 		TestEqual(TEXT("Existing Blueprint inherits both native callouts"), BlueprintCallouts.Num(), 2);
 		for (const UInteractionUIComponent* Callout : BlueprintCallouts)
 			TestTrue(TEXT("Inherited callouts enable automatic selection"), Callout->bFollowHandSelection);

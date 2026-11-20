@@ -4,6 +4,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/VRController/XRRecenterComponent.h"
 #include "Net/UnrealNetwork.h"
 
 namespace
@@ -205,24 +206,25 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner);
 	const float Turn = FRotator::NormalizeAxis(PendingTurn);
 	PendingTurn = 0.f;
-	FTransform Tracking;
-	if (Player)
+	if (!Player)
+		return;
+	if (!Player->IsLocallyControlled())
 	{
-		RoomScaleMove.Height = Player->GetHeightValue().Height;
-		if (Player->HasAuthority())
-			TrackingState.Height = RoomScaleMove.Height;
+		RoomScaleMove.Height = GetTrackingHeight();
+		return;
 	}
-	if (!bRoomScaleEnabled
-		|| !Player
-		|| !Player->IsLocallyControlled()
-		|| !Player->SampleHMDTransform(Tracking))
-		return;
+
+	FTransform Tracking;
+	// Sampling also applies recentering and returns the held transform on tracking loss.
+	const bool bTracked = Player->SampleHMDTransform(Tracking);
 	USceneComponent* Origin = Player->GetVROrigin();
-	if (!Origin)
-		return;
-	RoomScaleMove.Height = FMath::RoundToFloat(Player->GetHeightValue().Height * 10.) / 10.f;
+	const bool bCanMove = bRoomScaleEnabled && bTracked && Origin;
+	const float Height = Player->GetXRRecenterComponent()->GetTrackingHeight(Tracking);
+	RoomScaleMove.Height = bCanMove ? FMath::RoundToFloat(Height * 10.) / 10.f : Height;
 	if (Player->HasAuthority())
 		TrackingState.Height = RoomScaleMove.Height;
+	if (!bCanMove)
+		return;
 
 	FTransform OriginTransform = Origin->GetComponentTransform();
 	const FVector HeadPosition = OriginTransform.TransformPosition(Tracking.GetLocation());

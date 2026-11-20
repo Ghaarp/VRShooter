@@ -21,6 +21,8 @@ public:
 
 	void Grab(InteractablePointHand Hand);
 	void Release(InteractablePointHand Hand);
+	void ActionInput(InteractablePointHand Hand, bool bHeld);
+	void ReloadAction(InteractablePointHand Hand);
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	// Force a fresh world scan, e.g. after teleporting. Hand queries only read the cache.
@@ -47,7 +49,6 @@ private:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interaction|Detection", meta = (AllowPrivateAccess = "true", ClampMin = "0.0", Units = "s"))
 	float InteractionDetectionRefreshInterval = 1.f;
 
-	TArray<TWeakInterfacePtr<IInteractableMasterPoint>> ItemSlots;
 	TArray<TWeakInterfacePtr<IInteractableMasterPoint>> HandSlots;
 	TArray<TWeakInterfacePtr<IInteractablePoint>> NearbyInteractionPoints;
 	float TimeSinceDetectionRefresh = 0.f;

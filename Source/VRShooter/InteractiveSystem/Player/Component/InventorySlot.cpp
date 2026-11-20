@@ -27,3 +27,31 @@ FText UInventorySlot::GetInteractionDisplayName() const
 	return Main ? Main->GetInteractionDisplayName() : Super::GetInteractionDisplayName();
 }
 
+UInteractionPoint* UInventorySlot::FindStoragePoint(const UItemSlot& Source, AActor* Item)
+{
+	if (!IsInventorySlot()
+		|| GetOwner() != Source.GetOwner()
+		|| GetWorld() != Source.GetWorld()
+		|| !IsInteractionEnabled()
+		|| GetInteractablePointType() != InteractablePointType::Outer
+		|| !IsAvailableForInteraction()
+		|| Item == GetPointOwner())
+		return nullptr;
+	return FindCompatiblePoint(Item);
+}
+
+UInteractionPoint* UInventorySlot::FindDepositPoint(const UItemSlot& Source, const UInteractionPoint& Grip)
+{
+	const auto& State = Grip.GetAttachmentState();
+	if (State.MasterPoint != &Source || !State.IsWeld)
+		return nullptr;
+	AInteractableActor* Item = Cast<AInteractableActor>(Grip.GetPointOwner());
+	UInteractionPoint* Outer = FindStoragePoint(Source, Item);
+	if (!Outer)
+		return nullptr;
+	for (const UInteractionPoint* Point : Item->GetInteractionPoints())
+		if (IsValid(Point->GetAttachmentState().MasterPoint) && Point->GetAttachmentState().MasterPoint != &Source)
+			return nullptr;
+	return Outer;
+}
+

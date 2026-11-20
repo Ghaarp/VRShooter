@@ -15,7 +15,7 @@
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "UObject/UnrealType.h"
 
@@ -24,10 +24,7 @@ namespace
 struct FBodyMeshPIEState
 {
 	FAutomationTestBase* Test;
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	bool bPreviousSeparateServer;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	double Deadline = FPlatformTime::Seconds() + 90.;
 	double Started = 0.;
 	bool bSawSmoothing = false;
@@ -118,22 +115,6 @@ private:
 	TSharedRef<FBodyMeshPIEState> State;
 };
 
-class FRestoreBodyMeshPIE : public IAutomationLatentCommand
-{
-public:
-	explicit FRestoreBodyMeshPIE(TSharedRef<FBodyMeshPIEState> InState) : State(InState) {}
-	virtual bool Update() override
-	{
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
-		Settings->bLaunchSeparateServer = State->bPreviousSeparateServer;
-		return true;
-	}
-private:
-	TSharedRef<FBodyMeshPIEState> State;
-};
 
 bool QueueBodyMeshPIE(FAutomationTestBase* Test, bool bDedicated)
 {
@@ -155,19 +136,11 @@ bool QueueBodyMeshPIE(FAutomationTestBase* Test, bool bDedicated)
 		World->SpawnActor<APlayerStart>(FVector(0., Index * 600., 0.), FRotator::ZeroRotator);
 	const TSharedRef<FBodyMeshPIEState> State = MakeShared<FBodyMeshPIEState>();
 	State->Test = Test;
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	State->bPreviousSeparateServer = Settings->bLaunchSeparateServer;
-	Settings->SetPlayNetMode(bDedicated ? PIE_Client : PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(bDedicated ? 2 : 3);
-	Settings->bLaunchSeparateServer = bDedicated;
+	State->PlaySettings.Emplace(bDedicated ? PIE_Client : PIE_ListenServer, bDedicated ? 2 : 3, bDedicated);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckBodyMeshPIE>(State));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
-	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FRestoreBodyMeshPIE>(State));
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>([State]() { State->PlaySettings.Reset(); return true; }));
 	return true;
 }
 }

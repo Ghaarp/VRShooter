@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
+#include "Items/ItemCube.h"
 #include "AttachmentTestTypes.generated.h"
 
 UCLASS(Transient, NotBlueprintable)
@@ -51,4 +52,17 @@ public:
 
 	float ScaleRatio = 1.f;
 	TFunction<void()> OnWeld;
+};
+
+UCLASS(Transient, NotBlueprintable)
+class AAttachmentActionTestItem : public AItemCube
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Action_Implementation(const FItemActionArgs& Args) override { ++Actions; }
+	virtual void SecondaryAction_Implementation() override { ++SecondaryActions; }
+
+	int32 Actions = 0;
+	int32 SecondaryActions = 0;
 };

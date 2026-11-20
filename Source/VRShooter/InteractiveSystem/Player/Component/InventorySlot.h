@@ -17,6 +17,8 @@ class VRSHOOTER_API UInventorySlot : public UItemSlot
 public:
 	UInventorySlot();
 	UInteractionPoint* GetStoredMainPoint() const;
+	UInteractionPoint* FindStoragePoint(const UItemSlot& Source, AActor* Item);
+	UInteractionPoint* FindDepositPoint(const UItemSlot& Source, const UInteractionPoint& Grip);
 	virtual FText GetInteractionDisplayName() const override;
 	virtual bool IsInventorySlot() const override { return true; }
 };

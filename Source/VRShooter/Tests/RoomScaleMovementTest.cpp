@@ -368,7 +368,15 @@ bool FRoomScaleBlueprintTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("Native mesh runs the migrated AnimBP"), Animation))
 		return false;
 	for (UItemSlot* Slot : TInlineComponentArray<UItemSlot*>(Player))
-		TestTrue(TEXT("Inventory and hand sockets use the native body"), Slot->GetAttachParent() == Mesh);
+	{
+		if (Slot->UsesPhysicsAttachment())
+		{
+			const TCHAR* HandName = Slot->GetInteractablePointHand() == InteractablePointHand::Left ? TEXT("LeftHandSimulated") : TEXT("RightHandSimulated");
+			TestTrue(TEXT("Hand slots use their physical hands"), Slot->GetAttachParent() == FindObject<USceneComponent>(Player, HandName));
+		}
+		else
+			TestTrue(TEXT("Inventory sockets use the native body"), Slot->GetAttachParent() == Mesh);
+	}
 	const FVector CapsuleBefore = Player->GetActorLocation();
 	const FVector MeshBefore = Mesh->GetComponentLocation();
 	auto* Movement = CastChecked<URoomScaleMovementComponent>(Player->GetCharacterMovement());

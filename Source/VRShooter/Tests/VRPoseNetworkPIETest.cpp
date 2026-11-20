@@ -12,7 +12,7 @@
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
-#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "IOpenXRExtensionPlugin.h"
 #include "OpenXRCore.h"
@@ -83,10 +83,7 @@ struct FSystemRecenterHarness
 
 struct FVRPosePIEState
 {
-	EPlayNetMode PreviousMode;
-	bool bPreviousSingleProcess;
-	bool bPreviousSeparateServer;
-	int32 PreviousClientCount;
+	TOptional<FScopedPIESettings> PlaySettings;
 	bool bDedicated = false;
 	bool bSystemRecenter = false;
 	int32 Stage = 0;
@@ -387,11 +384,7 @@ public:
 	{
 		if (GEditor->PlayWorld && FPlatformTime::Seconds() < State->Deadline + 10.)
 			return false;
-		ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-		Settings->SetPlayNetMode(State->PreviousMode);
-		Settings->SetRunUnderOneProcess(State->bPreviousSingleProcess);
-		Settings->SetPlayNumberOfClients(State->PreviousClientCount);
-		Settings->bLaunchSeparateServer = State->bPreviousSeparateServer;
+		State->PlaySettings.Reset();
 		State->SystemRecenter.Reset();
 		return true;
 	}
@@ -417,15 +410,7 @@ bool QueueVRPosePIE(FAutomationTestBase* Test, bool bDedicated, bool bSystemRece
 	const TSharedRef<FVRPosePIEState> State = MakeShared<FVRPosePIEState>();
 	State->bDedicated = bDedicated;
 	State->bSystemRecenter = bSystemRecenter;
-	ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-	Settings->GetPlayNetMode(State->PreviousMode);
-	Settings->GetRunUnderOneProcess(State->bPreviousSingleProcess);
-	Settings->GetPlayNumberOfClients(State->PreviousClientCount);
-	State->bPreviousSeparateServer = Settings->bLaunchSeparateServer;
-	Settings->SetPlayNetMode(bDedicated ? PIE_Client : PIE_ListenServer);
-	Settings->SetRunUnderOneProcess(true);
-	Settings->SetPlayNumberOfClients(bDedicated ? 2 : 3);
-	Settings->bLaunchSeparateServer = bDedicated;
+	State->PlaySettings.Emplace(bDedicated ? PIE_Client : PIE_ListenServer, bDedicated ? 2 : 3, bDedicated);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckVRPosePIE>(Test, State));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
