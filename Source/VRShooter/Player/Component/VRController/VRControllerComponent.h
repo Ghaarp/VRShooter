@@ -47,8 +47,6 @@ public:
 	// Sets default values for this component's properties
 	UVRControllerComponent();
 
-	// Called every frame
-	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	void SecondaryTick(float DeltaTime);
 	void BindPlayerInput(UInputComponent* PlayerInputComponent);
 
@@ -112,10 +110,6 @@ protected:
 
 private:
 
-	// Props --------------------------------------------
-	UPROPERTY()
-	FTransform HMDTransform;
-
 	bool bLeftGrabActive = false;
 	bool bRightGrabActive = false;
 
@@ -129,7 +123,4 @@ private:
 	void Grab(InteractablePointHand Hand);
 	void Release(InteractablePointHand Hand);
 
-	void UpdateHMDTransform();
-	
-	void UpdateTrackingOriginHeight();
 };

@@ -21,10 +21,14 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "DrawDebugHelpers.h"
+#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "PhysicsEngine/BodyInstance.h"
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
 #include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/Physics/ChaosCollisionIgnoreSubsystem.h"
+
+DEFINE_LOG_CATEGORY(LogVRHandFrames);
 
 AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	: ABasicPlayer(ObjectInitializer
@@ -38,13 +42,14 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 
 	VROrigin = CreateDefaultSubobject<USceneComponent>(TEXT("VRCameraRoot"));
 	VROrigin->SetupAttachment(GetRootComponent());
+	// OpenXR Stage poses are floor-relative and independent of the animated body.
+	VROrigin->SetRelativeLocation(FVector(0., 0., -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
 	if (CameraComponent)
 		CameraComponent->SetupAttachment(VROrigin);
 	//CameraRoot->SetupAttachment(PublicPlayerMesh, FName("VRCameraRoot"));
 	
 	VRControllerComponent = CreateDefaultSubobject<UVRControllerComponent>(TEXT("VR controller component"));
 	VRControllerComponent->SetAutoActivate(true);
-	VRControllerComponent->AddTickPrerequisiteComponent(GetCharacterMovement());
 	XRRecenterComponent = CreateDefaultSubobject<UXRRecenterComponent>(TEXT("XRRecenter"));
 	VRPoseReplicator = CreateDefaultSubobject<UVRPoseReplicatorComponent>(TEXT("VRPoseReplicator"));
 
@@ -187,6 +192,25 @@ FLocomotionHeightValue AVRPlayer::GetHeightValue() const
 	Result.bIsVR = true;
 	Result.Height = Height;
 	return Result;
+}
+
+void AVRPlayer::TracePublishedHandHeights() const
+{
+	const auto TraceHand = [this](const FPhysicsBasedHand& Hand, bool bLeft)
+	{
+		const FBodyInstance* Body = Hand.MotionControllerSimulated->GetBodyInstance();
+		if (!Body || !Body->IsValidBodyInstance())
+			return;
+		const double TargetZ = (UpperBodyIKHelper->GetHandTargetTransform(bLeft) * FullBodyMesh->GetComponentTransform()).GetLocation().Z;
+		UE_LOG(LogVRHandFrames, VeryVerbose,
+			TEXT("Published f=%llu pawn=%u local=%d mode=%d hand=%s target=%.6f component=%.6f chaos=%.6f wrist=%.6f controller=%.6f eye=%.6f"),
+			GFrameCounter, GetUniqueID(), IsLocallyControlled(), int32(GetNetMode()), bLeft ? TEXT("L") : TEXT("R"),
+			TargetZ, Hand.MotionControllerSimulated->GetComponentLocation().Z, Body->GetUnrealWorldTransform().GetLocation().Z,
+			FullBodyMesh->GetSocketLocation(bLeft ? TEXT("hand_l") : TEXT("hand_r")).Z,
+			Hand.MotionController->GetComponentLocation().Z, CameraComponent->GetComponentLocation().Z);
+	};
+	TraceHand(LeftHand, true);
+	TraceHand(RightHand, false);
 }
 
 FTransform AVRPlayer::GetLeftHandSimulatedTransform() const

@@ -18,6 +18,10 @@ struct VRSHOOTER_API FItemActionArgs
 
 	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
 	FVector_NetQuantize10 Endpoint = FVector::ZeroVector;
+
+	/** Further projectile endpoints in the same action, in muzzle order. */
+	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
+	TArray<FVector_NetQuantize10> AdditionalEndpoints;
 };
 
 USTRUCT(BlueprintType)
@@ -52,6 +56,8 @@ public:
 	bool IsPrimaryActionGrip(UInteractionPoint* Point, uint32 AttachmentId) const;
 
 private:
+	friend class FFirearmTriggerModesTest;
+
 	AInteractableActor* ResolveGrip(UInteractionPoint* Point, uint32 AttachmentId, bool& bSecondary) const;
 
 	UFUNCTION(Server, Reliable)

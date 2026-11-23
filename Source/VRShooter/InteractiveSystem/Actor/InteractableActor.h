@@ -102,6 +102,8 @@ public:
 
 protected:
 	virtual void BuildActionArgs(FItemActionArgs& Args) const {}
+	virtual bool ShouldPredictItemAction(bool bSecondary) const { return true; }
+	virtual int32 GetMaxItemActionEndpoints(bool bSecondary) const { return bSecondary ? 0 : 1; }
 	void AttachmentTick(float DeltaTime);
 
 private:

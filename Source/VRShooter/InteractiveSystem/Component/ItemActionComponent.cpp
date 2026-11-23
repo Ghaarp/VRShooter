@@ -13,16 +13,19 @@ bool UItemActionComponent::ExecuteAction(const FItemActionInput& Input)
 {
 	bool bSecondary = false;
 	AInteractableActor* Item = ResolveGrip(Input.Point, Input.AttachmentId, bSecondary);
-	if (!Item || (!Item->HasAuthority() && !Item->HasLocalNetOwner()) || !Item->CanExecuteItemAction(bSecondary))
+	if (!Item || (!Item->HasAuthority() && !Item->HasLocalNetOwner()))
+		return false;
+	const bool bPredict = Item->ShouldPredictItemAction(bSecondary);
+	if ((Item->HasAuthority() || bPredict) && !Item->CanExecuteItemAction(bSecondary))
 		return false;
 
 	FItemActionArgs Args;
-	if (!bSecondary)
+	if (!bSecondary && bPredict)
 		Item->BuildActionArgs(Args);
 
 	// Queue the execution before a predicted handler can change the current grip.
 	ServerExecuteAction(Input.Point, Input.AttachmentId, Args);
-	if (!Item->HasAuthority())
+	if (bPredict && !Item->HasAuthority())
 		Item->DispatchAction(bSecondary, Args);
 	return true;
 }
@@ -54,11 +57,25 @@ AInteractableActor* UItemActionComponent::ResolveGrip(UInteractionPoint* Point, 
 
 void UItemActionComponent::ServerExecuteAction_Implementation(UInteractionPoint* Point, uint32 AttachmentId, const FItemActionArgs& Args)
 {
-	if (Args.bHasEndpoint && Args.Endpoint.ContainsNaN())
-		return;
 	bool bSecondary = false;
-	if (const AInteractableActor* Item = ResolveGrip(Point, AttachmentId, bSecondary); Item && Item->CanExecuteItemAction(bSecondary))
+	const AInteractableActor* Item = ResolveGrip(Point, AttachmentId, bSecondary);
+	if (!Item || !Item->CanExecuteItemAction(bSecondary))
+		return;
+	if ((!Args.bHasEndpoint && !Args.AdditionalEndpoints.IsEmpty())
+		|| Args.AdditionalEndpoints.Num() + int32(Args.bHasEndpoint) > Item->GetMaxItemActionEndpoints(bSecondary)
+		|| (Args.bHasEndpoint && Args.Endpoint.ContainsNaN())
+		|| Args.AdditionalEndpoints.ContainsByPredicate([](const FVector& Endpoint) { return Endpoint.ContainsNaN(); }))
+		return;
+	if (Item->ShouldPredictItemAction(bSecondary))
 		MulticastExecuteAction(Item->GetOwner(), bSecondary, Args);
+	else
+	{
+		FItemActionArgs ConfirmedArgs;
+		if (!bSecondary)
+			Item->BuildActionArgs(ConfirmedArgs);
+		// No peer played this action early, so include the requesting owner.
+		MulticastExecuteAction(nullptr, bSecondary, ConfirmedArgs);
+	}
 }
 
 void UItemActionComponent::MulticastExecuteAction_Implementation(AActor* Source, bool bSecondary, const FItemActionArgs& Args)

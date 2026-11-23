@@ -392,3 +392,7 @@ Desktop.ini
 ![rR][eE][aA][dD][mM][eE].[mM][dD]
 /Source/VRShooter/InteractiveSystem/Physics/README.md
 /SourceArt/Weapons/BlockoutRifle/README.md
+
+# Local Graphify index and reports
+/graphify-out/
+/.agents/skills/graphify/

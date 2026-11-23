@@ -31,7 +31,7 @@ void UVRViewCameraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
-void UVRViewCameraComponent::UpdateSocketView()
+void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 {
 	AVRPlayer* Player = Cast<AVRPlayer>(GetOwner());
 	if (!bFollowVRViewPoint || !Player)
@@ -43,30 +43,45 @@ void UVRViewCameraComponent::UpdateSocketView()
 	const FVRControllableSocketTransform ViewPoint = Player->GetVRViewPoint();
 
 	FTransform Tracking;
-	if (Player->GetVROrigin() && (Player->IsLocallyControlled() || Player->GetVRPoseReplicator()->HasRemotePose()))
+	USceneComponent* Origin = Player->GetVROrigin();
+	if (Origin && (Player->IsLocallyControlled() || Player->GetVRPoseReplicator()->HasRemotePose()))
 	{
 		Player->GetVRPoseReplicator()->PrepareForAnimation();
-		Player->SampleHMDTransform(Tracking);
+		const bool bTracked = Player->SampleHMDTransform(Tracking);
 		ViewHMDOrientation = Tracking.GetRotation();
 		if (Player->IsLocallyControlled())
+		{
+			if (bAlignTrackingOrigin && bTracked && ViewPoint.bIsSocketFound)
+			{
+				const double HeightOffset = ViewPoint.SocketTransform.GetLocation().Z
+					- Origin->GetComponentTransform().TransformPosition(Tracking.GetLocation()).Z;
+				if (!FMath::IsNearlyZero(HeightOffset))
+					Origin->AddWorldOffset(FVector(0., 0., HeightOffset));
+			}
 			CaptureSpaceRevision();
-		SetWorldRotation(Player->GetVROrigin()->GetComponentTransform().TransformRotation(ViewHMDOrientation));
+		}
+		SetWorldRotation(Origin->GetComponentTransform().TransformRotation(ViewHMDOrientation));
 	}
-	// Sampling may compensate our parent origin. Restore the socket position afterward.
-	if (ViewPoint.bIsSocketFound)
-		SetWorldLocation(ViewPoint.SocketTransform.GetLocation());
+	// Sampling may compensate our parent origin. Anchor the view afterward.
+	FVector ViewLocation = Player->GetActorLocation();
+	ViewLocation.Z = ViewPoint.bIsSocketFound ? ViewPoint.SocketTransform.GetLocation().Z : GetComponentLocation().Z;
+	SetWorldLocation(ViewLocation);
 }
 
 void UVRViewCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	UpdateSocketView();
+	// Align once per frame, after the skeletal mesh tick publishes the IK pose.
+	UpdateSocketView(true);
+	if (UE_LOG_ACTIVE(LogVRHandFrames, VeryVerbose))
+		if (const AVRPlayer* Player = Cast<AVRPlayer>(GetOwner()))
+			Player->TracePublishedHandHeights();
 }
 
 void UVRViewCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView)
 {
 	// Refresh after animation and network smoothing, immediately before building the POV.
-	UpdateSocketView();
+	UpdateSocketView(false);
 	Super::GetCameraView(DeltaTime, DesiredView);
 }
 

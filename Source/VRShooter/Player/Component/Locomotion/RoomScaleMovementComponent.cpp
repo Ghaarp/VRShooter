@@ -144,7 +144,6 @@ void URoomScaleMovementComponent::ResetTrackingStream()
 	ServerAccumulatedDelta = FVector::ZeroVector;
 	RoomScaleVelocity = FVector::ZeroVector;
 	PendingTurn = 0.f;
-	bHasViewOffset = false;
 	LocalGeneration = TrackingState.Generation;
 	ResetPredictionData_Client();
 	if (AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner))
@@ -180,7 +179,6 @@ void URoomScaleMovementComponent::SetRoomScaleEnabled(bool bEnabled)
 	{
 		PendingTurn = 0.f;
 		RoomScaleVelocity = FVector::ZeroVector;
-		bHasViewOffset = false;
 	}
 }
 
@@ -239,22 +237,7 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	const float HeadYaw = OriginTransform.TransformRotation(Tracking.GetRotation()).Rotator().Yaw;
 	// Use exactly the rotation precision the server will receive.
 	RoomScaleMove.Yaw = FRotator::DecompressAxisFromShort(FRotator::CompressAxisToShort(HeadYaw));
-	if (!bHasViewOffset)
-	{
-		const FVRControllableSocketTransform ViewPoint = Player->GetVRViewPoint();
-		if (ViewPoint.bIsSocketFound)
-		{
-			// Keep the initial socket offset; later animation/smoothing must not move the capsule.
-			ViewOffset = Player->GetActorTransform().InverseTransformPosition(ViewPoint.SocketTransform.GetLocation());
-			bHasViewOffset = true;
-		}
-	}
-	if (bHasViewOffset)
-	{
-		const FVector DesiredSocket = Player->GetActorLocation()
-			+ FTransform(FRotator(0.f, RoomScaleMove.Yaw, 0.f), FVector::ZeroVector, Player->GetActorScale3D()).TransformPosition(ViewOffset);
-		RoomScaleMove.Delta = QuantizeRoomScale(HeadPosition - DesiredSocket);
-	}
+	RoomScaleMove.Delta = QuantizeRoomScale(HeadPosition - Player->GetActorLocation());
 	AccumulatedDelta = QuantizeRoomScale(AccumulatedDelta + RoomScaleMove.Delta);
 	RoomScaleMove.AccumulatedDelta = AccumulatedDelta;
 }
@@ -357,7 +340,8 @@ void URoomScaleMovementComponent::ApplyRoomScaleMove(float DeltaTime)
 	{
 		// Rebase rejected tracking displacement: sliding and immediately stepping away
 		// remain possible without first returning through accumulated blocked motion.
-		SavedOrigin.AddToTranslation(FVector(ActualDelta.X - Delta.X, ActualDelta.Y - Delta.Y, 0.));
+		// Follow capsule step height while compensating horizontal tracking displacement.
+		SavedOrigin.AddToTranslation(ActualDelta - Delta);
 		Origin->SetWorldTransform(SavedOrigin);
 	}
 }

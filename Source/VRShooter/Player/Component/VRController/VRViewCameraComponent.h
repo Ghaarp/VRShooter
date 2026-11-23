@@ -7,7 +7,7 @@
 class IXRCamera;
 class FVRRotationViewExtension;
 
-// VRViewPoint supplies position; the tracking origin and HMD supply orientation only.
+// The capsule supplies XY, VRViewPoint supplies height, and the HMD supplies orientation in tracking space.
 UCLASS()
 class VRSHOOTER_API UVRViewCameraComponent : public UCameraComponent
 {
@@ -27,7 +27,7 @@ protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void HandleXRCamera(float DeltaTime) override;
-	void UpdateSocketView();
+	void UpdateSocketView(bool bAlignTrackingOrigin);
 	void ConfigureXRCamera(IXRCamera& XRCamera, float DeltaTime);
 	void CaptureSpaceRevision();
 

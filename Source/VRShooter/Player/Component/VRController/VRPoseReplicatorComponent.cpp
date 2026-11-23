@@ -7,7 +7,6 @@
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
-#include "Player/Component/VRController/VRControllerComponent.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
 
 namespace
@@ -130,8 +129,6 @@ void UVRPoseReplicatorComponent::BeginPlay()
 		return;
 	}
 	AddTickPrerequisiteComponent(Player->GetCharacterMovement());
-	if (auto* Controller = Player->FindComponentByClass<UVRControllerComponent>())
-		AddTickPrerequisiteComponent(Controller);
 	AddTickPrerequisiteComponent(Player->GetLeftMotionController());
 	AddTickPrerequisiteComponent(Player->GetRightMotionController());
 	Player->GetFullBodyMesh()->AddTickPrerequisiteComponent(this);

@@ -107,7 +107,13 @@ public:
 			State->Test->TestNotNull(TEXT("The real locomotion AnimBP runs on the native mesh"), Peer->GetMesh()->GetAnimInstance());
 			FMinimalViewInfo View;
 			Peer->GetCamera()->GetCameraView(0.1f, View);
-			State->Test->TestTrue(TEXT("Real camera follows the smoothed skeletal socket"), View.Location.Equals(Peer->GetVRViewPoint().SocketTransform.GetLocation(), 0.02));
+			const auto ViewPoint = Peer->GetVRViewPoint();
+			if (State->Test->TestTrue(TEXT("Real camera has an authored view socket"), ViewPoint.bIsSocketFound))
+			{
+				FVector Expected = Peer->GetActorLocation();
+				Expected.Z = ViewPoint.SocketTransform.GetLocation().Z;
+				State->Test->TestTrue(TEXT("Real camera uses capsule XY and smoothed socket Z"), View.Location.Equals(Expected, 0.02));
+			}
 		}
 		return true;
 	}

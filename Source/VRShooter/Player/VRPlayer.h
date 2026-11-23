@@ -8,6 +8,8 @@
 #include "InteractiveSystem/UI/InventoryLeashSettings.h"
 #include "VRPlayer.generated.h"
 
+DECLARE_LOG_CATEGORY_EXTERN(LogVRHandFrames, Warning, All);
+
 class USceneComponent;
 class UVRControllerComponent;
 class UXRRecenterComponent;
@@ -107,6 +109,7 @@ public:
 	virtual bool TryGetHMDTransform(FTransform& Transform) const;
 	bool SampleHMDTransform(FTransform& Transform) const;
 	void ResetHMDTrackingCache(float Height);
+	void TracePublishedHandHeights() const;
 	UXRRecenterComponent* GetXRRecenterComponent() const { return XRRecenterComponent; }
 	UVRPoseReplicatorComponent* GetVRPoseReplicator() const { return VRPoseReplicator; }
 	UMotionControllerComponent* GetLeftMotionController() const { return LeftMotionController; }

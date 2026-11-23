@@ -20,11 +20,11 @@
 
 namespace
 {
-TArray<ANiagaraBulletTracer*> GetShotTracers(ARifle& Rifle)
+TArray<ANiagaraBulletTracer*> GetShotTracers(AFirearm& Firearm)
 {
 	TArray<ANiagaraBulletTracer*> Tracers;
-	for (TActorIterator<ANiagaraBulletTracer> It(Rifle.GetWorld()); It; ++It)
-		if (It->GetOwner() == &Rifle)
+	for (TActorIterator<ANiagaraBulletTracer> It(Firearm.GetWorld()); It; ++It)
+		if (It->GetOwner() == &Firearm)
 			Tracers.Add(*It);
 	return Tracers;
 }
@@ -42,7 +42,7 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	auto Check = [this, Deadline, Stage = 0, Endpoint = FVector::ZeroVector, ImpactDirection = FVector::ZeroVector,
 		ObserverTimes = TArray<double>(),
-		LastObservedSchedule = -1., StopTime = -1., SecondConfirmationTime = -1., ShotsAtStop = 0,
+		PoolShotInterval = 0., LastObservedSchedule = -1., StopTime = -1., SecondConfirmationTime = -1., ShotsAtStop = 0,
 		bPredictedSecond = false,
 		ServerStarts = TMap<const ANiagaraBulletTracer*, FVector>()]() mutable
 	{
@@ -117,17 +117,17 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 		if (!Holder || !Holder->IsLocallyControlled() || !Replica->GetMagazineWell()->GetSeatedMagazine())
 			return false;
 		const double ObserverNow = ObservedRifle->GetWorld()->GetTimeSeconds();
-		if (ObservedRifle->NextObservedShotTime > LastObservedSchedule)
+		if (ObservedRifle->GetShootComponent()->NextObservedShotTime > LastObservedSchedule)
 		{
-			LastObservedSchedule = ObservedRifle->NextObservedShotTime;
-			ObserverTimes.Add(LastObservedSchedule - ObservedRifle->GetShotInterval());
+			LastObservedSchedule = ObservedRifle->GetShootComponent()->NextObservedShotTime;
+			ObserverTimes.Add(LastObservedSchedule - ObservedRifle->GetShootComponent()->GetShotInterval());
 			AddInfo(FString::Printf(TEXT("Observer shot %d at %.3f s (unconfirmed visuals: %d)"),
-				ObserverTimes.Num(), ObserverTimes.Last(), ObservedRifle->UnconfirmedVisualShots));
+				ObserverTimes.Num(), ObserverTimes.Last(), ObservedRifle->GetShootComponent()->UnconfirmedVisualShots));
 			if (ObserverTimes.Num() == 2)
-				bPredictedSecond = ObservedRifle->UnconfirmedVisualShots > 0;
+				bPredictedSecond = ObservedRifle->GetShootComponent()->UnconfirmedVisualShots > 0;
 		}
-		if (bPredictedSecond && SecondConfirmationTime < 0. && ObservedRifle->bBurstActive
-			&& ObservedRifle->UnconfirmedVisualShots == 0)
+		if (bPredictedSecond && SecondConfirmationTime < 0. && ObservedRifle->GetShootComponent()->bBurstActive
+			&& ObservedRifle->GetShootComponent()->UnconfirmedVisualShots == 0)
 		{
 			SecondConfirmationTime = ObserverNow;
 			AddInfo(FString::Printf(TEXT("Late confirmation consumed %.0f ms after observer shot 2"),
@@ -135,6 +135,10 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 		}
 		if (Stage == 1)
 		{
+			// Keep the jitter window shorter than one shot interval, independent of asset tuning.
+			PoolShotInterval = Replica->GetShootComponent()->GetShotInterval();
+			for (ARifle* Rifle : {*Authority, *Replica, ObservedRifle})
+				Rifle->GetShootComponent()->RoundsPerMinute = 120.f;
 			// Supply a measured rear pose. RiflePhysicalBolt covers producing it with a physical hand.
 			auto* Mesh = CastChecked<USkeletalMeshComponent>(Authority->GetRootComponent());
 			auto* Joint = Mesh->FindConstraintInstance(TEXT("BoltSlide"));
@@ -158,7 +162,7 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 				|| !Holder->Hand->IsWeldedTo(Grip))
 				return false;
 			FTransform ServerMuzzle;
-			if (!TestTrue(TEXT("Authority has the authored muzzle socket"), Authority->TryGetMuzzleTransform(ServerMuzzle)))
+			if (!TestTrue(TEXT("Authority has the authored muzzle socket"), Authority->GetShootComponent()->TryGetMuzzleTransform(ServerMuzzle)))
 				return true;
 			ImpactDirection = ServerMuzzle.GetUnitAxis(EAxis::X);
 			const FVector CubeLocation = ServerMuzzle.GetLocation() + ImpactDirection * 250.;
@@ -187,7 +191,7 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 			}
 			FHitResult CubeHit;
 			if (!TestTrue(TEXT("Server muzzle ray reaches the test cube"),
-				Authority->TraceShot(ServerMuzzle, CubeHit) && CubeHit.GetActor() == *ServerCube))
+				Authority->GetShootComponent()->TraceShot(ServerMuzzle, ImpactDirection, CubeHit) && CubeHit.GetActor() == *ServerCube))
 				return true;
 			auto* Mesh = CastChecked<USkeletalMeshComponent>(Replica->GetRootComponent());
 			if (!TestTrue(TEXT("Replica has the authored muzzle socket"), Mesh->DoesSocketExist(TEXT("Muzzle"))))
@@ -214,8 +218,8 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 			if (!TestTrue(TEXT("Both worlds have matching preallocated tracer pools"),
 				!ClientPool.IsEmpty() && ClientPool.Num() == ServerStarts.Num()))
 				return true;
-			const int32 ConcurrentTracers = FMath::CeilToInt(ClientPool[0]->GetMaxLifetime() / 0.5f);
-			TestEqual(TEXT("Pool size uses the default half-second shot interval plus 20 percent headroom"),
+			const int32 ConcurrentTracers = FMath::CeilToInt(ClientPool[0]->GetMaxLifetime() / PoolShotInterval);
+			TestEqual(TEXT("Pool size uses the authored shot interval plus 20 percent headroom"),
 				ClientPool.Num(), FMath::CeilToInt32(ConcurrentTracers * 1.2));
 			FPacketSimulationSettings PacketSettings;
 			PacketSettings.PktIncomingLagMin = 20;
@@ -286,7 +290,7 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 			Holder->Hand->ActionInput(false);
 			++Stage;
 		}
-		else if (Stage == 5 && !ObservedRifle->bBurstActive)
+		else if (Stage == 5 && !ObservedRifle->GetShootComponent()->bBurstActive)
 		{
 			StopTime = ObserverNow;
 			ShotsAtStop = ObserverTimes.Num();
@@ -317,6 +321,96 @@ bool FRifleCycleNetworkPIETest::RunTest(const FString& Parameters)
 	{
 		return !GEditor->PlayWorld || FPlatformTime::Seconds() > Deadline + 10.;
 	}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFirearmSemiAutoNetworkPIETest, "VRShooter.Interaction.Firearm.SemiAutoNetworkPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFirearmSemiAutoNetworkPIETest::RunTest(const FString& Parameters)
+{
+	UClass* ColtClass = LoadClass<AFirearm>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
+	if (!TestNotNull(TEXT("Colt Blueprint"), ColtClass))
+		return false;
+	UWorld* Map = FAutomationEditorCommonUtils::CreateNewMap();
+	Map->GetWorldSettings()->DefaultGameMode = AInventoryTestGameMode::StaticClass();
+	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 2, false);
+	const double Deadline = FPlatformTime::Seconds() + 30.;
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	auto Check = [this, ColtClass, Deadline, Stage = 0]() mutable
+	{
+		if (FPlatformTime::Seconds() > Deadline)
+		{
+			AddError(FString::Printf(TEXT("Semi-auto network test timed out at stage %d"), Stage));
+			return true;
+		}
+		UWorld* Server = nullptr;
+		UWorld* Client = nullptr;
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (UWorld* World = Context.World(); Context.WorldType == EWorldType::PIE && World && World->HasBegunPlay())
+			{
+				if (World->GetNetMode() == NM_ListenServer)
+					Server = World;
+				else if (World->GetNetMode() == NM_Client)
+					Client = World;
+			}
+		if (!Server || !Client)
+			return false;
+		if (Stage == 0)
+		{
+			for (TActorIterator<AInventoryTestPawn> It(Server); It; ++It)
+				if (It->GetController() && !It->IsLocallyControlled())
+				{
+					auto* Colt = Server->SpawnActor<AFirearm>(ColtClass, It->GetActorLocation(), FRotator::ZeroRotator);
+					if (!TestTrue(TEXT("Server Colt starts with a main grip and a loaded chamber"), Colt && Colt->GetMainPoint() && Colt->CanFire()))
+						return true;
+					It->Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Colt->GetMainPoint()->_getUObject()), true);
+					++Stage;
+					break;
+				}
+			return false;
+		}
+		TActorIterator<AFirearm> Authority(Server, ColtClass);
+		TActorIterator<AFirearm> Replica(Client, ColtClass);
+		if (!Authority || !Replica || !Replica->HasLocalNetOwner())
+			return false;
+		const auto* Holder = CastChecked<AInventoryTestPawn>(Replica->GetOwner());
+		const auto* Grip = CastChecked<UInteractionPoint>(Replica->GetMainPoint()->_getUObject());
+		if (!Grip->GetAttachmentState().IsWeld || !Holder->Hand->IsWeldedTo(Grip))
+			return false;
+		const auto OwnerTracers = GetShotTracers(**Replica);
+		const auto IsActive = [](const ANiagaraBulletTracer* Tracer) { return !Tracer->IsAvailable(); };
+		if (Stage == 1 && Replica->CanFire())
+		{
+			FPacketSimulationSettings Lag;
+			Lag.PktIncomingLagMin = Lag.PktIncomingLagMax = 350;
+			Client->GetNetDriver()->SetPacketSimulationSettings(Lag);
+			Holder->Hand->ActionInput(true);
+			Holder->Hand->ActionInput(false);
+			TestFalse(TEXT("Client waits for confirmation before playing the first shot"), OwnerTracers.ContainsByPredicate(IsActive));
+			++Stage;
+		}
+		else if (Stage == 2 && Authority->GetVirtualShots() == 1 && Authority->CanFire()
+			&& Replica->GetVirtualShots() == 1 && !Replica->HasChamberedRound())
+		{
+			TestFalse(TEXT("Client still thinks its chamber is empty when the server has finished cycling"), Replica->CanFire());
+			for (auto* Tracer : OwnerTracers)
+				if (IsActive(Tracer))
+					Tracer->Tick(Tracer->GetMaxLifetime());
+			Holder->Hand->ActionInput(true);
+			Holder->Hand->ActionInput(false);
+			++Stage;
+		}
+		else if (Stage == 3 && Replica->GetVirtualShots() == 2 && OwnerTracers.ContainsByPredicate(IsActive))
+		{
+			TestEqual(TEXT("Server accepts the press sent with stale client chamber state"), Authority->GetVirtualShots(), 2);
+			return true;
+		}
+		return false;
+	};
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>(MoveTemp(Check)));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>([Settings]() { return !GEditor->PlayWorld; }));
 	return true;
 }
 

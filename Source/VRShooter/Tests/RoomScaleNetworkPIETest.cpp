@@ -101,11 +101,15 @@ public:
 		auto* ServerAnimation = Server->FindComponentByClass<ULocomotionComponent>();
 		auto* ObserverAnimation = Observer->FindComponentByClass<ULocomotionComponent>();
 		const double Time = Owner->GetWorld()->GetTimeSeconds();
+		Owner->ViewOffset.Y = 6. * FMath::Sin(Time * 8.);
+		Observer->ViewOffset.Y = Owner->ViewOffset.Y;
 		FMinimalViewInfo OwnerView, ObserverView;
 		Owner->GetCamera()->GetCameraView(0.1f, OwnerView);
 		Observer->GetCamera()->GetCameraView(0.1f, ObserverView);
-		State->bCamerasAnchored &= OwnerView.Location.Equals(Owner->GetVRViewPoint().SocketTransform.GetLocation(), 0.02)
-			&& ObserverView.Location.Equals(Observer->GetVRViewPoint().SocketTransform.GetLocation(), 0.02);
+		State->bCamerasAnchored &= FVector::Dist2D(OwnerView.Location, Owner->GetActorLocation()) < 0.02
+			&& FVector::Dist2D(ObserverView.Location, Observer->GetActorLocation()) < 0.02
+			&& FMath::IsNearlyEqual(OwnerView.Location.Z, Owner->GetVRViewPoint().SocketTransform.GetLocation().Z, 0.02)
+			&& FMath::IsNearlyEqual(ObserverView.Location.Z, Observer->GetVRViewPoint().SocketTransform.GetLocation().Z, 0.02);
 		State->bHMDOrientationKept &= OwnerView.Rotation.Quaternion().Equals(
 			Owner->GetVROrigin()->GetComponentTransform().TransformRotation(Owner->TrackingPose.GetRotation()), 0.001);
 		if (State->Stage == 0)
@@ -239,7 +243,7 @@ public:
 				return false;
 			Test->TestTrue(TEXT("Camera can immediately retreat after blocked tracking"), OwnerView.Location.X < State->Start.X - 10.);
 			Test->TestTrue(TEXT("Retreat remains synchronized after server replay"), FVector::Dist(Owner->GetActorLocation(), Server->GetActorLocation()) < 5.);
-			Test->TestTrue(TEXT("Camera follows the socket throughout movement and network correction"), State->bCamerasAnchored);
+			Test->TestTrue(TEXT("Cameras follow capsule XY and socket height through movement and network correction"), State->bCamerasAnchored);
 			Test->TestTrue(TEXT("HMD orientation survives artificial turn and network correction"), State->bHMDOrientationKept);
 			Test->TestFalse(TEXT("Owner view never enables raw XR position locking"), Owner->GetCamera()->bLockToHmd);
 			if (State->bRecenter)

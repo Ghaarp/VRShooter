@@ -7,6 +7,8 @@
 #include "Engine/World.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Player/Component/IK/Interface/UpperIKCompatible.h"
+#include "Player/VRPlayer.h"
+#include "Units/Execution/RigUnit_BeginExecution.h"
 
 bool UFullBodyControlRig::Execute(const FName& InEventName)
 {
@@ -27,6 +29,17 @@ bool UFullBodyControlRig::Execute(const FName& InEventName)
 		CalculateLowerBodyIK(IKParams);
 		if (bEnableUpperIK)
 			CalculateUpperBodyIK(IKParams);
+	}
+
+	if (UE_LOG_ACTIVE(LogVRHandFrames, VeryVerbose)
+		&& InEventName == FRigUnit_BeginExecution::EventName
+		&& bUseHandsIK
+		&& UpperBodyCalculator.GetInterface())
+	{
+		const FTransform& Mesh = ParentSkeletalMeshComponent->GetComponentTransform();
+		UE_LOG(LogVRHandFrames, VeryVerbose, TEXT("Solve f=%llu pawn=%u L=%.6f R=%.6f"),
+			GFrameCounter, ParentSkeletalMeshComponent->GetOwner()->GetUniqueID(),
+			Mesh.TransformPosition(LeftHandTransform.GetLocation()).Z, Mesh.TransformPosition(RightHandTransform.GetLocation()).Z);
 	}
 
 	return Super::Execute(InEventName);

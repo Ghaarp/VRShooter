@@ -4,8 +4,6 @@
 #include "Player/Component/VRController/VRControllerComponent.h"
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
 #include "Player/Component/VRController/VRViewCameraComponent.h"
-#include "Player/Component/VRController/XRRecenterComponent.h"
-#include "GameFramework/Pawn.h"
 
 #include <ntstatus.h>
 
@@ -30,9 +28,6 @@ UVRControllerComponent::UVRControllerComponent()
 	static ConstructorHelpers::FObjectFinder<UInputAction> RightReload(TEXT("/Game/Input/IA_ReloadActionRight.IA_ReloadActionRight"));
 	LeftReloadAction = LeftReload.Object;
 	RightReloadAction = RightReload.Object;
-
-	PrimaryComponentTick.bCanEverTick = true;
-	PrimaryComponentTick.TickGroup = TG_PrePhysics;
 	
 	SecondaryComponentTick.bCanEverTick = true;
 	SecondaryComponentTick.bStartWithTickEnabled = true;
@@ -100,19 +95,6 @@ void UVRControllerComponent::BeginPlay()
 	MotionControllerRoot = Owner->GetMotionControllerRoot();
 	if (auto* Movement = GetOwner()->FindComponentByClass<URoomScaleMovementComponent>())
 		Movement->SetRoomScaleEnabled(!bDisableVRCamera);
-}
-
-// Called every frame
-void UVRControllerComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
-{
-	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	const APawn* Pawn = Cast<APawn>(GetOwner());
-	if (Pawn && Pawn->IsLocallyControlled() && !bDisableVRCamera)
-	{
-		UpdateHMDTransform();
-		UpdateTrackingOriginHeight();
-	}
-	
 }
 
 void UVRControllerComponent::SecondaryTick(float DeltaTime)
@@ -253,40 +235,3 @@ void UVRControllerComponent::Turn(const FInputActionValue& Value)
 	}
 	
 }
-
-void UVRControllerComponent::UpdateHMDTransform()
-{
-	if (!Owner.GetInterface())
-		return;
-
-	HMDTransform = Owner->GetHMDTransform();
-	// log HMD
-	//UE_LOG(LogTemp, Warning, TEXT("HMD Transform: Location = %s, Rotation = %s"), *HMDTransform.GetLocation().ToString(), *HMDTransform.GetRotation().Rotator().ToString());
-}
-
-void UVRControllerComponent::UpdateTrackingOriginHeight()
-{
-	if (const UXRRecenterComponent* Recenter = GetOwner()->FindComponentByClass<UXRRecenterComponent>())
-		if (Recenter->IsWaitingForTracking())
-			return;
-	if (!VROrigin || !CameraComponent)
-		return;
-	
-	FVRControllableSocketTransform ViewPointTransform = Owner->GetVRViewPoint();
-	if (!ViewPointTransform.bIsSocketFound)
-		return;
-	
-	FVector ViewPointLocation = ViewPointTransform.SocketTransform.GetLocation();
-	
-	const FTransform Origin = VROrigin->GetComponentTransform();
-	const FVector HeadOffset =
-		Origin.TransformVector(HMDTransform.GetLocation());
-
-	FVector DesiredOrigin =
-		ViewPointLocation - HeadOffset;
-	
-	DesiredOrigin.X = Origin.GetLocation().X;
-	DesiredOrigin.Y = Origin.GetLocation().Y;
-	VROrigin->SetWorldLocation(DesiredOrigin);
-}
-

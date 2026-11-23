@@ -59,6 +59,7 @@ public:
 	FVector ViewOffset = FVector(0., 0., 170.);
 	FQuat ViewRotation = FQuat::Identity;
 	bool bTrackingValid = true;
+	bool bUseMeshSocket = false;
 	mutable int32 TrackingReads = 0;
 
 	virtual bool TryGetHMDTransform(FTransform& Transform) const override
@@ -70,7 +71,15 @@ public:
 
 	virtual FVRControllableSocketTransform GetVRViewPoint() override
 	{
+		if (bUseMeshSocket)
+			return Super::GetVRViewPoint();
 		return FVRControllableSocketTransform(true, FTransform(GetActorQuat() * ViewRotation, GetActorTransform().TransformPosition(ViewOffset)));
+	}
+
+void StartHandPhysics()
+	{
+		LeftHand.SetupPhysicsSettings();
+		RightHand.SetupPhysicsSettings();
 	}
 
 protected:

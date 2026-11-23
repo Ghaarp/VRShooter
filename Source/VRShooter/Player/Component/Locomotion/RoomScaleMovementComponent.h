@@ -100,10 +100,8 @@ private:
 	FVector AccumulatedDelta = FVector::ZeroVector;
 	FVector ServerAccumulatedDelta = FVector::ZeroVector;
 	FVector RoomScaleVelocity = FVector::ZeroVector;
-	FVector ViewOffset = FVector::ZeroVector;
 	float PendingTurn = 0.f;
 	bool bRoomScaleEnabled = true;
-	bool bHasViewOffset = false;
 	uint32 LocalGeneration = 0;
 	UPROPERTY(ReplicatedUsing=OnRep_TrackingState)
 	FRoomScaleTrackingState TrackingState;

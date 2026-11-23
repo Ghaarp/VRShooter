@@ -21,6 +21,8 @@
 #include "InteractiveSystem/Component/InteractionPointSocket.h"
 #include "Items/ItemCube.h"
 #include "Items/Rifle/Rifle.h"
+#include "EngineUtils.h"
+#include "VFX/NiagaraBulletTracer.h"
 #include "Items/Rifle/RifleMagazine.h"
 #include "Items/Rifle/MagazineWell.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
@@ -1453,6 +1455,11 @@ bool FRiflePhysicalBoltTest::RunTest(const FString& Parameters)
 	auto* Anchor = Magazine->GetInsertionPoint();
 	if (!TestNotNull(TEXT("Authored insertion point"), Anchor))
 		return false;
+	// Two rounds cover feeding the last cartridge and cycling an empty magazine.
+	const auto* Rounds = FindFProperty<FIntProperty>(MagazineClass, TEXT("RoundsRemaining"));
+	if (!TestNotNull(TEXT("Magazine round count property"), Rounds))
+		return false;
+	Rounds->SetPropertyValue_InContainer(Magazine, 2);
 	Well->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Anchor), true);
 	if (!TestTrue(TEXT("Test magazine seats with two virtual rounds"), Well->GetSeatedMagazine() == Magazine && Magazine->GetRoundsRemaining() == 2))
 		return false;
@@ -1529,7 +1536,8 @@ bool FRiflePhysicalBoltTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("Automatic rear crossing feeds the last round exactly once"), bObservedRear && Magazine->GetRoundsRemaining() == 0);
 	TestTrue(TEXT("Magazine removal after feed preserves the chamber at home"), Rifle->CanFire() && !Well->GetSeatedMagazine());
-	TestTrue(TEXT("The default 120 RPM cycle takes half a second"), FMath::IsNearlyEqual(StrokeFrames / 60.f, 0.5f, 1.f / 60.f));
+	TestTrue(TEXT("The bolt cycle follows the authored RPM"), FMath::IsNearlyEqual(
+		StrokeFrames / 60.f, static_cast<float>(Rifle->GetShootComponent()->GetShotInterval()), 1.f / 60.f));
 	Support->ActionInput(true);
 	Support->ActionInput(false);
 	// A single long frame covers both marks. An empty magazine at rear cannot supply a round.
@@ -1544,6 +1552,124 @@ bool FRiflePhysicalBoltTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Both bodies simulate after the last grip releases"),
 		Mesh->IsSimulatingPhysics(TEXT("root")) && Mesh->IsSimulatingPhysics(TEXT("bolt")));
 	Rifle->Destroy();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtGripFireTest, "VRShooter.Interaction.Firearm.ColtGripFire",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FColtGripFireTest::RunTest(const FString& Parameters)
+{
+	auto* Class = LoadClass<AFirearm>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
+	if (!TestNotNull(TEXT("Saved Colt Blueprint"), Class))
+		return false;
+	FAttachmentWorld Scene;
+	UStaticMeshComponent* Body;
+	UHandSlot* Hand = Scene.AddHand(Body);
+	Hand->SetPointType(InteractablePointType::Hand);
+	Hand->SetPointHand(InteractablePointHand::Right);
+	auto* Colt = Scene.World->SpawnActor<AFirearm>(Class);
+	Colt->DispatchBeginPlay();
+	Scene.World->BeginPlay();
+	if (!TestTrue(TEXT("Starts ready with a main grip"), Colt->CanFire() && Colt->GetMainPoint()))
+		return false;
+	auto* Grip = CastChecked<UInteractionPoint>(Colt->GetMainPoint()->_getUObject());
+	Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip), true);
+	Grip->ReconcileAttachment();
+	Hand->ActionInput(true);
+	TestEqual(TEXT("Gripped trigger fires"), Colt->GetVirtualShots(), 1);
+	int32 ActiveTracers = 0;
+	for (TActorIterator<ANiagaraBulletTracer> It(Scene.World); It; ++It)
+		if (It->GetOwner() == Colt && !It->IsAvailable())
+			++ActiveTracers;
+	TestEqual(TEXT("One tracer plays"), ActiveTracers, 1);
+	Colt->Tick(Colt->GetShootComponent()->GetShotInterval() + 0.01);
+	Hand->ActionInput(true);
+	TestEqual(TEXT("Holding cannot repeat"), Colt->GetVirtualShots(), 1);
+	Hand->ActionInput(false);
+	Hand->ActionInput(true);
+	TestEqual(TEXT("Second press fires"), Colt->GetVirtualShots(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFirearmTriggerModesTest, "VRShooter.Interaction.Firearm.TriggerModes",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFirearmTriggerModesTest::RunTest(const FString& Parameters)
+{
+	auto* RifleClass = LoadClass<ARifle>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_Rifle.BP_Rifle_C"));
+	auto* MagClass = LoadClass<ARifleMagazine>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_RifleMagazine.BP_RifleMagazine_C"));
+	if (!TestNotNull(TEXT("Rifle Blueprint"), RifleClass) || !TestNotNull(TEXT("Magazine Blueprint"), MagClass))
+		return false;
+
+	for (const EFireMode Mode : {EFireMode::SemiAuto, EFireMode::Single})
+	{
+		FAttachmentWorld Scene;
+		UStaticMeshComponent* HandBody;
+		UHandSlot* Hand = Scene.AddHand(HandBody);
+		Hand->SetPointHand(InteractablePointHand::Right);
+		HandBody->SetWorldLocation(FVector(0., 0., 200.), false, nullptr, ETeleportType::TeleportPhysics);
+		Hand->SetPointType(InteractablePointType::Hand);
+		auto* Rifle = Scene.World->SpawnActor<ARifle>(RifleClass, FVector(0., 0., 200.), FRotator::ZeroRotator);
+		auto* Shoot = Rifle->GetShootComponent();
+		if (!TestNotNull(TEXT("Blueprint has a shooting component"), Shoot))
+			return false;
+		Shoot->FireMode = Mode;
+		Shoot->ProjectileDirections = { FRotator(0., -10., 0.), FRotator(0., 10., 0.) };
+		Rifle->DispatchBeginPlay();
+		auto* Mag = Scene.World->SpawnActor<ARifleMagazine>(MagClass);
+		Mag->DispatchBeginPlay();
+		Scene.World->BeginPlay();
+		Rifle->GetMagazineWell()->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Mag->GetInsertionPoint()), true);
+		Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Rifle->GetMainPoint()->_getUObject()), true);
+		Rifle->Tick(0.f);
+		auto* Grip = CastChecked<UInteractionPoint>(Rifle->GetMainPoint()->_getUObject());
+		Grip->ReconcileAttachment();
+		if (!TestTrue(TEXT("Main hand owns a valid action grip"),
+			Rifle->GetActionComponent()->IsPrimaryActionGrip(Grip, Grip->GetAttachmentState().AttachmentId)))
+			return false;
+
+		// Supply end-stop events directly; RiflePhysicalBolt covers their physical origin.
+		Shoot->NotifyBoltEnd(true);
+		Shoot->NotifyBoltEnd(false);
+		if (!TestTrue(TEXT("Loaded firearm is ready"), Rifle->CanFire()))
+			return false;
+		const uint32 AttachmentId = Grip->GetAttachmentState().AttachmentId;
+		Shoot->ServerSetTriggerHeld(Grip, AttachmentId, true);
+		if (!TestTrue(TEXT("Server would accept a shot from this grip"), Rifle->CanExecuteItemAction(false)))
+			return false;
+		FItemActionArgs Oversized;
+		Oversized.bHasEndpoint = true;
+		Oversized.AdditionalEndpoints = { FVector::ZeroVector, FVector::ZeroVector };
+		Rifle->GetActionComponent()->ServerExecuteAction(Grip, AttachmentId, Oversized);
+		TestEqual(TEXT("The server rejects three endpoints for a two-projectile shot"), Rifle->GetVirtualShots(), 0);
+		Shoot->ServerSetTriggerHeld(Grip, AttachmentId, false);
+		Hand->ActionInput(true);
+		TestEqual(TEXT("A multi-projectile press consumes one chambered round"), Rifle->GetVirtualShots(), 1);
+		int32 Active = 0;
+		for (TActorIterator<ANiagaraBulletTracer> It(Scene.World); It; ++It)
+			if (It->GetOwner() == Rifle && !It->IsAvailable())
+				++Active;
+		TestEqual(TEXT("Two projectiles activate two different cached tracers"), Active, 2);
+		Rifle->Tick(Shoot->GetShotInterval() + 0.01);
+		if (Mode == EFireMode::Single)
+		{
+			Hand->ActionInput(false);
+			Hand->ActionInput(true);
+			TestEqual(TEXT("A second press before manual cocking cannot fire"), Rifle->GetVirtualShots(), 1);
+			TestFalse(TEXT("Single leaves the chamber empty after the shot interval"), Rifle->HasChamberedRound());
+			Shoot->NotifyBoltEnd(true);
+			TestFalse(TEXT("Manual rear stop alone cannot enable a shot"), Rifle->CanFire());
+			Shoot->NotifyBoltEnd(false);
+		}
+		TestTrue(TEXT("Completed cycle chambers the second round"), Rifle->CanFire());
+		Hand->ActionInput(true);
+		TestEqual(TEXT("Holding through the cycle cannot repeat the shot"), Rifle->GetVirtualShots(), 1);
+		Hand->ActionInput(false);
+		Hand->ActionInput(true);
+		TestEqual(TEXT("Release and press fires the chambered round"), Rifle->GetVirtualShots(), 2);
+		Hand->ActionInput(false);
+	}
 	return true;
 }
 
