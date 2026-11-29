@@ -32,10 +32,10 @@ struct FIKParams
 
 public:
 
-	// Lower body IK parameters
 	UPROPERTY()
 	FTransform MeshTransform;
 
+	// Body IK
 	UPROPERTY()
 	FSocketParams LeftFoot;
 
@@ -51,7 +51,7 @@ public:
 	UPROPERTY()
 	float BodyBalance = 0.f;
 
-	// Upper body IK parameters
+	// Hands IK
 	UPROPERTY()
 	FTransform LeftClavicleTransform;
 
@@ -60,7 +60,7 @@ public:
 };
 
 USTRUCT(BlueprintType)
-struct FLowerIKData
+struct FLegsIKData
 {
 	GENERATED_BODY()
 
@@ -82,7 +82,7 @@ public:
 };
 
 USTRUCT()
-struct FUpperIKData
+struct FHandsIKData
 {
 	GENERATED_BODY()
 
@@ -95,11 +95,17 @@ public:
 	FTransform RightHandTransform = FTransform::Identity;
 
 	UPROPERTY()
-	FQuat SpineRotation = FQuat::Identity;
-
-	UPROPERTY()
 	FQuat LeftClavicleRotation = FQuat::Identity;
 
 	UPROPERTY()
 	FQuat RightClavicleRotation = FQuat::Identity;
+};
+
+USTRUCT()
+struct FHandsAndSpineIKData : public FHandsIKData
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FQuat SpineRotation = FQuat::Identity;
 };

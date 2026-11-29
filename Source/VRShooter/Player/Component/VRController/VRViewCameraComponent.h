@@ -7,7 +7,7 @@
 class IXRCamera;
 class FVRRotationViewExtension;
 
-// The capsule supplies XY, VRViewPoint supplies height, and the HMD supplies orientation in tracking space.
+// The capsule anchors XY, VRViewPoint supplies height, and the HMD supplies orientation in tracking space.
 UCLASS()
 class VRSHOOTER_API UVRViewCameraComponent : public UCameraComponent
 {
@@ -17,6 +17,8 @@ public:
 	UVRViewCameraComponent();
 	void SetFollowVRViewPoint(bool bEnabled) { bFollowVRViewPoint = bEnabled; }
 	bool IsFollowingVRViewPoint() const { return bFollowVRViewPoint; }
+	FVector2D GetHorizontalAnchor() const;
+	void SetBodyViewHeight(double ViewHeight);
 	FQuat GetViewHMDOrientation() const { return ViewHMDOrientation; }
 	uint64 GetViewSpaceRevision() const { return ViewSpaceRevision; }
 	uint64 GetViewBridgeRevision() const { return ViewBridgeRevision; }
@@ -37,5 +39,7 @@ private:
 	FQuat ViewHMDOrientation = FQuat::Identity;
 	uint64 ViewSpaceRevision = 0;
 	uint64 ViewBridgeRevision = 0;
+	uint64 BodyViewFrame = MAX_uint64;
+	double BodyViewHeight = 0.;
 	TSharedPtr<FVRRotationViewExtension, ESPMode::ThreadSafe> RotationViewExtension;
 };

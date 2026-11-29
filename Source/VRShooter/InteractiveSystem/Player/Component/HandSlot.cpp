@@ -15,10 +15,12 @@
 #include "GameFramework/Pawn.h"
 #include "InteractiveSystem/Player/Component/GrabManager.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
+#include "InteractiveSystem/Player/Component/RechargeSlot.h"
+#include "Items/Firearm/Firearm.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
-#include "Player/Component/IK/UpperBodyIKHelper.h"
-#include "Player/Component/IK/Interface/UpperIKCompatible.h"
+#include "Player/Component/IK/HandsIKHelper.h"
+#include "Player/Component/IK/Interface/HandsIKCompatible.h"
 #include "InteractiveSystem/Interface/InteractionMaster.h"
 
 UHandSlot::UHandSlot()
@@ -30,14 +32,14 @@ UHandSlot::UHandSlot()
 FTransform UHandSlot::GetPointTransform() const
 {
 	const AActor* Owner = GetOwner();
-	const IUpperIKCompatible* IKOwner = Cast<IUpperIKCompatible>(Owner);
+	const IHandsIKCompatible* IKOwner = Cast<IHandsIKCompatible>(Owner);
 	const IInteractionMaster* Master = Cast<IInteractionMaster>(Owner);
-	const UUpperBodyIKHelper* IK = Owner ? Owner->FindComponentByClass<UUpperBodyIKHelper>() : nullptr;
+	const UHandsIKHelper* IK = Owner ? Owner->FindComponentByClass<UHandsIKHelper>() : nullptr;
 	const USkeletalMeshComponent* Mesh = Master ? Master->GetFullBodyMesh() : nullptr;
 	const InteractablePointHand Hand = GetInteractablePointHand();
 	if (IsValid(PhysicalHand)
 		&& IKOwner
-		&& IKOwner->IsUpperBodyIKEnabled()
+		&& IKOwner->IsTrackedIKEnabled()
 		&& IK
 		&& IK->HasBegunPlay()
 		&& Mesh
@@ -67,6 +69,12 @@ void UHandSlot::Grab()
 		|| !IsValid(Candidate->GetPointOwner())
 		|| !CanInteractWith(Candidate))
 		return;
+	if (URechargeSlot* Slot = Cast<URechargeSlot>(Candidate->_getUObject()))
+	{
+		if (CanReachInteractionPoint(Slot))
+			ServerGrabFromRechargeSlot(Slot, GetOtherHandFirearm(), GetRequestRevision());
+		return;
+	}
 	if (UInventorySlot* Slot = Cast<UInventorySlot>(Candidate->_getUObject()))
 	{
 		UInteractionPoint* Stored = Cast<UInteractionPoint>(Slot->GetRequestedInteractionPoint()->_getUObject());
@@ -76,6 +84,39 @@ void UHandSlot::Grab()
 	}
 	if (UInteractionPoint* Point = Cast<UInteractionPoint>(Candidate->_getUObject()))
 		RequestInteraction(Point);
+}
+
+void UHandSlot::ServerGrabFromRechargeSlot_Implementation(URechargeSlot* Source,
+	AFirearm* ExpectedFirearm, uint32 ExpectedRevision)
+{
+	if (!IsValid(Source)
+		|| !IsValid(ExpectedFirearm)
+		|| ExpectedRevision != GetRequestRevision()
+		|| !CanUseInteractionPoint(Source)
+		|| GetOtherHandFirearm() != ExpectedFirearm)
+		return;
+	Source->Withdraw(*this, *ExpectedFirearm);
+}
+
+AFirearm* UHandSlot::GetConfirmedFirearm() const
+{
+	const auto* Point = Cast<UInteractionPoint>(GetWeldedPoint() ? GetWeldedPoint()->_getUObject() : nullptr);
+	if (!IsValid(Point) || Point->GetAttachmentState().MasterPoint != this
+		|| !Point->GetAttachmentState().IsWeld || !IsWeldedTo(Point))
+		return nullptr;
+	return Cast<AFirearm>(Point->GetPointOwner());
+}
+
+AFirearm* UHandSlot::GetOtherHandFirearm() const
+{
+	if (!IsValid(GetOwner()))
+		return nullptr;
+	const InteractablePointHand OtherSide = GetInteractablePointHand() == InteractablePointHand::Left
+		? InteractablePointHand::Right : InteractablePointHand::Left;
+	for (const UHandSlot* Hand : TInlineComponentArray<UHandSlot*>(GetOwner()))
+		if (Hand != this && Hand->GetInteractablePointHand() == OtherSide)
+			return Hand->GetConfirmedFirearm();
+	return nullptr;
 }
 
 void UHandSlot::ServerGrabFromInventory_Implementation(UInventorySlot* Source, UInteractionPoint* MainPoint,
@@ -112,7 +153,7 @@ void UHandSlot::Release()
 	RequestInteraction(nullptr);
 }
 
-void UHandSlot::ActionInput(bool bHeld)
+void UHandSlot::ActionInput(bool bHeld, float Pressure)
 {
 	if (!bHeld)
 	{
@@ -137,16 +178,43 @@ void UHandSlot::ActionInput(bool bHeld)
 		|| !State.IsWeld
 		|| State.BindingActor != Point->GetPointOwner())
 		return;
+	if (!bSecondary && Item->UsesAnalogPrimaryAction())
+		return;
 
 	FItemActionInput Input;
 	Input.Point = Point;
 	Input.AttachmentId = State.AttachmentId;
 	Input.bSecondary = bSecondary;
+	Input.Pressure = Pressure;
 	Input.bJustPressed = ActiveActionPoint != Point || ActiveActionAttachmentId != State.AttachmentId;
 	ActiveActionPoint = Point;
 	ActiveActionItem = Item;
 	ActiveActionAttachmentId = State.AttachmentId;
 	Item->ActionInput(Input);
+}
+
+bool UHandSlot::HasAnalogActionGrip() const
+{
+	const IInteractableSlavePoint* Held = GetWeldedPoint();
+	auto* Point = Held ? Cast<UInteractionPoint>(Held->_getUObject()) : nullptr;
+	const auto* Item = Point ? Cast<AInteractableActor>(Point->GetOwner()) : nullptr;
+	return Item && Item->UsesAnalogPrimaryAction() && Point->IsMainPoint() && IsWeldedTo(Point)
+		&& Item->GetActionComponent()->IsPrimaryActionGrip(Point, Point->GetAttachmentState().AttachmentId);
+}
+
+void UHandSlot::AnalogActionInput(float Pressure, float HammerPull, bool bManualGesture, bool bCanceled)
+{
+	if (!HasAnalogActionGrip())
+		return;
+	auto* Point = CastChecked<UInteractionPoint>(GetWeldedPoint()->_getUObject());
+	FItemActionInput Input;
+	Input.Point = Point;
+	Input.AttachmentId = Point->GetAttachmentState().AttachmentId;
+	Input.Pressure = Pressure;
+	Input.HammerPull = HammerPull;
+	Input.bManualGesture = bManualGesture;
+	Input.bCanceled = bCanceled;
+	CastChecked<AInteractableActor>(Point->GetOwner())->ActionInput(Input);
 }
 
 void UHandSlot::ReloadAction()
@@ -384,6 +452,11 @@ bool UHandSlot::CanInteractWith(IInteractablePoint* Point)
 		return false;
 	if (IsHandFree())
 	{
+		if (const URechargeSlot* Slot = Cast<URechargeSlot>(Point->_getUObject()))
+		{
+			const AFirearm* Firearm = GetOtherHandFirearm();
+			return Slot->GetOwner() == GetOwner() && IsValid(Firearm) && Firearm->GetAmmoType() != EAmmoType::None;
+		}
 		if (UInventorySlot* Slot = Cast<UInventorySlot>(Point->_getUObject()))
 		{
 			UInteractionPoint* Main = Slot->GetStoredMainPoint();

@@ -1,11 +1,13 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Components/BoxComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Editor.h"
 #include "Engine/NetDriver.h"
 #include "EngineUtils.h"
 #include "GameFramework/WorldSettings.h"
 #include "Items/ItemCube.h"
+#include "Items/Revolver/BasicRevolver.h"
 #include "Items/Rifle/MagazineWell.h"
 #include "Items/Rifle/Rifle.h"
 #include "Items/Rifle/RifleMagazine.h"
@@ -329,15 +331,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFirearmSemiAutoNetworkPIETest, "VRShooter.Inte
 
 bool FFirearmSemiAutoNetworkPIETest::RunTest(const FString& Parameters)
 {
-	UClass* ColtClass = LoadClass<AFirearm>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
-	if (!TestNotNull(TEXT("Colt Blueprint"), ColtClass))
+	UClass* RifleClass = LoadClass<ARifle>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_Rifle.BP_Rifle_C"));
+	UClass* MagazineClass = LoadClass<ARifleMagazine>(nullptr, TEXT("/Game/Items/Weapons/BlockoutRifle/BP_RifleMagazine.BP_RifleMagazine_C"));
+	if (!TestTrue(TEXT("Rifle and magazine Blueprints"), RifleClass && MagazineClass))
 		return false;
 	UWorld* Map = FAutomationEditorCommonUtils::CreateNewMap();
 	Map->GetWorldSettings()->DefaultGameMode = AInventoryTestGameMode::StaticClass();
 	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 2, false);
 	const double Deadline = FPlatformTime::Seconds() + 30.;
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
-	auto Check = [this, ColtClass, Deadline, Stage = 0]() mutable
+	auto Check = [this, RifleClass, MagazineClass, Deadline, Stage = 0]() mutable
 	{
 		if (FPlatformTime::Seconds() > Deadline)
 		{
@@ -361,17 +364,21 @@ bool FFirearmSemiAutoNetworkPIETest::RunTest(const FString& Parameters)
 			for (TActorIterator<AInventoryTestPawn> It(Server); It; ++It)
 				if (It->GetController() && !It->IsLocallyControlled())
 				{
-					auto* Colt = Server->SpawnActor<AFirearm>(ColtClass, It->GetActorLocation(), FRotator::ZeroRotator);
-					if (!TestTrue(TEXT("Server Colt starts with a main grip and a loaded chamber"), Colt && Colt->GetMainPoint() && Colt->CanFire()))
+					auto* Rifle = Server->SpawnActor<ARifle>(RifleClass, It->GetActorLocation(), FRotator::ZeroRotator);
+					auto* Magazine = Server->SpawnActor<ARifleMagazine>(MagazineClass);
+					if (!TestTrue(TEXT("Server Rifle starts with a main grip and chamber feed"), Rifle && Rifle->GetMainPoint() && Magazine))
 						return true;
-					It->Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Colt->GetMainPoint()->_getUObject()), true);
+					Rifle->GetMagazineWell()->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Magazine->GetInsertionPoint()), true);
+					Rifle->GetShootComponent()->NotifyBoltEnd(true);
+					Rifle->GetShootComponent()->NotifyBoltEnd(false);
+					It->Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Rifle->GetMainPoint()->_getUObject()), true);
 					++Stage;
 					break;
 				}
 			return false;
 		}
-		TActorIterator<AFirearm> Authority(Server, ColtClass);
-		TActorIterator<AFirearm> Replica(Client, ColtClass);
+		TActorIterator<AFirearm> Authority(Server, RifleClass);
+		TActorIterator<AFirearm> Replica(Client, RifleClass);
 		if (!Authority || !Replica || !Replica->HasLocalNetOwner())
 			return false;
 		const auto* Holder = CastChecked<AInventoryTestPawn>(Replica->GetOwner());
@@ -382,6 +389,10 @@ bool FFirearmSemiAutoNetworkPIETest::RunTest(const FString& Parameters)
 		const auto IsActive = [](const ANiagaraBulletTracer* Tracer) { return !Tracer->IsAvailable(); };
 		if (Stage == 1 && Replica->CanFire())
 		{
+			const auto* Mode = FindFProperty<FEnumProperty>(UShootComponent::StaticClass(), TEXT("FireMode"));
+			for (AFirearm* Rifle : {*Authority, *Replica})
+				Mode->GetUnderlyingProperty()->SetIntPropertyValue(Mode->ContainerPtrToValuePtr<void>(Rifle->GetShootComponent()),
+					static_cast<uint64>(EFireMode::SemiAuto));
 			FPacketSimulationSettings Lag;
 			Lag.PktIncomingLagMin = Lag.PktIncomingLagMax = 350;
 			Client->GetNetDriver()->SetPacketSimulationSettings(Lag);
@@ -406,6 +417,111 @@ bool FFirearmSemiAutoNetworkPIETest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Server accepts the press sent with stale client chamber state"), Authority->GetVirtualShots(), 2);
 			return true;
 		}
+		return false;
+	};
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>(MoveTemp(Check)));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>([Settings]() { return !GEditor->PlayWorld; }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtReloadNetworkPIETest, "VRShooter.Interaction.Firearm.ColtReloadNetworkPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FColtReloadNetworkPIETest::RunTest(const FString& Parameters)
+{
+	UClass* Class = LoadClass<ABasicRevolver>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
+	if (!TestNotNull(TEXT("Colt Blueprint"), Class))
+		return false;
+	UWorld* Map = FAutomationEditorCommonUtils::CreateNewMap();
+	Map->GetWorldSettings()->DefaultGameMode = AInventoryTestGameMode::StaticClass();
+	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 3, false);
+	const double Deadline = FPlatformTime::Seconds() + 45.;
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	auto Check = [this, Class, Deadline, Stage = 0, Closed = FTransform::Identity]() mutable
+	{
+		if (FPlatformTime::Seconds() > Deadline)
+		{
+			AddError(FString::Printf(TEXT("Colt reload network check timed out at stage %d"), Stage));
+			return true;
+		}
+		UWorld* Server = nullptr;
+		TArray<UWorld*, TInlineAllocator<2>> Clients;
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			UWorld* World = Context.World();
+			if (Context.WorldType != EWorldType::PIE || !World || !World->HasBegunPlay())
+				continue;
+			if (World->GetNetMode() == NM_ListenServer)
+				Server = World;
+			else if (World->GetNetMode() == NM_Client)
+				Clients.Add(World);
+		}
+		if (!Server || Clients.Num() != 2)
+			return false;
+		if (Stage == 0)
+		{
+			for (TActorIterator<AInventoryTestPawn> Pawn(Server); Pawn; ++Pawn)
+				if (Pawn->GetController() && !Pawn->IsLocallyControlled())
+				{
+					auto* Colt = Server->SpawnActor<ABasicRevolver>(Class, Pawn->GetActorLocation(), FRotator::ZeroRotator);
+					Pawn->Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Colt->GetMainPoint()->_getUObject()), true);
+					++Stage;
+					break;
+				}
+			return false;
+		}
+		TActorIterator<ABasicRevolver> Authority(Server);
+		ABasicRevolver* HolderColt = nullptr;
+		ABasicRevolver* ObserverColt = nullptr;
+		for (UWorld* Client : Clients)
+			if (TActorIterator<ABasicRevolver> Colt(Client); Colt && Colt->GetOwner())
+			{
+				if (Colt->HasLocalNetOwner())
+					HolderColt = *Colt;
+				else
+					ObserverColt = *Colt;
+			}
+		if (!Authority || !HolderColt || !ObserverColt)
+			return false;
+		auto* Holder = Cast<AInventoryTestPawn>(HolderColt->GetOwner());
+		auto* Main = Cast<UInteractionPoint>(HolderColt->GetMainPoint()->_getUObject());
+		if (!Holder || !Main || !Main->GetAttachmentState().IsWeld || !Holder->Hand->IsWeldedTo(Main))
+			return false;
+
+		auto* Mesh = CastChecked<USkeletalMeshComponent>(Authority->GetRootComponent());
+		const FTransform Frame = Mesh->GetBodyInstance(TEXT("Frame1"))->GetUnrealWorldTransform();
+		FBodyInstance* Crane = Mesh->GetBodyInstance(TEXT("Crane"));
+		const FTransform Relative = Crane->GetUnrealWorldTransform().GetRelativeTransform(Frame);
+		if (Stage == 1)
+		{
+			Closed = Relative;
+			Holder->Hand->ReloadAction();
+			Holder->Hand->ReloadAction();
+			++Stage;
+		}
+		else if (Stage == 2 && Authority->IsCylinderOpen() && HolderColt->IsCylinderOpen() && ObserverColt->IsCylinderOpen()
+			&& FMath::RadiansToDegrees(Closed.GetRotation().AngularDistance(Relative.GetRotation())) > 10.)
+		{
+			const FQuat Swing = Closed.GetRotation().Inverse() * Relative.GetRotation();
+			TestTrue(TEXT("The remote reload opens the crane on the corrected side"), Swing.GetTwistAngle(FVector::ForwardVector) < 0.);
+			TestEqual(TEXT("Observer sees an unlocked hinge"),
+				CastChecked<USkeletalMeshComponent>(ObserverColt->GetRootComponent())
+					->FindConstraintInstance(TEXT("CraneConstraint"))->GetAngularTwistMotion(), ACM_Limited);
+			// Apply closing torque in the authoritative simulation after all peers observe the opening.
+			Crane->AddAngularImpulseInRadians(Frame.TransformVectorNoScale(Closed.GetUnitAxis(EAxis::X)) * 12., true);
+			++Stage;
+		}
+		else if (Stage == 3 && !Authority->IsCylinderOpen() && !HolderColt->IsCylinderOpen() && !ObserverColt->IsCylinderOpen())
+		{
+			for (ABasicRevolver* Colt : {*Authority, HolderColt, ObserverColt})
+				TestEqual(TEXT("Every peer relatches the hinge"), CastChecked<USkeletalMeshComponent>(Colt->GetRootComponent())
+					->FindConstraintInstance(TEXT("CraneConstraint"))->GetAngularTwistMotion(), ACM_Locked);
+			Holder->Hand->ReloadAction();
+			++Stage;
+		}
+		else if (Stage == 4 && Authority->IsCylinderOpen() && HolderColt->IsCylinderOpen() && ObserverColt->IsCylinderOpen())
+			return true;
 		return false;
 	};
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>(MoveTemp(Check)));

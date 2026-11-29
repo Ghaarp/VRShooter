@@ -1,18 +1,18 @@
 #pragma once
 
-#include "InteractiveSystem/Player/Component/ItemSlot.h"
+#include "Items/Firearm/FirearmMount.h"
 #include "MagazineWell.generated.h"
 
 class ARifleMagazine;
 
 UCLASS(meta = (BlueprintSpawnableComponent))
-class VRSHOOTER_API UMagazineWell : public UItemSlot
+class VRSHOOTER_API UMagazineWell : public UFirearmMount
 {
 	GENERATED_BODY()
 
 public:
-	UMagazineWell();
 	virtual float GetAttachmentScaleRatio() const override { return GetComponentScale().GetAbsMin(); }
+	virtual TOptional<double> GetCaptureDistanceSquared(const UInteractionPoint& Anchor) const override;
 	bool IsInCaptureRange(const FVector& Anchor) const;
 	bool CanSeat(const UInteractionPoint& Anchor) const;
 	void Eject();

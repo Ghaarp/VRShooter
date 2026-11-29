@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/RoomScaleTestTypes.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/VRController/VRPoseReplicatorComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Camera/CameraTypes.h"
@@ -28,6 +29,8 @@ struct FBodyMeshPIEState
 	double Deadline = FPlatformTime::Seconds() + 90.;
 	double Started = 0.;
 	bool bSawSmoothing = false;
+	int32 SmoothedAnchorSamples = 0;
+	double MaxSmoothedAnchorError = 0.;
 	bool bSawSpeed = false;
 	bool bSawAnimatedSpeed = false;
 };
@@ -82,6 +85,20 @@ public:
 			Owner->AddMovementInput(FVector::ForwardVector);
 		const FVector VisualOffset = Observer->GetMesh()->GetRelativeLocation() - Observer->GetBaseTranslationOffset();
 		State->bSawSmoothing |= VisualOffset.Size() > 1.;
+		if (VisualOffset.Size2D() > 1. && Observer->GetVRPoseReplicator()->HasRemotePose())
+		{
+			const auto Socket = Observer->GetVRViewPoint();
+			if (Socket.bIsSocketFound)
+			{
+				FMinimalViewInfo View;
+				Observer->GetCamera()->GetCameraView(0.1f, View);
+				const FVector SmoothedCenter = Observer->GetActorTransform().TransformPosition(VisualOffset);
+				const double CameraError = FVector::Dist2D(SmoothedCenter, View.Location);
+				const double SocketError = FVector::Dist2D(View.Location, Socket.SocketTransform.GetLocation());
+				State->MaxSmoothedAnchorError = FMath::Max3(State->MaxSmoothedAnchorError, CameraError, SocketError);
+				++State->SmoothedAnchorSamples;
+			}
+		}
 		State->bSawSpeed |= Owner->FindComponentByClass<ULocomotionComponent>()->GetSpeed() > 30.f
 			&& Server->FindComponentByClass<ULocomotionComponent>()->GetSpeed() > 30.f
 			&& Observer->FindComponentByClass<ULocomotionComponent>()->GetSpeed() > 30.f;
@@ -96,6 +113,10 @@ public:
 		if (Elapsed < 4.)
 			return false;
 		State->Test->TestTrue(TEXT("The visible native mesh was network-smoothed"), State->bSawSmoothing);
+		State->Test->AddInfo(FString::Printf(TEXT("Smoothed horizontal anchor samples: %d, maximum error: %.5f cm"),
+			State->SmoothedAnchorSamples, State->MaxSmoothedAnchorError));
+		State->Test->TestTrue(TEXT("The remote view point and camera follow the visually smoothed capsule"),
+			State->SmoothedAnchorSamples > 0 && State->MaxSmoothedAnchorError < 0.02);
 		State->Test->TestTrue(TEXT("Real player locomotion receives velocity on every peer"), State->bSawSpeed);
 		State->Test->TestTrue(TEXT("Actual AnimBP receives movement speed on every peer"), State->bSawAnimatedSpeed);
 		State->Test->TestTrue(TEXT("Native body movement converges"), FVector::Dist(Owner->GetActorLocation(), Observer->GetActorLocation()) < 8.);
@@ -110,9 +131,11 @@ public:
 			const auto ViewPoint = Peer->GetVRViewPoint();
 			if (State->Test->TestTrue(TEXT("Real camera has an authored view socket"), ViewPoint.bIsSocketFound))
 			{
-				FVector Expected = Peer->GetActorLocation();
-				Expected.Z = ViewPoint.SocketTransform.GetLocation().Z;
-				State->Test->TestTrue(TEXT("Real camera uses capsule XY and smoothed socket Z"), View.Location.Equals(Expected, 0.02));
+				State->Test->TestTrue(TEXT("The presented body socket matches the camera on each peer"),
+					View.Location.Equals(ViewPoint.SocketTransform.GetLocation(), 0.02));
+				if (Peer == Owner)
+					State->Test->TestTrue(TEXT("The owning view uses the collision capsule's XY"),
+						FVector::Dist2D(View.Location, Owner->GetActorLocation()) < 0.02);
 			}
 		}
 		return true;

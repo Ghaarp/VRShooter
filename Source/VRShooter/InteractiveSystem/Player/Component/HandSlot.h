@@ -12,6 +12,8 @@ class UPrimitiveComponent;
 class UGrabManager;
 class UInventorySlot;
 class AInteractableActor;
+class AFirearm;
+class URechargeSlot;
 
 USTRUCT()
 struct FInteractionPointResult
@@ -43,7 +45,9 @@ public:
 	void Grab();
 	const FInteractionPointResult& GetCachedInteractionResult() const { return CachedInteractionResult; }
 	void Release();
-	void ActionInput(bool bHeld);
+	void ActionInput(bool bHeld, float Pressure = 1.f);
+	void AnalogActionInput(float Pressure, float HammerPull, bool bManualGesture, bool bCanceled = false);
+	bool HasAnalogActionGrip() const;
 	void ReloadAction();
 
 	UFUNCTION(Server, Reliable)
@@ -55,6 +59,11 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerGrabFromInventory(UInventorySlot* Source, UInteractionPoint* MainPoint, uint32 ExpectedRevision,
 		uint32 SourceRevision, uint32 SourceAttachmentId);
+	UFUNCTION(Server, Reliable)
+	void ServerGrabFromRechargeSlot(URechargeSlot* Source, AFirearm* ExpectedFirearm, uint32 ExpectedRevision);
+
+	AFirearm* GetConfirmedFirearm() const;
+	AFirearm* GetOtherHandFirearm() const;
 	bool IsHandFree() const { return IsAvailableForInteraction(); }
 	
 	bool GetInteractionRay(FVector& Start, FVector& End);

@@ -4,10 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "Animation/UE5Skeleton/ControlRig/Interface/LowerBodyIKCalculator.h"
-#include "LowerBodyIKHelper.generated.h"
+#include "Animation/UE5Skeleton/ControlRig/Interface/BodyIKCalculator.h"
+#include "BodyIKHelper.generated.h"
 
-class ILowerIKCompatible;
+class IBodyIKCompatible;
 
 USTRUCT()
 struct FIKData
@@ -52,18 +52,19 @@ public:
 
 
 UCLASS( ClassGroup=(Custom), meta=(BlueprintSpawnableComponent) )
-class VRSHOOTER_API ULowerBodyIKHelper : public UActorComponent, public ILowerBodyIKCalculator
+class VRSHOOTER_API UBodyIKHelper : public UActorComponent, public IBodyIKCalculator
 {
 	GENERATED_BODY()
 
 public:	
 	// Sets default values for this component's properties
-	ULowerBodyIKHelper();
+	UBodyIKHelper();
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	virtual void FillPropertiesMap();
 	float GetScaledProperty(FString PropertyName);
-	virtual FLowerIKData CalculateLowerBodyIK(FIKParams& Params) override;
+	virtual FLegsIKData CalculateLegsIK(FIKParams& Params) override;
+	virtual FQuat CalculateSpineIK(const FTransform& MeshTransform) override;
 
 protected:
 	// Called when the game starts
@@ -71,7 +72,7 @@ protected:
 
 	//Common
 	UPROPERTY()
-	TScriptInterface<ILowerIKCompatible> Owner;
+	TScriptInterface<IBodyIKCompatible> Owner;
 	
 	UPROPERTY()
 	AActor* ActorOwner;
@@ -81,6 +82,8 @@ protected:
 
 	UPROPERTY()
 	TMap<FString, float> PropertiesMap;
+
+	FQuat InterpolatedSpineRotation = FQuat::Identity;
 
 	//IK Settings
 	//Trace

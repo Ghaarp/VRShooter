@@ -4,26 +4,29 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "Animation/UE5Skeleton/ControlRig/Interface/UpperBodyIKCalculator.h"
-#include "UpperBodyIKHelper.generated.h"
+#include "Animation/UE5Skeleton/ControlRig/Interface/HandsIKCalculator.h"
+#include "Player/Component/IK/SpineIK.h"
+#include "HandsIKHelper.generated.h"
 
-class IUpperIKCompatible;
+class IHandsIKCompatible;
 class UCurveFloat;
 
 UCLASS( ClassGroup=(Custom), meta=(BlueprintSpawnableComponent) )
-class VRSHOOTER_API UUpperBodyIKHelper : public UActorComponent, public IUpperBodyIKCalculator
+class VRSHOOTER_API UHandsIKHelper : public UActorComponent, public IHandsIKCalculator
 {
 	GENERATED_BODY()
 
 public:	
 	// Sets default values for this component's properties
-	UUpperBodyIKHelper();
+	UHandsIKHelper();
 
 	// Called every frame
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
-	// IUpperBodyIKCalculator ----------------------------------------------------------------
-	virtual FUpperIKData CalculateUpperBodyIK(FIKParams& IKParams) override;
+	// IHandsIKCalculator ----------------------------------------------------------------
+	virtual FHandsAndSpineIKData CalculateHandsAndSpineIK(FIKParams& IKParams) override;
+	virtual FHandsIKData CalculateHandsIK(FIKParams& IKParams) override;
+	FSpineIKSettings GetSpineIKSettings();
 	// Hand bone target in mesh space, including the configured physical-hand offset.
 	FTransform GetHandTargetTransform(bool bLeftHand) const;
 
@@ -79,7 +82,7 @@ protected:
 
 	//Common
 	UPROPERTY()
-	TScriptInterface<IUpperIKCompatible> Owner;
+	TScriptInterface<IHandsIKCompatible> Owner;
 	
 	UPROPERTY()
 	AActor* ActorOwner;
@@ -100,9 +103,8 @@ protected:
 	FQuat InterpolatedRightClavicleRotation = FQuat::Identity;
 
 	// Common functions
-	void UpdateHandsTransform(FUpperIKData& UpperIKData);
-	void CalculateSpineRotation(FIKParams& IKParams, FUpperIKData& UpperIKData);
-	void CalculateClaviclesRotation(FIKParams& IKParams, FUpperIKData& UpperIKData);
+	void UpdateHandsTransform(FHandsIKData& Hands);
+	void CalculateClaviclesRotation(FIKParams& IKParams, FHandsIKData& Hands);
 	FQuat CalculateClavicleRotation(FTransform ClavicleTransform, FTransform HandTransform, FVector ClavicleAxis, FVector ClavicleDeltaAxis, FQuat& InterpolatedRotation);
 	FQuat InterpolateRotation(FQuat& InterpolatedRotation, const FQuat& TargetRotation, float InterpolationSpeed) const;
 };

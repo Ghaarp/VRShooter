@@ -10,7 +10,7 @@
 #include "InteractiveSystem/Component/InteractionPointSocket.h"
 #include "InteractiveSystem/Interface/Interactable.h"
 #include "InteractiveSystem/Interface/InteractionMaster.h"
-#include "Player/Component/IK/Interface/UpperIKCompatible.h"
+#include "Player/Component/IK/Interface/HandsIKCompatible.h"
 
 // Sets default values for this component's properties
 UInteractionPoint::UInteractionPoint()
@@ -81,10 +81,10 @@ void UInteractionPoint::Attach(IInteractableMasterPoint* MasterPoint, bool bIsIn
 	if (MatchingSocket && PointType == InteractablePointType::Hand)
 	{
 		const UObject* MasterOwner = MasterPoint->GetPointOwner();
-		const auto* IKOwner = Cast<IUpperIKCompatible>(MasterOwner);
+		const auto* IKOwner = Cast<IHandsIKCompatible>(MasterOwner);
 		const auto* Master = Cast<IInteractionMaster>(MasterOwner);
 		const USkeletalMeshComponent* Mesh = Master ? Master->GetFullBodyMesh() : nullptr;
-		if (IKOwner && IKOwner->IsUpperBodyIKEnabled() && IsValid(Mesh))
+		if (IKOwner && IKOwner->IsTrackedIKEnabled() && IsValid(Mesh))
 			GripInPreviewSpace = MatchingSocket->GetGripInPreviewSpace(Mesh->GetSkeletalMeshAsset());
 	}
 	if (IInteractable* InteractableOwner = GetInteractableOwner())
@@ -239,9 +239,12 @@ void UInteractionPoint::ConfirmWeld(UItemSlot* Slot, uint32 Id)
 {
 	if (GetOwner()->HasAuthority() && AttachmentState.MasterPoint == Slot
 		&& AttachmentState.AttachmentId == Id
-		&& Slot->GetRequestedInteractionPoint() == this)
+		&& Slot->GetRequestedInteractionPoint() == this
+		&& (!RechargeWeldConfirmed.IsBound() || Slot->IsWeldedTo(this)))
 	{
 		AttachmentState.IsWeld = true;
+		FSimpleDelegate Confirmed = MoveTemp(RechargeWeldConfirmed);
+		Confirmed.ExecuteIfBound();
 		GetOwner()->ForceNetUpdate();
 	}
 }

@@ -1,10 +1,12 @@
 #include "Player/Component/VRController/VRViewCameraComponent.h"
 
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "IXRCamera.h"
 #include "IXRTrackingSystem.h"
 #include "Player/VRPlayer.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/VRController/VRRotationViewExtension.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
@@ -20,9 +22,39 @@ UVRViewCameraComponent::UVRViewCameraComponent()
 void UVRViewCameraComponent::BeginPlay()
 {
 	Super::BeginPlay();
-	if (const AVRPlayer* Player = Cast<AVRPlayer>(GetOwner()))
+	if (AVRPlayer* Player = Cast<AVRPlayer>(GetOwner()))
+	{
 		AddTickPrerequisiteComponent(Player->GetFullBodyMesh());
+		AddTickPrerequisiteActor(Player);
+	}
 	RotationViewExtension = FSceneViewExtensions::NewExtension<FVRRotationViewExtension>(GetWorld(), this);
+}
+
+FVector2D UVRViewCameraComponent::GetHorizontalAnchor() const
+{
+	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
+	const auto* Pose = Player->GetVRPoseReplicator();
+	if (Player->GetVRBodyMesh()->UsesSplitBodyRig() && Pose->HasRemotePose())
+		return FVector2D(Pose->GetPresentationCapsuleTransform().GetLocation());
+	return FVector2D(Player->GetCapsuleComponent()->GetComponentLocation());
+}
+
+void UVRViewCameraComponent::SetBodyViewHeight(double ViewHeight)
+{
+	if (!bFollowVRViewPoint)
+		return;
+	BodyViewFrame = GFrameCounter;
+	BodyViewHeight = ViewHeight;
+
+	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
+	FTransform Tracking;
+	if (Player->IsLocallyControlled() && Player->SampleHMDTransform(Tracking))
+	{
+		USceneComponent* Origin = Player->GetVROrigin();
+		const double Offset = ViewHeight - Origin->GetComponentTransform().TransformPosition(Tracking.GetLocation()).Z;
+		if (!FMath::IsNearlyZero(Offset))
+			Origin->AddWorldOffset(FVector(0., 0., Offset));
+	}
 }
 
 void UVRViewCameraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -40,6 +72,7 @@ void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 	// Enforce this at runtime as existing Blueprints can serialize the old camera defaults.
 	bLockToHmd = false;
 	bUsePawnControlRotation = false;
+	const bool bSplitBodyRig = Player->GetVRBodyMesh()->UsesSplitBodyRig();
 	const FVRControllableSocketTransform ViewPoint = Player->GetVRViewPoint();
 
 	FTransform Tracking;
@@ -51,7 +84,7 @@ void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 		ViewHMDOrientation = Tracking.GetRotation();
 		if (Player->IsLocallyControlled())
 		{
-			if (bAlignTrackingOrigin && bTracked && ViewPoint.bIsSocketFound)
+			if (bAlignTrackingOrigin && !bSplitBodyRig && bTracked && ViewPoint.bIsSocketFound)
 			{
 				const double HeightOffset = ViewPoint.SocketTransform.GetLocation().Z
 					- Origin->GetComponentTransform().TransformPosition(Tracking.GetLocation()).Z;
@@ -63,15 +96,16 @@ void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 		SetWorldRotation(Origin->GetComponentTransform().TransformRotation(ViewHMDOrientation));
 	}
 	// Sampling may compensate our parent origin. Anchor the view afterward.
-	FVector ViewLocation = Player->GetActorLocation();
-	ViewLocation.Z = ViewPoint.bIsSocketFound ? ViewPoint.SocketTransform.GetLocation().Z : GetComponentLocation().Z;
-	SetWorldLocation(ViewLocation);
+	double ViewHeight = ViewPoint.bIsSocketFound ? ViewPoint.SocketTransform.GetLocation().Z : GetComponentLocation().Z;
+	if (bSplitBodyRig && BodyViewFrame == GFrameCounter)
+		ViewHeight = BodyViewHeight;
+	SetWorldLocation(FVector(GetHorizontalAnchor(), ViewHeight));
 }
 
 void UVRViewCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	// Align once per frame, after the skeletal mesh tick publishes the IK pose.
+	// The legacy rig publishes its view socket after physics.
 	UpdateSocketView(true);
 	if (UE_LOG_ACTIVE(LogVRHandFrames, VeryVerbose))
 		if (const AVRPlayer* Player = Cast<AVRPlayer>(GetOwner()))

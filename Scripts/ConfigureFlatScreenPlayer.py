@@ -34,7 +34,7 @@ for component_name, names in [
         'walk_action', 'jump_action', 'land_prediction_curve', 'default_camera_pitch',
         'interpolate_speed_components', 'prediction_vertical_speed_max_value',
         'prediction_vertical_speed_min_value']),
-    ('lower_body_ik_helper', [
+    ('body_ik_helper', [
         'default_pelvis_offset', 'max_foot_offset', 'minimal_foot_height', 'x_size',
         'y_size', 'z_size', 'trace_offset', 'use_foot_pitch_angle', 'use_foot_yaw_angle',
         'use_foot_roll_angle', 'draw_debug', 'interpolate', 'foot_interpolation_speed',

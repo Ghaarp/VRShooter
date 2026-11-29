@@ -1,7 +1,9 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
-#include "Player/Component/IK/LowerBodyIKHelper.h"
-#include "Player/Component/IK/Interface/LowerIKCompatible.h"
+#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/Interface/BodyIKCompatible.h"
+#include "Player/Component/IK/Interface/HandsIKCompatible.h"
+#include "Player/Component/IK/HandsIKHelper.h"
 #include "Player/Component/Locomotion/Interface/LocomotionCompatible.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
 #include "Kismet/KismetMathLibrary.h"
@@ -10,7 +12,7 @@
 #include "Engine/World.h"
 
 // Sets default values for this component's properties
-ULowerBodyIKHelper::ULowerBodyIKHelper()
+UBodyIKHelper::UBodyIKHelper()
 {
 	// Set this component to be initialized when the game starts, and to be ticked every frame.  You can turn these features
 	// off to improve performance if you don't need them.
@@ -20,12 +22,12 @@ ULowerBodyIKHelper::ULowerBodyIKHelper()
 }
 
 // Called when the game starts
-void ULowerBodyIKHelper::BeginPlay()
+void UBodyIKHelper::BeginPlay()
 {
 	Super::BeginPlay();
 
 	ActorOwner = GetOwner();
-	ILowerIKCompatible* OwnerInterface = Cast<ILowerIKCompatible>(ActorOwner);
+	IBodyIKCompatible* OwnerInterface = Cast<IBodyIKCompatible>(ActorOwner);
 	if (OwnerInterface)
 	{
 		Owner.SetObject(Cast<UObject>(ActorOwner));
@@ -39,7 +41,7 @@ void ULowerBodyIKHelper::BeginPlay()
 	LegsIKData[1] = &Right;
 }
 
-void ULowerBodyIKHelper::FillPropertiesMap()
+void UBodyIKHelper::FillPropertiesMap()
 {
 	PropertiesMap.Add(FString("MaxFootOffset"), MaxFootOffset);
 	PropertiesMap.Add(FString("MinimalFootHeight"), MinimalFootHeight);
@@ -49,7 +51,7 @@ void ULowerBodyIKHelper::FillPropertiesMap()
 	PropertiesMap.Add(FString("TraceOffset"), TraceOffset);
 }
 
-float ULowerBodyIKHelper::GetScaledProperty(FString PropertyName)
+float UBodyIKHelper::GetScaledProperty(FString PropertyName)
 {
 	if (PropertiesMap.Contains(PropertyName))
 	{
@@ -62,7 +64,7 @@ float ULowerBodyIKHelper::GetScaledProperty(FString PropertyName)
 }
 
 // Called every frame
-void ULowerBodyIKHelper::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+void UBodyIKHelper::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
@@ -70,9 +72,9 @@ void ULowerBodyIKHelper::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 }
 
 //LEGS IK
-FLowerIKData ULowerBodyIKHelper::CalculateLowerBodyIK(FIKParams& Params)
+FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 {
-	FLowerIKData Result;
+	FLegsIKData Result;
 	if (!Owner.GetInterface() || !ActorOwner)
 		return Result;
 
@@ -114,7 +116,27 @@ FLowerIKData ULowerBodyIKHelper::CalculateLowerBodyIK(FIKParams& Params)
 	return Result;
 }
 
-void ULowerBodyIKHelper::SetupSocket(FIKData& IKData, FSocketParams& Params)
+FQuat UBodyIKHelper::CalculateSpineIK(const FTransform& MeshTransform)
+{
+	const auto* IKOwner = Cast<IHandsIKCompatible>(ActorOwner);
+	if (!IKOwner || !IKOwner->IsTrackedIKEnabled())
+		return FQuat::Identity;
+
+	// Existing character assets author spine settings and hand offsets on this component.
+	auto* HandSource = ActorOwner->FindComponentByClass<UHandsIKHelper>();
+	if (!HandSource)
+		return FQuat::Identity;
+
+	// The Body solve reads the last completed physics hand poses.
+	const FVector LeftHand = HandSource->GetHandTargetTransform(true).GetLocation();
+	const FVector RightHand = HandSource->GetHandTargetTransform(false).GetLocation();
+	InterpolatedSpineRotation = HandSource->GetSpineIKSettings().UpdateRotation(
+		InterpolatedSpineRotation, MeshTransform, LeftHand, RightHand, IKOwner->GetMeshToCapsuleYawOffset(),
+		GetWorld()->GetDeltaSeconds());
+	return InterpolatedSpineRotation;
+}
+
+void UBodyIKHelper::SetupSocket(FIKData& IKData, FSocketParams& Params)
 {
 	IKData.SourceTransformWorld = Params.FootWorldTransform;
 	IKData.SourceTransformLocal = Params.FootLocalTransform;
@@ -123,7 +145,7 @@ void ULowerBodyIKHelper::SetupSocket(FIKData& IKData, FSocketParams& Params)
 	IKData.CalfDelta = Params.CalfLocalTransform.GetRelativeTransform(Params.FootLocalTransform);
 }
 
-bool ULowerBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation)
+bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation)
 {
 	FHitResult Result;
 	float HalfOffset = GetScaledProperty(FString("MaxFootOffset")) / 2;
@@ -186,7 +208,7 @@ bool ULowerBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, flo
 	return false;
 }
 
-void ULowerBodyIKHelper::CalculateTargetsNotTraced()
+void UBodyIKHelper::CalculateTargetsNotTraced()
 {
 	float Offset = 0.f;
 	if (Left.bIsTraced)
@@ -203,7 +225,7 @@ void ULowerBodyIKHelper::CalculateTargetsNotTraced()
 	}
 }
 
-void ULowerBodyIKHelper::CalculateTargetsTraced(FVector MeshLocation, float BodyBalance)
+void UBodyIKHelper::CalculateTargetsTraced(FVector MeshLocation, float BodyBalance)
 {
 
 	float LeftTracedOffset = Left.Offset;
@@ -240,7 +262,7 @@ void ULowerBodyIKHelper::CalculateTargetsTraced(FVector MeshLocation, float Body
 	*SecondaryLegOffsetPointer = *SecondaryTracedOffset;
 }
 
-void ULowerBodyIKHelper::InterpolateResults(FTransform MeshTransform)
+void UBodyIKHelper::InterpolateResults(FTransform MeshTransform)
 {
 	float Delta = FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0, 0.04);
 
@@ -266,7 +288,7 @@ void ULowerBodyIKHelper::InterpolateResults(FTransform MeshTransform)
 	}
 }
 
-void ULowerBodyIKHelper::FinalizeLegCalculationsByHeight(FIKData& IKData, float ResultPelvisOffset, FTransform MeshTransform)
+void UBodyIKHelper::FinalizeLegCalculationsByHeight(FIKData& IKData, float ResultPelvisOffset, FTransform MeshTransform)
 {
 	float Height = ConvertToLocalOffset(IKData.OffsetInterpolated, MeshTransform.GetLocation()) - ResultPelvisOffset;
 
@@ -278,17 +300,17 @@ void ULowerBodyIKHelper::FinalizeLegCalculationsByHeight(FIKData& IKData, float 
 	IKData.ResultTransformLocal = FootLocalTransform;
 }
 
-float ULowerBodyIKHelper::ConvertToLocalOffset(float Offset, FVector MeshLocation)
+float UBodyIKHelper::ConvertToLocalOffset(float Offset, FVector MeshLocation)
 {
 	return Offset - MeshLocation.Z;
 }
 
-float ULowerBodyIKHelper::ConvertToGlobalOffset(float Offset, FVector MeshLocation)
+float UBodyIKHelper::ConvertToGlobalOffset(float Offset, FVector MeshLocation)
 {
 	return MeshLocation.Z + Offset;
 }
 
-float ULowerBodyIKHelper::CalculateTracedOffset(FIKData& IKData)
+float UBodyIKHelper::CalculateTracedOffset(FIKData& IKData)
 {
 	FVector TracedLocation = IKData.TracedLocation;
 	FVector BoneLocation = IKData.SourceTransformWorld.GetLocation();
@@ -300,7 +322,7 @@ float ULowerBodyIKHelper::CalculateTracedOffset(FIKData& IKData)
 					 GetScaledProperty("MaxFootOffset"));
 }
 
-float ULowerBodyIKHelper::ClampLegOffset(float Value, float PelvisOffsetValue)
+float UBodyIKHelper::ClampLegOffset(float Value, float PelvisOffsetValue)
 {
 	if (Value >= (PelvisOffsetValue + DefaultPelvisOffset))
 	{

@@ -30,6 +30,8 @@ public:
 	void NotifyBoltEnd(bool bAtRear);
 	void BuildShotArgs(FItemActionArgs& Args) const;
 	void ExecuteShot(const FItemActionArgs& Args);
+	bool ConfirmMechanismShot(FItemActionArgs& Args);
+	void PlayMechanismShot(const FItemActionArgs& Args);
 	void UpdateFire();
 	void ApplyRecoil(FName Body);
 
@@ -48,7 +50,7 @@ private:
 	bool TraceShot(const FTransform& Muzzle, const FVector& Direction, FHitResult& Hit) const;
 	void ApplyShotImpacts();
 	void ApplyHitImpulse(const FHitResult& Hit, const FVector& Direction);
-	void PlayShot(const FItemActionArgs& Args);
+	void PlayShot(const FItemActionArgs& Args, bool bCycle = true);
 	void TickObservedFire();
 	void SetBurstActive(bool bActive);
 	double GetServerTime() const;

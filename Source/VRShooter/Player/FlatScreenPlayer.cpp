@@ -5,7 +5,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
-#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/IK/HandsIKHelper.h"
 
 AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer)
 	: ABasicPlayer(ObjectInitializer)
@@ -27,9 +27,9 @@ AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer
 	CameraComponent->bUsePawnControlRotation = false;
 	CameraComponent->bLockToHmd = false;
 
-	// The ControlRig also checks IsUpperBodyIKEnabled before solving or applying upper IK.
-	UpperBodyIKHelper->SetAutoActivate(false);
-	UpperBodyIKHelper->PrimaryComponentTick.bStartWithTickEnabled = false;
+	// The Control Rig also checks IsTrackedIKEnabled before applying tracked IK.
+	HandsIKHelper->SetAutoActivate(false);
+	HandsIKHelper->PrimaryComponentTick.bStartWithTickEnabled = false;
 }
 
 void AFlatScreenPlayer::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)

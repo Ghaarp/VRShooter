@@ -4,7 +4,7 @@
 #include "Player/FlatScreenPlayer.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
-#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/IK/HandsIKHelper.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
@@ -37,8 +37,8 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 			Property->GetObjectPropertyValue_InContainer(FlatDefaults->FindComponentByClass<ULocomotionComponent>())
 			== Property->GetObjectPropertyValue_InContainer(VRDefaults->FindComponentByClass<ULocomotionComponent>()));
 	}
-	TestFalse(TEXT("Desktop opts out of upper IK"), FlatDefaults->IsUpperBodyIKEnabled());
-	TestTrue(TEXT("VR retains upper IK"), VRDefaults->IsUpperBodyIKEnabled());
+	TestFalse(TEXT("Desktop opts out of tracked IK"), FlatDefaults->IsTrackedIKEnabled());
+	TestTrue(TEXT("VR retains tracked IK"), VRDefaults->IsTrackedIKEnabled());
 	TestFalse(TEXT("Desktop camera ignores HMD"), FlatDefaults->GetCamera()->bLockToHmd);
 	TestFalse(TEXT("Desktop height is not VR"), FlatDefaults->GetHeightValue().bIsVR);
 	TestEqual(TEXT("Desktop starts standing"), FlatDefaults->GetHeightValue().CrouchDelta, 0.f);
@@ -71,7 +71,7 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Camera orbits with controller pitch/yaw"), Player->GetCamera()->GetComponentRotation().Equals(Controller->GetControlRotation(), 0.01f));
 	TestTrue(TEXT("Camera remains behind the character"),
 		FVector::DotProduct(Player->GetCamera()->GetComponentLocation() - Boom->GetComponentLocation(), Player->GetActorForwardVector()) < -200.);
-	TestFalse(TEXT("Upper helper stays inactive"), Player->FindComponentByClass<UUpperBodyIKHelper>()->IsActive());
+	TestFalse(TEXT("Hands helper stays inactive"), Player->FindComponentByClass<UHandsIKHelper>()->IsActive());
 
 	ULocomotionComponent* Locomotion = Player->FindComponentByClass<ULocomotionComponent>();
 	Player->GetCharacterMovement()->Velocity = FVector(0., 100., 0.);
@@ -92,15 +92,15 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 			for (const FName Name : {FName("bUseHandsIK"), FName("bUseClavicleIK"), FName("bUseSpineIK"), FName("bUseHeadIK")})
 			{
 				const FBoolProperty* Property = FindFProperty<FBoolProperty>(UFullBodyControlRig::StaticClass(), Name);
-				TestFalse(*FString::Printf(TEXT("Upper rig gate %s is off during solve"), *Name.ToString()), Property->GetPropertyValue_InContainer(ExecutingRig));
+				TestFalse(*FString::Printf(TEXT("Tracked IK gate %s is off during solve"), *Name.ToString()), Property->GetPropertyValue_InContainer(ExecutingRig));
 			}
 			const FBoolProperty* Legs = FindFProperty<FBoolProperty>(UFullBodyControlRig::StaticClass(), TEXT("bUseLegsIK"));
-			TestTrue(TEXT("Lower IK remains enabled during solve"), Legs->GetPropertyValue_InContainer(ExecutingRig));
+			TestTrue(TEXT("Leg IK remains enabled during solve"), Legs->GetPropertyValue_InContainer(ExecutingRig));
 		});
 		Rig->Evaluate_AnyThread();
 		TestTrue(TEXT("Real rig evaluated its forward solve"), bObservedSolve);
 		const FBoolProperty* Hands = FindFProperty<FBoolProperty>(UFullBodyControlRig::StaticClass(), TEXT("bUseHandsIK"));
-		TestTrue(TEXT("Authored upper IK settings are restored after solve"), Hands->GetPropertyValue_InContainer(Rig));
+		TestTrue(TEXT("Authored tracked IK settings are restored after solve"), Hands->GetPropertyValue_InContainer(Rig));
 		Rig->OnPreForwardsSolve_AnyThread().Clear();
 	}
 	World->DestroyWorld(false);

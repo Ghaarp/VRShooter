@@ -33,7 +33,8 @@ For the selected target, `UInteractionUIComponent` checks the item's mesh bounds
 
 - In view: request that point's highlight, face it toward the local camera, and hide the player's line UI.
 - Outside view: release the highlight; automatic hand UI does not draw an item Leash.
-- Inventory targets are handled by their dedicated slot Leashes, not the two hand UI components. A stored item's target is its InventorySlot.
+- Storage inventory targets use their dedicated slot Leashes. A stored item's target is its InventorySlot.
+- A selected recharge slot uses the existing Leash of the free hand, with the hand's fixed left or right anchor. The line reaches the selected socket and the label shows `Type (current_count/max_count)` for the other hand's firearm.
 - Standalone components in manual mode retain the original line API for compatibility. All connectors use the actual target world position, including behind the camera; only their joints and labels occupy the camera-relative UI plane.
 
 Highlight requests are tracked per UI source. Releasing one hand does not hide a point still selected by another. Clearing/replacing a target, deactivation, reinitialization and teardown release that source; destroyed sources are pruned. Released highlights animate out normally; item fallback lines do not appear.
@@ -55,11 +56,11 @@ Each slot has a fixed diagonal point on a camera-relative circle:
 
 The connector starts at the inventory slot's actual world location. Labels and underlines extend outward on their slot's side. A stored slot displays the stored MainPoint's name; an empty compatible destination uses the slot's display name. Both hands share one presentation per slot.
 
-The old arc implementation remains removed, with its saved class references redirected to the original base component. The original two-anchor layout remains available only to manual base-component callers.
+The old arc implementation remains removed, with its saved class references redirected to the original base component. The original two-anchor layout serves manual base-component callers and selected recharge slots.
 
 ## Layout and rendering
 
-- Inventory anchor indices are 0 = left spine, 1 = right spine, 2 = left belt, 3 = right belt. The legacy manual layout keeps its two horizontal hand anchors.
+- Inventory anchor indices are 0 = left spine, 1 = right spine, 2 = left belt, 3 = right belt. Hand Leashes and the manual layout use the two horizontal hand anchors.
 - `AnchorRadiusPercent` scales SlotAnchorRadius for inventory UI and AnchorRadii.X for manual legacy UI. The safe cone caps the effective radius. Legacy AnchorCount, AnchorDirections and AnchorSwitchThreshold remain for serialized/Blueprint compatibility but are ignored.
 - `LineThicknessPercent` scales both line diameters together: 100 preserves the original `LineThickness` (default 0.15 cm), 200 doubles it. Base centimeter values remain available under advanced settings; the percentage controls are editable and Blueprint-writable.
 - Slate measures shaped text and font-space padding. LabelPaddingSpaces defaults to one per end; underline length matches the padded footprint. LabelHeight sets physical height, LabelWidth caps padded width, and LabelResolution controls render-target resolution. Long labels shrink proportionally.
@@ -74,6 +75,8 @@ The old arc implementation remains removed, with its saved class references redi
 Editor builds create a shared transient copy of `/Engine/EngineMaterials/Widget3DPassThrough_Translucent`, enable depth bypass/After Motion Blur, and compile it. No asset is saved; first use may compile shaders.
 
 Cooked builds require an assigned, precompiled OverlayMaterial: two-sided, unlit, translucent, Disable Depth Test, After Motion Blur, and Widget3DPassThrough-compatible. Preserve SlateUI, TintColorAndOpacity, BackColor, and OpacityFromTexture parameters. Text and solid lines share this parent. Without it, the cooked component logs an error and hides the callout.
+
+`BP_VRPlayer` assigns `/Game/UI/M_HandLeashOverlay` to both hand UI components for recharge-slot callouts.
 
 ## Validation and remaining work
 

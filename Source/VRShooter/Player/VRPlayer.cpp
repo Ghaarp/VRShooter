@@ -21,7 +21,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
 #include "DrawDebugHelpers.h"
-#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/IK/HandsIKHelper.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "InteractiveSystem/UI/InteractionUIComponent.h"
 #include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
@@ -33,6 +34,7 @@ DEFINE_LOG_CATEGORY(LogVRHandFrames);
 AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	: ABasicPlayer(ObjectInitializer
 		.SetDefaultSubobjectClass<URoomScaleMovementComponent>(ACharacter::CharacterMovementComponentName)
+		.SetDefaultSubobjectClass<UVRBodyMeshComponent>(ACharacter::MeshComponentName)
 		.SetDefaultSubobjectClass<UVRViewCameraComponent>(TEXT("ActorCamera")))
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -87,6 +89,7 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 void AVRPlayer::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	GetVRBodyMesh()->FinishSplitPose(DeltaTime);
 
 #if ENABLE_DRAW_DEBUG
 	if (!IsLocallyControlled() || GetNetMode() == NM_DedicatedServer)
@@ -102,6 +105,16 @@ void AVRPlayer::Tick(float DeltaTime)
 	DrawHandRay(LeftHandSlot, FColor::Cyan);
 	DrawHandRay(RightHandSlot, FColor::Orange);
 #endif
+}
+
+UVRBodyMeshComponent* AVRPlayer::GetVRBodyMesh() const
+{
+	return CastChecked<UVRBodyMeshComponent>(GetMesh());
+}
+
+double AVRPlayer::GetHandPhysicsTargetZ(bool bLeft) const
+{
+	return (bLeft ? LeftHand : RightHand).MotionControllerPosition->GetComponentLocation().Z;
 }
 
 FRotator AVRPlayer::GetHandRayAngleOffset(InteractablePointHand Hand) const
@@ -201,7 +214,7 @@ void AVRPlayer::TracePublishedHandHeights() const
 		const FBodyInstance* Body = Hand.MotionControllerSimulated->GetBodyInstance();
 		if (!Body || !Body->IsValidBodyInstance())
 			return;
-		const double TargetZ = (UpperBodyIKHelper->GetHandTargetTransform(bLeft) * FullBodyMesh->GetComponentTransform()).GetLocation().Z;
+		const double TargetZ = (HandsIKHelper->GetHandTargetTransform(bLeft) * FullBodyMesh->GetComponentTransform()).GetLocation().Z;
 		UE_LOG(LogVRHandFrames, VeryVerbose,
 			TEXT("Published f=%llu pawn=%u local=%d mode=%d hand=%s target=%.6f component=%.6f chaos=%.6f wrist=%.6f controller=%.6f eye=%.6f"),
 			GFrameCounter, GetUniqueID(), IsLocallyControlled(), int32(GetNetMode()), bLeft ? TEXT("L") : TEXT("R"),

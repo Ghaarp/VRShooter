@@ -33,6 +33,7 @@ struct FRoomScalePIEState
 	bool bOwnerSawVelocity = false;
 	bool bServerSawVelocity = false;
 	bool bObserverSawVelocity = false;
+	bool bObserverSmoothedWallCrouch = false;
 	bool bDedicated = false;
 	bool bRecenter = false;
 	FQuat HeadingBeforeRecenter = FQuat::Identity;
@@ -226,14 +227,21 @@ public:
 		}
 		else if (State->Stage == 5)
 		{
-			Owner->TrackingPose.SetLocation(State->TrackingBeforeWall + FVector(FMath::Min(Elapsed, 1.) * 200., 0., 0.));
+			Owner->TrackingPose.SetLocation(State->TrackingBeforeWall + FVector(FMath::Min(Elapsed, 1.) * 200., 0., -15.));
+			const float ReplicatedHeight = Observer->GetHeightValue().Height;
+			const float AnimatedHeight = ObserverAnimation->GetHeightValue().Height;
+			State->bObserverSmoothedWallCrouch |= FMath::IsNearlyEqual(ReplicatedHeight, 115.f, 0.1f)
+				&& AnimatedHeight > 115.1f && AnimatedHeight < 129.9f;
 			if (Elapsed < 2.)
 				return false;
 			Test->TestTrue(TEXT("Owner camera is stopped by the capsule wall sweep"), OwnerView.Location.X > 225. && OwnerView.Location.X < 236.);
 			Test->TestTrue(TEXT("Blocked movement converges on the server"), FVector::Dist(Owner->GetActorLocation(), Server->GetActorLocation()) < 5.);
 			Test->TestTrue(TEXT("Blocked movement converges on the observer"), FVector::Dist(Observer->GetActorLocation(), Server->GetActorLocation()) < 8.);
 			State->Start = Owner->GetActorLocation();
-			Owner->TrackingPose.AddToTranslation(FVector(-20., 0., 0.));
+			Test->TestTrue(TEXT("Observer smooths the received crouch while the owner walks into the wall"), State->bObserverSmoothedWallCrouch);
+			Test->TestTrue(TEXT("Observer crouch reaches the replicated wall-crouch height"), FMath::IsNearlyEqual(AnimatedHeight, 115.f, 0.1f));
+			Test->TestTrue(TEXT("Authority retains the unsmoothed wall-crouch input"), FMath::IsNearlyEqual(ServerAnimation->GetHeightValue().Height, 115.f, 0.1f));
+			Owner->TrackingPose.AddToTranslation(FVector(-20., 0., 15.));
 			State->Stage = 6;
 			State->StageStart = Time;
 		}

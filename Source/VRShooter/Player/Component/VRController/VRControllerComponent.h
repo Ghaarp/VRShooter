@@ -49,6 +49,7 @@ public:
 
 	void SecondaryTick(float DeltaTime);
 	void BindPlayerInput(UInputComponent* PlayerInputComponent);
+	bool IsUsingHammerStick(InteractablePointHand Hand) const;
 
 protected:
 
@@ -82,6 +83,15 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UInputAction> RightReloadAction;
 
+	UPROPERTY()
+	TObjectPtr<UInputAction> LeftHammerAxis;
+	UPROPERTY()
+	TObjectPtr<UInputAction> RightHammerAxis;
+	UPROPERTY()
+	TObjectPtr<UInputAction> LeftHammerClick;
+	UPROPERTY()
+	TObjectPtr<UInputAction> RightHammerClick;
+
 	// Shared analog threshold for grips and triggers, on a scale from 0 to 1.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input|Settings", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	float GrabThreshold = 0.8f;
@@ -109,6 +119,19 @@ protected:
 	TScriptInterface<IVRControllable> Owner;
 
 private:
+	struct FHandActionState
+	{
+		float Trigger = 0.f;
+		float HammerPull = 0.f;
+		bool bStickClicked = false;
+		bool bCanceled = false;
+	};
+
+	FHandActionState LeftActionState, RightActionState;
+	FHandActionState& GetActionState(InteractablePointHand Hand)
+	{
+		return Hand == InteractablePointHand::Left ? LeftActionState : RightActionState;
+	}
 
 	bool bLeftGrabActive = false;
 	bool bRightGrabActive = false;
@@ -118,6 +141,11 @@ private:
 	void HandleGrabInput(const FInputActionValue& Value, InteractablePointHand Hand);
 	void HandleActionInput(const FInputActionValue& Value, InteractablePointHand Hand);
 	void ResetActionInput(InteractablePointHand Hand);
+	void CancelActionInput(InteractablePointHand Hand);
+	void HandleHammerAxis(const FInputActionValue& Value, InteractablePointHand Hand);
+	void ResetHammerAxis(InteractablePointHand Hand);
+	void HandleHammerClick(InteractablePointHand Hand, bool bClicked);
+	void CancelHammerInput(InteractablePointHand Hand);
 	void HandleReloadInput(InteractablePointHand Hand);
 	void ResetGrabInput(InteractablePointHand Hand);
 	void Grab(InteractablePointHand Hand);

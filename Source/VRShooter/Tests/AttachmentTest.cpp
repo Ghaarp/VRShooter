@@ -20,6 +20,7 @@
 #include "InteractiveSystem/Component/ItemActionComponent.h"
 #include "InteractiveSystem/Component/InteractionPointSocket.h"
 #include "Items/ItemCube.h"
+#include "Items/Revolver/BasicRevolver.h"
 #include "Items/Rifle/Rifle.h"
 #include "EngineUtils.h"
 #include "VFX/NiagaraBulletTracer.h"
@@ -36,7 +37,7 @@
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Tests/AttachmentTestTypes.h"
 #include "Player/VRPlayer.h"
-#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/IK/HandsIKHelper.h"
 #include "Player/Component/VRController/VRControllerComponent.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
 #include "UObject/UnrealType.h"
@@ -835,7 +836,7 @@ bool FHandIKOffsetAttachmentTest::RunTest(const FString& Parameters)
 					return false;
 				Player->SetActorTransform(FTransform(FRotator(0., 37., 0.), FVector(140., -90., 220.), FVector(bLeft ? 1. : 1.5)));
 				Player->DispatchBeginPlay();
-				UUpperBodyIKHelper* IK = Player->FindComponentByClass<UUpperBodyIKHelper>();
+				UHandsIKHelper* IK = Player->FindComponentByClass<UHandsIKHelper>();
 				USkeletalMeshComponent* Mesh = Player->GetMesh();
 				FStructProperty* LeftOffset = FindFProperty<FStructProperty>(IK->GetClass(), TEXT("LeftHandOffset"));
 				FStructProperty* RightOffset = FindFProperty<FStructProperty>(IK->GetClass(), TEXT("RightHandOffset"));
@@ -909,7 +910,7 @@ bool FHandIKOffsetAttachmentTest::RunTest(const FString& Parameters)
 				Scene.Item->DispatchBeginPlay();
 				FIKParams Params;
 				Params.MeshTransform = Mesh->GetComponentTransform();
-				const FUpperIKData Targets = IK->CalculateUpperBodyIK(Params);
+				const FHandsAndSpineIKData Targets = IK->CalculateHandsAndSpineIK(Params);
 				const FTransform Expected = (bLeft ? Targets.LeftHandTransform : Targets.RightHandTransform) * Params.MeshTransform;
 				FTransform UnscaledPhysical = Physical->GetComponentTransform();
 				UnscaledPhysical.SetScale3D(FVector::OneVector);
@@ -1560,7 +1561,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtGripFireTest, "VRShooter.Interaction.Firea
 
 bool FColtGripFireTest::RunTest(const FString& Parameters)
 {
-	auto* Class = LoadClass<AFirearm>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
+	auto* Class = LoadClass<ABasicRevolver>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
 	if (!TestNotNull(TEXT("Saved Colt Blueprint"), Class))
 		return false;
 	FAttachmentWorld Scene;
@@ -1568,27 +1569,244 @@ bool FColtGripFireTest::RunTest(const FString& Parameters)
 	UHandSlot* Hand = Scene.AddHand(Body);
 	Hand->SetPointType(InteractablePointType::Hand);
 	Hand->SetPointHand(InteractablePointHand::Right);
-	auto* Colt = Scene.World->SpawnActor<AFirearm>(Class);
+	auto* Colt = Scene.World->SpawnActor<ABasicRevolver>(Class);
 	Colt->DispatchBeginPlay();
 	Scene.World->BeginPlay();
-	if (!TestTrue(TEXT("Starts ready with a main grip"), Colt->CanFire() && Colt->GetMainPoint()))
+	if (!TestTrue(TEXT("Starts empty with a main grip"), !Colt->CanFire() && Colt->GetMainPoint()))
 		return false;
 	auto* Grip = CastChecked<UInteractionPoint>(Colt->GetMainPoint()->_getUObject());
 	Hand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip), true);
 	Grip->ReconcileAttachment();
-	Hand->ActionInput(true);
-	TestEqual(TEXT("Gripped trigger fires"), Colt->GetVirtualShots(), 1);
-	int32 ActiveTracers = 0;
-	for (TActorIterator<ANiagaraBulletTracer> It(Scene.World); It; ++It)
-		if (It->GetOwner() == Colt && !It->IsAvailable())
-			++ActiveTracers;
-	TestEqual(TEXT("One tracer plays"), ActiveTracers, 1);
-	Colt->Tick(Colt->GetShootComponent()->GetShotInterval() + 0.01);
-	Hand->ActionInput(true);
-	TestEqual(TEXT("Holding cannot repeat"), Colt->GetVirtualShots(), 1);
-	Hand->ActionInput(false);
-	Hand->ActionInput(true);
-	TestEqual(TEXT("Second press fires"), Colt->GetVirtualShots(), 2);
+	Hand->AnalogActionInput(0.f, 0.f, false);
+	Hand->AnalogActionInput(1.f, 0.f, false);
+	TestEqual(TEXT("Empty revolver only dry fires"), Colt->GetDryFireCount(), 1);
+	TestEqual(TEXT("Empty revolver never fires a projectile"), Colt->GetVirtualShots(), 0);
+	Hand->AnalogActionInput(1.f, 0.f, false);
+	TestEqual(TEXT("Holding cannot repeat"), Colt->GetDryFireCount(), 1);
+	Hand->AnalogActionInput(0.f, 0.f, false);
+	Hand->AnalogActionInput(1.f, 0.f, false);
+	TestEqual(TEXT("Whole release rearms the mechanism"), Colt->GetDryFireCount(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtPhysicalReloadTest, "VRShooter.Interaction.Firearm.ColtPhysicalReload",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FColtPhysicalReloadTest::RunTest(const FString& Parameters)
+{
+	UClass* Class = LoadClass<ABasicRevolver>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
+	if (!TestNotNull(TEXT("Saved Colt Blueprint"), Class))
+		return false;
+	for (double Scale : {1., 1.5})
+	{
+		FAttachmentWorld Scene;
+		UStaticMeshComponent* MainBody;
+		UStaticMeshComponent* PullBody;
+		UAttachmentTestHand* MainHand = Scene.AddHand<UAttachmentTestHand>(MainBody);
+		MainHand->ScaleRatio = Scale;
+		UHandSlot* PullHand = Scene.AddHand(PullBody);
+		MainHand->SetPointType(InteractablePointType::Hand);
+		MainHand->SetPointHand(InteractablePointHand::Right);
+		PullHand->SetPointType(InteractablePointType::Hand);
+		PullHand->SetPointHand(InteractablePointHand::Left);
+		MainBody->SetCollisionResponseToAllChannels(ECR_Ignore);
+		PullBody->SetCollisionResponseToAllChannels(ECR_Ignore);
+		MainBody->SetMassOverrideInKg(NAME_None, 10.f);
+		MainBody->SetWorldLocation(FVector(0, 0, 200), false, nullptr, ETeleportType::TeleportPhysics);
+
+		ABasicRevolver* Colt = Scene.World->SpawnActor<ABasicRevolver>(Class, MainBody->GetComponentLocation(), FRotator::ZeroRotator);
+		auto* Settings = FindFProperty<FStructProperty>(ABasicRevolver::StaticClass(), TEXT("RecoilSlider"))
+			->ContainerPtrToValuePtr<FRevolverSliderSettings>(Colt);
+		TestTrue(TEXT("Shipped Recoil travel is 0.6 cm"), FMath::IsNearlyEqual(Settings->Travel, 0.6f));
+		if (Scale > 1.)
+			Settings->Travel = 0.8f;
+		Colt->DispatchBeginPlay();
+		Scene.World->BeginPlay();
+		auto* Mesh = CastChecked<USkeletalMeshComponent>(Colt->GetRootComponent());
+		auto* Slider = Mesh->FindConstraintInstance(TEXT("RecoilConstraint"));
+		auto* Hinge = Mesh->FindConstraintInstance(TEXT("CraneConstraint"));
+		auto* Grip = Colt->FindComponentByClass<URevolverRecoilPoint>();
+		if (!TestTrue(TEXT("Saved joints and socket grip are live"), Slider && Hinge && Grip && Colt->CanGripRecoil()))
+			return false;
+		TestEqual(TEXT("Grip uses RecoilSocket"), Grip->GetAttachSocketName(), FName(TEXT("RecoilSocket")));
+		TestEqual(TEXT("Both hands have an authored grip frame"), Grip->GetSockets().Num(), 2);
+		TestEqual(TEXT("Slider starts locked"), Slider->GetLinearXMotion(), LCM_Locked);
+		TestEqual(TEXT("Crane starts locked"), Hinge->GetAngularTwistMotion(), ACM_Locked);
+		MainHand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Colt->GetMainPoint()->_getUObject()), true);
+		Mesh->SetEnableGravity(false);
+		TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+		auto Step = [&]()
+		{
+			++GFrameCounter;
+			Scene.World->Tick(LEVELTICK_All, 1.f / 90.f);
+		};
+		Step();
+		TestTrue(TEXT("The player's main grip applies the expected weapon scale"), Mesh->GetComponentScale().Equals(FVector(Scale)));
+		FBodyInstance* Frame = Mesh->GetBodyInstance(TEXT("Frame1"));
+		FBodyInstance* Recoil = Mesh->GetBodyInstance(TEXT("Recoil"));
+		FBodyInstance* Crane = Mesh->GetBodyInstance(TEXT("Crane"));
+		auto SliderPose = [&]() { return Recoil->GetUnrealWorldTransform().GetRelativeTransform(Frame->GetUnrealWorldTransform()); };
+		auto CranePose = [&]() { return Crane->GetUnrealWorldTransform().GetRelativeTransform(Frame->GetUnrealWorldTransform()); };
+		const FTransform Home = SliderPose();
+		const FTransform Closed = CranePose();
+		const FVector Axis = Home.GetUnitAxis(EAxis::X);
+		auto SliderTravel = [&]() { return FVector::DotProduct(SliderPose().GetLocation() - Home.GetLocation(), Axis); };
+		auto CylinderAngle = [&]()
+		{
+			const FQuat Relative = Closed.GetRotation().Inverse() * CranePose().GetRotation();
+			return FMath::RadiansToDegrees(Relative.GetTwistAngle(FVector::ForwardVector));
+		};
+		auto HingeAxis = [&]() { return (Closed * Frame->GetUnrealWorldTransform()).GetUnitAxis(EAxis::X); };
+		auto HingeVelocity = [&]()
+		{
+			return FVector::DotProduct(HingeAxis(), Crane->GetUnrealWorldAngularVelocityInRadians() - Frame->GetUnrealWorldAngularVelocityInRadians());
+		};
+		const double Travel = Settings->Travel * Scale;
+
+		auto GripSlider = [&]()
+		{
+			PullHand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Grip), true);
+			Colt->Tick(0.f);
+		};
+		GripSlider();
+		TestTrue(TEXT("Secondary grip is confirmed"), Grip->GetAttachmentState().IsWeld);
+		TestEqual(TEXT("Confirmed secondary grip restores the slider profile"), Slider->GetLinearXMotion(), LCM_Limited);
+		TestTrue(TEXT("The return spring stays active under a confirmed grip"), Slider->ProfileInstance.LinearDrive.XDrive.bEnablePositionDrive);
+		TestTrue(TEXT("Slider limit matches scaled endpoints"), FMath::IsNearlyEqual(Slider->GetLinearLimit() *
+			(Slider->bScaleLinearLimits ? Slider->GetLastKnownScale() : 1.f), Travel * 0.5, 0.001));
+		MainHand->ReloadAction();
+		TestTrue(TEXT("Reload input does not seize a grip already in use"), Colt->CanGripRecoil());
+		FTransform Partial = Home;
+		Partial.AddToTranslation(Axis * (Travel * 0.5));
+		Recoil->SetBodyTransform(Partial * Frame->GetUnrealWorldTransform(), ETeleportType::TeleportPhysics);
+		Colt->Tick(0.f);
+		PullHand->ForceRelease();
+		for (int32 Index = 0; Index < 65 && Slider->GetLinearXMotion() != LCM_Locked; ++Index)
+			Step();
+		TestFalse(TEXT("Releasing before the endpoint leaves the crane closed"), Colt->IsCylinderOpen());
+		TestEqual(TEXT("Released slider relocks"), Slider->GetLinearXMotion(), LCM_Locked);
+
+		GripSlider();
+		for (int32 Index = 0; Index < 16 && !Colt->IsCylinderOpen(); ++Index)
+		{
+			PullBody->AddForce(Frame->GetUnrealWorldTransform().TransformVectorNoScale(Axis) * 1200.);
+			Step();
+		}
+		TestTrue(TEXT("Moving the physical hand opens the cylinder"), Colt->IsCylinderOpen());
+		TestTrue(TEXT("Manual endpoint matches the authored stroke"), FMath::IsNearlyEqual(SliderTravel(), Travel, 0.09));
+		TestEqual(TEXT("Crane profile restores a limited twist"), Hinge->GetAngularTwistMotion(), ACM_Limited);
+		TestTrue(TEXT("Opening disables the recoil grip and releases the pulling hand"),
+			!Grip->IsInteractionEnabled() && !PullHand->GetRequestedInteractionPoint());
+		Step();
+		TestTrue(TEXT("Manual reload starts the crane moving in the negative direction"), CylinderAngle() < -0.5);
+		for (int32 Index = 0; Index < 65 && (CylinderAngle() > -8. || Slider->GetLinearXMotion() != LCM_Locked); ++Index)
+			Step();
+		TestTrue(TEXT("Opening clears the latch on the corrected side"), Colt->IsCylinderOpen() && CylinderAngle() < -8.);
+		Crane->AddAngularImpulseInRadians(-HingeAxis() * 20., true);
+		for (int32 Index = 0; Index < 16 && CylinderAngle() > -88.; ++Index)
+			Step();
+		TestTrue(TEXT("The corrected side stops at 90 degrees"), FMath::IsNearlyEqual(CylinderAngle(), -90., 2.));
+		TestEqual(TEXT("Return drive brings the released slider back to its lock"), Slider->GetLinearXMotion(), LCM_Locked);
+
+		Crane->SetBodyTransform(Closed * Frame->GetUnrealWorldTransform(), ETeleportType::TeleportPhysics);
+		Colt->Tick(0.f);
+		TestFalse(TEXT("Returning the crane to its closed pose relatches it"), Colt->IsCylinderOpen());
+		TestEqual(TEXT("Relatched twist is locked"), Hinge->GetAngularTwistMotion(), ACM_Locked);
+		TestFalse(TEXT("Relatching restores the held body's gravity policy"), Crane->bEnableGravity);
+		for (int32 Index = 0; Index < 4; ++Index)
+			Step();
+		TestTrue(TEXT("The closed cylinder stays latched with a positive torque setting"),
+			!Colt->IsCylinderOpen() && FMath::Abs(CylinderAngle()) < 0.25);
+
+		MainHand->ReloadAction();
+		MainHand->ReloadAction();
+		TestFalse(TEXT("Button stroke excludes new recoil grips"), Colt->CanGripRecoil());
+		Colt->Tick(1.f);
+		TestTrue(TEXT("Button opens at the forward turning point"), Colt->IsCylinderOpen());
+		TestTrue(TEXT("Only the open crane gains gravity while held"), Crane->bEnableGravity && !Frame->bEnableGravity && !Recoil->bEnableGravity);
+		TestTrue(FString::Printf(TEXT("Button travel %.4f matches %.4f at component scale %.3f"), SliderTravel(), Travel,
+			Mesh->GetComponentScale().X), FMath::IsNearlyEqual(SliderTravel(), Travel, 0.001));
+		Colt->Tick(1.f);
+		TestEqual(TEXT("Button completes with the slider locked home"), Slider->GetLinearXMotion(), LCM_Locked);
+		TestTrue(TEXT("Slider returns to the scaled home landmark"), FMath::IsNearlyZero(SliderTravel(), 0.001));
+		Step();
+		TestTrue(TEXT("Button reload starts the crane moving in the same direction"), CylinderAngle() < -0.5);
+		Crane->AddAngularImpulseInRadians(HingeAxis() * 12., true);
+		double MaxOldSideAngle = 0.;
+		for (int32 Index = 0; Index < 6; ++Index)
+		{
+			Step();
+			MaxOldSideAngle = FMath::Max(MaxOldSideAngle, CylinderAngle());
+		}
+		TestTrue(TEXT("The hinge blocks travel to the old side"), MaxOldSideAngle < 2.);
+
+		{
+			FBodyInstance* Ejector = Mesh->GetBodyInstance(TEXT("Ejector"));
+			FBodyInstance* Hand = MainBody->GetBodyInstance();
+			const FTransform Base = Frame->GetUnrealWorldTransform();
+			const FTransform GripPose = Hand->GetUnrealWorldTransform().GetRelativeTransform(Base);
+			const FTransform EjectorPose = Ejector->GetUnrealWorldTransform().GetRelativeTransform(Crane->GetUnrealWorldTransform());
+			const FVector CraneCOM = Crane->GetUnrealWorldTransform().InverseTransformPositionNoScale(Crane->GetCOMPosition());
+			FTransform HalfOpen = Closed;
+			HalfOpen.SetRotation(Closed.GetRotation() * FQuat(FVector::ForwardVector, -PI / 4.));
+			const FVector NeutralGravity = Closed.GetUnitAxis(EAxis::X);
+			const FVector ClosingGravity = FVector::CrossProduct(NeutralGravity, HalfOpen.TransformVectorNoScale(CraneCOM)).GetSafeNormal();
+			const FVector MildClosingGravity = (NeutralGravity + ClosingGravity * 0.15).GetSafeNormal();
+			float& Torque = *FindFProperty<FFloatProperty>(ABasicRevolver::StaticClass(), TEXT("CraneOpeningTorque"))
+				->ContainerPtrToValuePtr<float>(Colt);
+			const float ShippedTorque = Torque;
+			auto SampleHingeVelocity = [&](const FVector& GravityDirection, float OpeningTorque)
+			{
+				TGuardValue<float> TorqueSetting(Torque, OpeningTorque);
+				const FQuat Tilt = FQuat::FindBetweenNormals(GravityDirection, FVector::DownVector);
+				const FTransform Pose(Tilt, Base.GetLocation());
+				auto PlaceAtRest = [](FBodyInstance* Body, const FTransform& Target)
+				{
+					Body->SetBodyTransform(Target, ETeleportType::TeleportPhysics);
+					Body->SetLinearVelocity(FVector::ZeroVector, false);
+					Body->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+				};
+				PlaceAtRest(Hand, GripPose * Pose);
+				PlaceAtRest(Frame, Pose);
+				PlaceAtRest(Recoil, Home * Pose);
+				PlaceAtRest(Crane, HalfOpen * Pose);
+				PlaceAtRest(Ejector, EjectorPose * HalfOpen * Pose);
+				Frame->ClearTorques();
+				Crane->ClearTorques();
+				for (int32 Index = 0; Index < 4; ++Index)
+					Step();
+				return HingeVelocity();
+			};
+			const double NeutralWithBias = SampleHingeVelocity(NeutralGravity, ShippedTorque);
+			const double NeutralWithZero = SampleHingeVelocity(NeutralGravity, 0.f);
+			const double MildWithBias = SampleHingeVelocity(MildClosingGravity, ShippedTorque);
+			const double MildWithZero = SampleHingeVelocity(MildClosingGravity, 0.f);
+			const double ClosingVelocity = SampleHingeVelocity(ClosingGravity, ShippedTorque);
+			const double OpeningVelocity = SampleHingeVelocity(-ClosingGravity, ShippedTorque);
+			AddInfo(FString::Printf(TEXT("Scale %.1f, torque %.2f: neutral %.3f / %.3f, mildly closing %.3f / %.3f, strong %.3f / %.3f rad/s"),
+				Scale, ShippedTorque, NeutralWithBias, NeutralWithZero, MildWithBias, MildWithZero, ClosingVelocity, OpeningVelocity));
+			TestTrue(TEXT("The default torque opens the gravity-neutral cylinder and zero leaves it at rest"),
+				ShippedTorque > 0.f && NeutralWithBias < NeutralWithZero - 0.10 && FMath::Abs(NeutralWithZero) < 0.15);
+			TestTrue(TEXT("The bias reduces mild closing motion"), MildWithZero > 0.05 && MildWithBias < MildWithZero - 0.05);
+			TestTrue(FString::Printf(TEXT("World gravity reverses hinge motion with pose: closing %.3f, opening %.3f rad/s"),
+				ClosingVelocity, OpeningVelocity), ClosingVelocity > 0.05 && OpeningVelocity < -0.05);
+
+			if (Scale == 1.)
+			{
+				MainHand->ForceRelease();
+				Step();
+				TestTrue(TEXT("An open crane keeps gravity when dropped"), Colt->IsCylinderOpen() && Crane->bEnableGravity && Frame->bEnableGravity);
+				const double FreeWithBias = SampleHingeVelocity(NeutralGravity, ShippedTorque);
+				const double FreeWithZero = SampleHingeVelocity(NeutralGravity, 0.f);
+				TestTrue(FString::Printf(TEXT("The opening bias also acts on the dropped Colt: %.3f / %.3f rad/s"), FreeWithBias, FreeWithZero),
+					FreeWithBias < FreeWithZero - 0.10);
+				MainHand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Colt->GetMainPoint()->_getUObject()), true);
+				Colt->Tick(0.f);
+				TestTrue(TEXT("Regripping restores open-crane gravity without enabling frame gravity"),
+					MainHand->IsWeldedTo(Colt->GetMainPoint()) && Crane->bEnableGravity && !Frame->bEnableGravity);
+			}
+		}
+	}
 	return true;
 }
 

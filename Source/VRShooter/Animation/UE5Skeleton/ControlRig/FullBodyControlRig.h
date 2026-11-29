@@ -11,13 +11,13 @@ class AActor;
 class UAnimInstance;
 class UCurveFloat;
 
-class ILowerBodyIKCalculator;
-class IUpperBodyIKCalculator;
+class IBodyIKCalculator;
+class IHandsIKCalculator;
 
 struct FSocketData;
 struct FSocketParams;
 struct FIKParams;
-struct FLowerIKData;
+struct FLegsIKData;
 
 UCLASS(Blueprintable)
 class VRSHOOTER_API UFullBodyControlRig : public UControlRig
@@ -62,7 +62,7 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Inputs", meta = (ExposeToBP = "true"))
 	bool bUseHeadIK = true;
 
-				//LOWER BODY IK-----------------------------------------
+				// BODY IK ---------------------------------------------
 protected:
 
 	//Settings
@@ -103,13 +103,12 @@ protected:
 
 	// Functions ----------------------------------------
 	UPROPERTY()
-	TScriptInterface<ILowerBodyIKCalculator> LowerBodyCalculator;
+	TScriptInterface<IBodyIKCalculator> BodyCalculator;
 
-	virtual void CalculateLowerBodyIK(FIKParams IKParams);
+	virtual void CalculateLegsIK(FIKParams IKParams);
 	FIKParams PrepareIKParams();
-	void SetSocketParams(const FRigPoseElement& Element, FTransform MeshTransform, FTransform& Local, FTransform& World);
 
-				//UPPER BODY IK-----------------------------------------
+				// HANDS AND SPINE IK ----------------------------------
 
 protected:
 
@@ -162,8 +161,10 @@ protected:
 	UCurveFloat* ClavicleYFunction;
 
 	UPROPERTY()
-	TScriptInterface<IUpperBodyIKCalculator> UpperBodyCalculator;
+	TScriptInterface<IHandsIKCalculator> HandsCalculator;
 
 	// Functions ----------------------------------------	
-	void CalculateUpperBodyIK(FIKParams IKParams);
+	void CalculateHandsAndSpineIK(FIKParams IKParams);
+	void SetArmTargets(const FHandsIKData& Arms);
+	void TraceArmTargets(const FName& EventName) const;
 };

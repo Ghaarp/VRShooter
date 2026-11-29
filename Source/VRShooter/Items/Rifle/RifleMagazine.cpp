@@ -1,11 +1,9 @@
 #include "Items/Rifle/RifleMagazine.h"
 
-#include "EngineUtils.h"
 #include "Net/UnrealNetwork.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
-#include "InteractiveSystem/Player/Component/HandSlot.h"
+#include "Items/Firearm/Firearm.h"
 #include "Items/Rifle/MagazineWell.h"
-#include "Items/Rifle/Rifle.h"
 
 void ARifleMagazine::PostInitializeComponents()
 {
@@ -35,6 +33,31 @@ bool ARifleMagazine::TryTakeRound()
 	return true;
 }
 
+bool ARifleMagazine::SetRoundsRemaining(int32 Rounds)
+{
+	// A placed magazine from an older asset can still surrender its authored rounds.
+	if (!HasAuthority() || Rounds < 0 || Rounds > FMath::Max(Capacity, RoundsRemaining))
+		return false;
+	RoundsRemaining = Rounds;
+	ForceNetUpdate();
+	return true;
+}
+
+UInteractionPoint* ARifleMagazine::GetRechargeAttachmentPoint(UItemSlot& Target) const
+{
+	if (Target.GetInteractablePointType() == InteractablePointType::Hand)
+		return IsValid(MagazineGrip) && MagazineGrip->SupportsHand(Target.GetInteractablePointHand()) ? MagazineGrip.Get() : nullptr;
+	return Cast<UMagazineWell>(&Target) ? MagazineInsertionPoint.Get() : nullptr;
+}
+
+bool ARifleMagazine::RequestRechargeAttachment(UItemSlot& Target, bool bInstant)
+{
+	if (const UMagazineWell* Well = Cast<UMagazineWell>(&Target))
+		if (Well == ReleasedWell.Get() || !IsValid(MagazineInsertionPoint) || !Well->CanSeat(*MagazineInsertionPoint))
+			return false;
+	return IRecharger::RequestRechargeAttachment(Target, bInstant);
+}
+
 void ARifleMagazine::ActionInput_Implementation(const FItemActionInput& Input)
 {
 	if (GetMountParent())
@@ -58,28 +81,5 @@ void ARifleMagazine::Tick(float DeltaSeconds)
 	const FVector Anchor = MagazineInsertionPoint->GetComponentLocation();
 	if (ReleasedWell.IsValid() && !ReleasedWell->IsInCaptureRange(Anchor))
 		ReleasedWell.Reset();
-	const auto& State = MagazineGrip->GetAttachmentState();
-	auto* Hand = Cast<UHandSlot>(State.MasterPoint);
-	if (!Hand || !State.IsWeld || !Hand->IsWeldedTo(MagazineGrip))
-		return;
-
-	UMagazineWell* Closest = nullptr;
-	double BestDistance = TNumericLimits<double>::Max();
-	for (TActorIterator<ARifle> It(GetWorld()); It; ++It)
-	{
-		UMagazineWell* Well = It->GetMagazineWell();
-		if (!IsValid(Well) || Well == ReleasedWell.Get() || !Well->CanSeat(*MagazineInsertionPoint))
-			continue;
-		const double Distance = FVector::DistSquared(Anchor, Well->GetComponentLocation());
-		if (Distance < BestDistance)
-		{
-			BestDistance = Distance;
-			Closest = Well;
-		}
-	}
-	if (Closest)
-	{
-		Hand->ForceRelease();
-		Closest->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(MagazineInsertionPoint), true);
-	}
+	AFirearm::TrySeatHeldRecharge(*this, *MagazineGrip, *MagazineInsertionPoint, ReleasedWell.Get());
 }

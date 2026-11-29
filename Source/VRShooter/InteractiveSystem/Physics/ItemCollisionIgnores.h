@@ -11,6 +11,7 @@ struct FItemCollisionIgnores
 		TConstArrayView<UPrimitiveComponent*> Hands, TConstArrayView<UPrimitiveComponent*> Bodies);
 	void RestoreSeparated(AActor& Item);
 	void Clear(AActor& Item);
+	bool IsEmpty() const { return Pairs.IsEmpty(); }
 
 private:
 	struct FPair

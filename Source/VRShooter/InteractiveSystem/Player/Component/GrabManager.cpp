@@ -168,14 +168,18 @@ void UGrabManager::Release(InteractablePointHand Hand)
 				Slot->Release();
 }
 
-void UGrabManager::ActionInput(InteractablePointHand Hand, bool bHeld)
+UHandSlot* UGrabManager::FindHandSlot(InteractablePointHand Hand) const
 {
 	for (const auto& Entry : HandSlots)
 		if (UHandSlot* Slot = Cast<UHandSlot>(Entry.GetObject()); Slot && Slot->GetInteractablePointHand() == Hand)
-		{
-			Slot->ActionInput(bHeld);
-			return;
-		}
+			return Slot;
+	return nullptr;
+}
+
+void UGrabManager::ActionInput(InteractablePointHand Hand, bool bHeld, float Pressure)
+{
+	if (auto* Slot = FindHandSlot(Hand))
+		Slot->ActionInput(bHeld, Pressure);
 }
 
 void UGrabManager::ReloadAction(InteractablePointHand Hand)

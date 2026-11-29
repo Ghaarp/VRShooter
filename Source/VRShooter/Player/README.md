@@ -6,7 +6,7 @@ Updated: 2026-11-12.
 
 `AFlatScreenPlayer` derives directly from `ABasicPlayer`. Its configured asset is
 `/Game/Player/BP_FlatScreenPlayer`. It uses the same Manny mesh, ABP_Locomotion,
-locomotion actions, landing curve and lower-body IK settings as BP_VRPlayer.
+locomotion actions, landing curve and Body IK settings as BP_VRPlayer.
 These are copied defaults, not inheritance from BP_VRPlayer; future edits to the
 VR Blueprint do not automatically update the desktop Blueprint.
 
@@ -24,10 +24,10 @@ the controller, while capsule pitch/roll stay upright. Standard ACharacter/CMC
 replication handles desktop movement and rotation. No XR tracking, room-scale
 movement, controller simulation or VR pose replicator is installed on this pawn.
 
-The native upper IK helper is inactive. IsUpperBodyIKEnabled also gates native
-upper IK calculation and the rig's hand/clavicle/spine/head branches during
-evaluation, restoring authored flags afterward. Lower IK and animation remain
-enabled; the existing VR player and editor previews retain their prior defaults.
+The native Hands IK helper is inactive. `IsTrackedIKEnabled()` gates the rig's
+tracked hand, clavicle, spine, and head branches during evaluation, restoring
+authored flags afterward. Leg IK and animation remain enabled for the desktop
+player.
 
 `Scripts/ConfigureFlatScreenPlayer.py` reproduces the two Blueprint changes through
 the editor API. It saves only BP_FlatScreenPlayer and GM_VR. The current

@@ -2,6 +2,7 @@
 
 #include "InteractiveSystem/UI/InteractionUILayout.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
+#include "InteractiveSystem/Player/Component/RechargeSlot.h"
 #include "Camera/CameraComponent.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
 #include "InteractiveSystem/UI/InteractionPointWidgetComponent.h"
@@ -293,6 +294,7 @@ void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	const bool bLocalView = IsLocalView();
+	bool bShowRechargeCallout = false;
 	if (bFollowHandSelection)
 	{
 		UHandSlot* Hand = HandSlot.Get();
@@ -300,7 +302,15 @@ void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType
 			&& Hand->IsActive()
 			&& Hand->IsComponentTickEnabled()
 			&& bLocalView;
-		SetTarget(bUseSelection ? Hand->GetCachedInteractionResult().Point.Get() : nullptr);
+		IInteractablePoint* Selected = bUseSelection ? Hand->GetCachedInteractionResult().Point.Get() : nullptr;
+		if (auto* Slot = Cast<URechargeSlot>(Selected ? Selected->_getUObject() : nullptr))
+		{
+			const FText AmmoLabel = Hand->CanUseInteractionPoint(Slot) ? Slot->GetAmmoLabel(*Hand) : FText::GetEmpty();
+			bShowRechargeCallout = !AmmoLabel.IsEmpty();
+			SetTarget(bShowRechargeCallout ? Selected : nullptr, AmmoLabel);
+		}
+		else
+			SetTarget(Selected);
 	}
 	IInteractablePoint* Point = Target.Get();
 	if (!IsActive()
@@ -311,6 +321,12 @@ void UInteractionUIComponent::TickComponent(float DeltaTime, ELevelTick TickType
 	{
 		ReleasePointHighlight();
 		SetCalloutVisible(false);
+		return;
+	}
+	if (bShowRechargeCallout)
+	{
+		ReleasePointHighlight();
+		UpdateCallout(*Point, DeltaTime);
 		return;
 	}
 	if (TryShowPointHighlight(*Point))

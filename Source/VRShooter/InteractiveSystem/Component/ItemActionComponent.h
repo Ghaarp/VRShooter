@@ -38,6 +38,18 @@ struct VRSHOOTER_API FItemActionInput
 	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
 	bool bSecondary = false;
 
+	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
+	float Pressure = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
+	float HammerPull = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
+	bool bManualGesture = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Interaction")
+	bool bCanceled = false;
+
 	UPROPERTY()
 	uint32 AttachmentId = 0;
 };

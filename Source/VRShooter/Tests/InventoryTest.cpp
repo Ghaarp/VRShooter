@@ -143,7 +143,9 @@ bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Incompatible held item has no deposit leash"), UI->IsCalloutVisible());
 	Scene.Item->Outer->SetPointType(InteractablePointType::Outer);
 	Scene.Item->InteractionDisplayName = FText::FromString(TEXT("Stored test item"));
-	Scene.ReleaseTo(Scene.Player->Inventory);
+	Scene.Player->Hand->ForceRelease();
+	// A normal hand deposit completes instantly. Request a timed attachment to exercise pending UI.
+	Scene.Player->Inventory->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Scene.Item->Outer));
 	Tick();
 	TestFalse(TEXT("A pending store cannot be extracted"), Callouts[0]->IsCalloutVisible());
 	Scene.FinishStore();

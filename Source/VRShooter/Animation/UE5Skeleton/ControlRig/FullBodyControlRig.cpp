@@ -2,45 +2,37 @@
 
 
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
-#include "Animation/UE5Skeleton/ControlRig/Interface/LowerBodyIKCalculator.h"
-#include "Animation/UE5Skeleton/ControlRig/Interface/UpperBodyIKCalculator.h"
+#include "Animation/UE5Skeleton/ControlRig/Interface/BodyIKCalculator.h"
+#include "Animation/UE5Skeleton/ControlRig/Interface/HandsIKCalculator.h"
 #include "Engine/World.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "Player/Component/IK/Interface/UpperIKCompatible.h"
+#include "Player/Component/IK/Interface/HandsIKCompatible.h"
 #include "Player/VRPlayer.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
+#include "ControlRigObjectBinding.h"
 
 bool UFullBodyControlRig::Execute(const FName& InEventName)
 {
 	SetDefaultValues();
-	const IUpperIKCompatible* IKOwner = ParentSkeletalMeshComponent
-		? Cast<IUpperIKCompatible>(ParentSkeletalMeshComponent->GetOwner()) : nullptr;
-	const bool bEnableUpperIK = !IKOwner || IKOwner->IsUpperBodyIKEnabled();
+	const IHandsIKCompatible* IKOwner = ParentSkeletalMeshComponent
+		? Cast<IHandsIKCompatible>(ParentSkeletalMeshComponent->GetOwner()) : nullptr;
+	const bool bEnableTrackedIK = !IKOwner || IKOwner->IsTrackedIKEnabled();
 	// Gate the authored rig branches as well as the native calculator. Restore the
 	// incoming settings after evaluation so preview/owner changes cannot latch them off.
-	TGuardValue<bool> HandsGuard(bUseHandsIK, bUseHandsIK && bEnableUpperIK);
-	TGuardValue<bool> ClavicleGuard(bUseClavicleIK, bUseClavicleIK && bEnableUpperIK);
-	TGuardValue<bool> SpineGuard(bUseSpineIK, bUseSpineIK && bEnableUpperIK);
-	TGuardValue<bool> HeadGuard(bUseHeadIK, bUseHeadIK && bEnableUpperIK);
+	TGuardValue<bool> HandsGuard(bUseHandsIK, bUseHandsIK && bEnableTrackedIK);
+	TGuardValue<bool> ClavicleGuard(bUseClavicleIK, bUseClavicleIK && bEnableTrackedIK);
+	TGuardValue<bool> SpineGuard(bUseSpineIK, bUseSpineIK && bEnableTrackedIK);
+	TGuardValue<bool> HeadGuard(bUseHeadIK, bUseHeadIK && bEnableTrackedIK);
 
 	if (ParentSkeletalMeshComponent && AnimInstance)
 	{
 		FIKParams IKParams = PrepareIKParams();
-		CalculateLowerBodyIK(IKParams);
-		if (bEnableUpperIK)
-			CalculateUpperBodyIK(IKParams);
+		CalculateLegsIK(IKParams);
+		if (bEnableTrackedIK)
+			CalculateHandsAndSpineIK(IKParams);
 	}
 
-	if (UE_LOG_ACTIVE(LogVRHandFrames, VeryVerbose)
-		&& InEventName == FRigUnit_BeginExecution::EventName
-		&& bUseHandsIK
-		&& UpperBodyCalculator.GetInterface())
-	{
-		const FTransform& Mesh = ParentSkeletalMeshComponent->GetComponentTransform();
-		UE_LOG(LogVRHandFrames, VeryVerbose, TEXT("Solve f=%llu pawn=%u L=%.6f R=%.6f"),
-			GFrameCounter, ParentSkeletalMeshComponent->GetOwner()->GetUniqueID(),
-			Mesh.TransformPosition(LeftHandTransform.GetLocation()).Z, Mesh.TransformPosition(RightHandTransform.GetLocation()).Z);
-	}
+	TraceArmTargets(InEventName);
 
 	return Super::Execute(InEventName);
 }
@@ -51,12 +43,14 @@ void UFullBodyControlRig::SetDefaultValues()
 	// Resolve dependencies for every execution instead of retaining the old instance.
 	ParentSkeletalMeshComponent = nullptr;
 	AnimInstance = nullptr;
-	LowerBodyCalculator = nullptr;
-	UpperBodyCalculator = nullptr;
+	BodyCalculator = nullptr;
+	HandsCalculator = nullptr;
 
 	USceneComponent* Component = OuterSceneComponent.Get();
 	if (!Component)
 		Component = GetTypedOuter<USkeletalMeshComponent>();
+	if (!Component && GetObjectBinding().IsValid())
+		Component = Cast<USceneComponent>(GetObjectBinding()->GetBoundObject());
 	if (!Component)
 		return;
 
@@ -73,27 +67,27 @@ void UFullBodyControlRig::SetDefaultValues()
 	if (!OwnerActor)
 		return;
 
-	ILowerBodyIKCalculator* ObjLowerBodyCalculator = OwnerActor->FindComponentByInterface<ILowerBodyIKCalculator>();
-	if (ObjLowerBodyCalculator)
+	IBodyIKCalculator* ObjBodyCalculator = OwnerActor->FindComponentByInterface<IBodyIKCalculator>();
+	if (ObjBodyCalculator)
 	{
-		LowerBodyCalculator.SetObject(Cast<UObject>(ObjLowerBodyCalculator));
-		LowerBodyCalculator.SetInterface(ObjLowerBodyCalculator);
+		BodyCalculator.SetObject(Cast<UObject>(ObjBodyCalculator));
+		BodyCalculator.SetInterface(ObjBodyCalculator);
 	}
 
-	IUpperBodyIKCalculator* ObjUpperBodyCalculator = OwnerActor->FindComponentByInterface<IUpperBodyIKCalculator>();
-	if (ObjUpperBodyCalculator)
+	IHandsIKCalculator* ObjHandsCalculator = OwnerActor->FindComponentByInterface<IHandsIKCalculator>();
+	if (ObjHandsCalculator)
 	{
-		UpperBodyCalculator.SetObject(Cast<UObject>(ObjUpperBodyCalculator));
-		UpperBodyCalculator.SetInterface(ObjUpperBodyCalculator);
+		HandsCalculator.SetObject(Cast<UObject>(ObjHandsCalculator));
+		HandsCalculator.SetInterface(ObjHandsCalculator);
 	}
 }
 
-void UFullBodyControlRig::CalculateLowerBodyIK(FIKParams IKParams)
+void UFullBodyControlRig::CalculateLegsIK(FIKParams IKParams)
 {
-	if (!(bUseLegsIK && LowerBodyCalculator.GetInterface()))
+	if (!(bUseLegsIK && BodyCalculator.GetInterface()))
 		return;
 
-	FLowerIKData Result = LowerBodyCalculator->CalculateLowerBodyIK(IKParams);
+	FLegsIKData Result = BodyCalculator->CalculateLegsIK(IKParams);
 
 	LeftFootTransform = Result.LeftFootTransform;
 	RightFootTransform = Result.RightFootTransform;
@@ -102,17 +96,36 @@ void UFullBodyControlRig::CalculateLowerBodyIK(FIKParams IKParams)
 	RootTransform = Result.RootTransform;
 }
 
-void UFullBodyControlRig::CalculateUpperBodyIK(FIKParams IKParams)
+void UFullBodyControlRig::CalculateHandsAndSpineIK(FIKParams IKParams)
 {
-	if (!UpperBodyCalculator.GetInterface())
+	if (!HandsCalculator.GetInterface())
 		return;
 
-	FUpperIKData UpperIKData = UpperBodyCalculator->CalculateUpperBodyIK(IKParams);
-	LeftHandTransform = UpperIKData.LeftHandTransform;
-	RightHandTransform = UpperIKData.RightHandTransform;
-	LeftClavicleRotation = UpperIKData.LeftClavicleRotation;
-	RightClavicleRotation = UpperIKData.RightClavicleRotation;
-	SpineRotation = UpperIKData.SpineRotation;
+	const FHandsAndSpineIKData HandsAndSpine = HandsCalculator->CalculateHandsAndSpineIK(IKParams);
+	SetArmTargets(HandsAndSpine);
+	SpineRotation = HandsAndSpine.SpineRotation;
+}
+
+void UFullBodyControlRig::SetArmTargets(const FHandsIKData& Arms)
+{
+	LeftHandTransform = Arms.LeftHandTransform;
+	RightHandTransform = Arms.RightHandTransform;
+	LeftClavicleRotation = Arms.LeftClavicleRotation;
+	RightClavicleRotation = Arms.RightClavicleRotation;
+}
+
+void UFullBodyControlRig::TraceArmTargets(const FName& EventName) const
+{
+	if (UE_LOG_ACTIVE(LogVRHandFrames, VeryVerbose)
+		&& EventName == FRigUnit_BeginExecution::EventName
+		&& bUseHandsIK
+		&& HandsCalculator.GetInterface())
+	{
+		const FTransform& Mesh = ParentSkeletalMeshComponent->GetComponentTransform();
+		UE_LOG(LogVRHandFrames, VeryVerbose, TEXT("Solve f=%llu pawn=%u L=%.6f R=%.6f"),
+			GFrameCounter, ParentSkeletalMeshComponent->GetOwner()->GetUniqueID(),
+			Mesh.TransformPosition(LeftHandTransform.GetLocation()).Z, Mesh.TransformPosition(RightHandTransform.GetLocation()).Z);
+	}
 }
 
 TArray<FRigVMExternalVariable> UFullBodyControlRig::GetExternalVariablesImpl(bool bFallbackToBlueprint) const
@@ -122,8 +135,7 @@ TArray<FRigVMExternalVariable> UFullBodyControlRig::GetExternalVariablesImpl(boo
 	for (TFieldIterator<FProperty> PropertyIt(GetClass()); PropertyIt; ++PropertyIt)
 	{
 		FProperty* Property = *PropertyIt;
-		if (Property->IsNative() 
-			&& !Property->HasMetaData(TEXT("ExposeToBP")))
+		if (Property->IsNative() && !Property->HasMetaData(TEXT("ExposeToBP")))
 		{
 			continue;
 		}
@@ -144,53 +156,37 @@ TArray<FRigVMExternalVariable> UFullBodyControlRig::GetExternalVariablesImpl(boo
 FIKParams UFullBodyControlRig::PrepareIKParams()
 {
 	FIKParams Params;
-	
+
 	if (!ParentSkeletalMeshComponent || !AnimInstance)
 		return Params;
-	
+
 	Params.MeshTransform = ParentSkeletalMeshComponent->GetComponentTransform();
 	Params.BodyBalance = AnimInstance->GetCurveValue(BodyBalanceCurveName);
-	
-	URigHierarchy* Hierarchy = GetHierarchy();
-	FRigPose RigPose = Hierarchy->GetPose();
 
-	for (int32 Index = 0; Index < RigPose.Elements.Num(); Index++)
+	const URigHierarchy* Hierarchy = GetHierarchy();
+	if (!Hierarchy)
+		return Params;
+
+	const auto ReadBone = [Hierarchy, &Params](
+		FName BoneName, FTransform& ComponentSpace, FTransform* WorldSpace = nullptr)
 	{
-		const FRigPoseElement& Element = RigPose.Elements[Index];
-		const FRigElementKey& Key = Element.Index.GetKey();
+		const FRigElementKey Key(BoneName, ERigElementType::Bone);
+		const int32 BoneIndex = Hierarchy->GetIndex(Key, /*bFollowRedirector=*/false);
+		if (BoneIndex == INDEX_NONE || Hierarchy->GetKey(BoneIndex) != Key)
+			return;
 
-		if (Key.Type != ERigElementType::Bone)
-			break;
+		ComponentSpace = Hierarchy->GetGlobalTransformByIndex(BoneIndex);
+		if (WorldSpace)
+			*WorldSpace = ComponentSpace * Params.MeshTransform;
+	};
 
-		if (Key.Name == LeftFootBone)
-			SetSocketParams(Element, Params.MeshTransform, Params.LeftFoot.FootLocalTransform, Params.LeftFoot.FootWorldTransform);
+	ReadBone(LeftFootBone, Params.LeftFoot.FootLocalTransform, &Params.LeftFoot.FootWorldTransform);
+	ReadBone(LeftCalfBone, Params.LeftFoot.CalfLocalTransform, &Params.LeftFoot.CalfWorldTransform);
+	ReadBone(RightFootBone, Params.RightFoot.FootLocalTransform, &Params.RightFoot.FootWorldTransform);
+	ReadBone(RightCalfBone, Params.RightFoot.CalfLocalTransform, &Params.RightFoot.CalfWorldTransform);
+	ReadBone(PelvisBone, Params.PelvisLocal, &Params.PelvisWorld);
+	ReadBone(LeftUpperArm, Params.LeftClavicleTransform);
+	ReadBone(RightUpperArm, Params.RightClavicleTransform);
 
-		if (Key.Name == LeftCalfBone)
-			SetSocketParams(Element, Params.MeshTransform, Params.LeftFoot.CalfLocalTransform, Params.LeftFoot.CalfWorldTransform);
-
-		if (Key.Name == RightFootBone)
-			SetSocketParams(Element, Params.MeshTransform, Params.RightFoot.FootLocalTransform, Params.RightFoot.FootWorldTransform);
-
-		if (Key.Name == RightCalfBone)
-			SetSocketParams(Element, Params.MeshTransform, Params.RightFoot.CalfLocalTransform, Params.RightFoot.CalfWorldTransform);
-
-		if (Key.Name == PelvisBone)
-			SetSocketParams(Element, Params.MeshTransform, Params.PelvisLocal, Params.PelvisWorld);
-
-		if (Key.Name == LeftUpperArm)
-			Params.LeftClavicleTransform = Element.GlobalTransform;
-
-		if (Key.Name == RightUpperArm)
-			Params.RightClavicleTransform = Element.GlobalTransform;
-	}
-	
 	return Params;
-}
-
-void UFullBodyControlRig::SetSocketParams(const FRigPoseElement& Element, FTransform MeshTransform, FTransform& Local, FTransform& World)
-{
-	Local.SetComponents(Element.GlobalTransform.GetRotation(), Element.GlobalTransform.GetTranslation(), Element.GlobalTransform.GetScale3D());
-	FTransform WorldTransform = Local * MeshTransform;
-
-	World.SetComponents(WorldTransform.GetRotation(), WorldTransform.GetTranslation(), WorldTransform.GetScale3D());
 }

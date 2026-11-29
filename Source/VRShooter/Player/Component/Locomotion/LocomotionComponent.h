@@ -125,6 +125,10 @@ protected:
 	UPROPERTY()
 	FAnimLocomotionHeightValue PrecalculatedHeightValue;
 
+	TOptional<uint32> SimulatedCrouchGeneration;
+	uint64 SimulatedCrouchFrame = MAX_uint64;
+	double SimulatedCrouchTime = 0.;
+
 	// Functions ----------------------------------------
 	virtual UCharacterMovementComponent* GetCharacterMovementComponent() const;
 	void Walk(const FInputActionValue& Value);

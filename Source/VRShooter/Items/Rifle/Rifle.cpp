@@ -33,6 +33,12 @@ void ARifle::ReloadAction_Implementation()
 		ResolvedMagazineWell->Eject();
 }
 
+UItemSlot* ARifle::GetReadyRechargeMount() const
+{
+	UMagazineWell* Well = ResolvedMagazineWell;
+	return IsValid(Well) && Well->IsInteractionEnabled() && Well->IsAvailableForInteraction() ? Well : nullptr;
+}
+
 bool ARifle::IsBoltReady() const
 {
 	return bHasBoltSample

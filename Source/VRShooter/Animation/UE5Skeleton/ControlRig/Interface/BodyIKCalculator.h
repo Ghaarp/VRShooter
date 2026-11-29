@@ -5,14 +5,14 @@
 #include "CoreMinimal.h"
 #include "UObject/Interface.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
-#include "LowerBodyIKCalculator.generated.h"
+#include "BodyIKCalculator.generated.h"
 
 struct FIKParams;
-struct FLowerIKData;
+struct FLegsIKData;
 
 // This class does not need to be modified.
 UINTERFACE(MinimalAPI)
-class ULowerBodyIKCalculator : public UInterface
+class UBodyIKCalculator : public UInterface
 {
 	GENERATED_BODY()
 };
@@ -20,12 +20,13 @@ class ULowerBodyIKCalculator : public UInterface
 /**
  * 
  */
-class VRSHOOTER_API ILowerBodyIKCalculator
+class VRSHOOTER_API IBodyIKCalculator
 {
 	GENERATED_BODY()
 
 	// Add interface functions to this class. This is the class that will be inherited to implement this interface.
 public:
 
-	virtual FLowerIKData CalculateLowerBodyIK(FIKParams& Params) PURE_VIRTUAL(ILowerBodyIKCalculator::CalculateLowerBodyIK, return FLowerIKData(););
+	virtual FLegsIKData CalculateLegsIK(FIKParams& Params) PURE_VIRTUAL(IBodyIKCalculator::CalculateLegsIK, return FLegsIKData(););
+	virtual FQuat CalculateSpineIK(const FTransform& MeshTransform) { return FQuat::Identity; }
 };

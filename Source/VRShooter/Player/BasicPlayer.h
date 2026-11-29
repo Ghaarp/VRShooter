@@ -7,27 +7,32 @@
 #include "InteractiveSystem/Interface/InteractionMaster.h"
 #include "InteractiveSystem/Interface/GrabManagerCompatible.h"
 #include "InteractiveSystem/Common/Enums.h"
+#include "Items/Firearm/AmmoType.h"
 
 #include "Player/Component/Locomotion/Interface/LocomotionCompatible.h"
-#include "Player/Component/IK/Interface/LowerIKCompatible.h"
-#include "Player/Component/IK/Interface/UpperIKCompatible.h"
+#include "Player/Component/IK/Interface/BodyIKCompatible.h"
+#include "Player/Component/IK/Interface/HandsIKCompatible.h"
 #include "BasicPlayer.generated.h"
 
 class UInventorySlot;
 class USkeletalMeshComponent;
 class UCameraComponent;
 class ULocomotionComponent;
-class ULowerBodyIKHelper;
-class UUpperBodyIKHelper;
+class UBodyIKHelper;
+class UHandsIKHelper;
 class UGrabManager;
+class URechargeSlot;
+class UInteractionPoint;
+class UItemSlot;
+class AInteractableActor;
 
 struct FSocketTransformLocal;
 
 UCLASS()
 class VRSHOOTER_API ABasicPlayer : public ACharacter, 
 	public ILocomotionCompatible, 
-	public ILowerIKCompatible, 
-	public IUpperIKCompatible,
+	public IBodyIKCompatible,
+	public IHandsIKCompatible,
 	public IInteractionMaster,
 	public IGrabManagerCompatible
 {
@@ -39,6 +44,10 @@ public:
 
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	int32 GetCurrentAmmo(EAmmoType Type) const { return CurrentAmmo.Get(Type); }
+	int32 GetMaximumAmmo(EAmmoType Type) const { return MaximumAmmo.Get(Type); }
 
 	// Called to bind functionality to input
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
@@ -60,10 +69,10 @@ public:
 	virtual void Jump() override { Super::Jump(); };
 	virtual FLocomotionHeightValue GetHeightValue() const override;
 
-	// ILowerIKCompatible interface -------------------------------------
+	// IBodyIKCompatible interface -------------------------------------
 	virtual void SetIKOffset(float Offset) override { IKOffset = Offset; }
 
-	// IUpperIKCompatible interface -------------------------------------
+	// IHandsIKCompatible interface -------------------------------------
 	virtual FTransform GetLeftHandSimulatedTransform() const override { return FTransform(); };
 	virtual FTransform GetRightHandSimulatedTransform() const override { return FTransform(); };
 	virtual FVector GetMeshForwardVector() const override;
@@ -79,6 +88,7 @@ public:
 protected:
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	// Components ---------------------------------------
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
@@ -92,10 +102,10 @@ protected:
 	TObjectPtr<ULocomotionComponent> LocomotionComponent;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<ULowerBodyIKHelper> LowerBodyIKHelper;
+	TObjectPtr<UBodyIKHelper> BodyIKHelper;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UUpperBodyIKHelper> UpperBodyIKHelper;
+	TObjectPtr<UHandsIKHelper> HandsIKHelper;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UGrabManager> GrabManager;
@@ -111,6 +121,12 @@ protected:
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly)
 	TObjectPtr<UInventorySlot> RightSpineSlot;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ammo")
+	TObjectPtr<URechargeSlot> LeftRechargeSlot;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ammo")
+	TObjectPtr<URechargeSlot> RightRechargeSlot;
 
 	// Settings  ----------------------------------------
 	UPROPERTY(VisibleDefaultsOnly, Category = "Settings")
@@ -134,6 +150,27 @@ protected:
 	float IKOffset = 0.f;
 
 private:
+	friend class URechargeSlot;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
+	FAmmoReserve StartingAmmo;
+
+	UPROPERTY(EditDefaultsOnly, Replicated, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
+	FAmmoReserve MaximumAmmo;
+
+	UPROPERTY(VisibleInstanceOnly, Replicated, BlueprintReadOnly, Category = "Ammo", meta = (AllowPrivateAccess = "true"))
+	FAmmoReserve CurrentAmmo;
+
+	struct FRechargeIssue
+	{
+		TWeakObjectPtr<AInteractableActor> Carrier;
+		TWeakObjectPtr<UItemSlot> Target;
+		EAmmoType Type = EAmmoType::None;
+		int32 Rounds = 0;
+	};
+
+	TMap<TWeakObjectPtr<UInteractionPoint>, FRechargeIssue> PendingRechargeIssues;
+	TMap<TWeakObjectPtr<UItemSlot>, TWeakObjectPtr<URechargeSlot>> FailedDirectMounts;
 
 	UPROPERTY()
 	float CrouchAlpha = 0.f;

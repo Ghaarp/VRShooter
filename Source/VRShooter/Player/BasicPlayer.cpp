@@ -3,8 +3,8 @@
 #include "Player/BasicPlayer.h"
 #include "Common/Structs.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
-#include "Player/Component/IK/LowerBodyIKHelper.h"
-#include "Player/Component/IK/UpperBodyIKHelper.h"
+#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/HandsIKHelper.h"
 
 #include "Components/CapsuleComponent.h"
 #include "Camera/CameraComponent.h"
@@ -12,6 +12,8 @@
 #include "InteractiveSystem/Player/Component/GrabManager.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/Player/Component/ItemSlot.h"
+#include "InteractiveSystem/Player/Component/RechargeSlot.h"
+#include "Net/UnrealNetwork.h"
 
 
 // Sets default values
@@ -30,11 +32,12 @@ ABasicPlayer::ABasicPlayer(const FObjectInitializer& ObjectInitializer) : AChara
 	LocomotionComponent = CreateDefaultSubobject<ULocomotionComponent>(TEXT("Locomotion component"));
 	LocomotionComponent->SetAutoActivate(true);
 
-	LowerBodyIKHelper = CreateDefaultSubobject<ULowerBodyIKHelper>(TEXT("Lower body IK calculator"));
-	LowerBodyIKHelper->SetAutoActivate(true);
+	// Keep the serialized subobject names used by existing player Blueprints.
+	BodyIKHelper = CreateDefaultSubobject<UBodyIKHelper>(TEXT("Lower body IK calculator"));
+	BodyIKHelper->SetAutoActivate(true);
 
-	UpperBodyIKHelper = CreateDefaultSubobject<UUpperBodyIKHelper>(TEXT("Upper body IK calculator"));
-	UpperBodyIKHelper->SetAutoActivate(true);
+	HandsIKHelper = CreateDefaultSubobject<UHandsIKHelper>(TEXT("Upper body IK calculator"));
+	HandsIKHelper->SetAutoActivate(true);
 
     ABasicPlayer::GetCapsuleComponent()->InitCapsuleSize(55.f, 96.0f);
 	
@@ -80,8 +83,29 @@ FVector ABasicPlayer::GetAimPoint() const
 // Called when the game starts or when spawned
 void ABasicPlayer::BeginPlay()
 {
+	if (HasAuthority())
+		for (const EAmmoType Type : { EAmmoType::Rifle, EAmmoType::Revolver })
+		{
+			const int32 Limit = FMath::Max(0, MaximumAmmo.Get(Type));
+			MaximumAmmo.Set(Type, Limit);
+			CurrentAmmo.Set(Type, FMath::Clamp(StartingAmmo.Get(Type), 0, Limit));
+		}
 	Super::BeginPlay();
 	UpdateWalkRun(false);
+}
+
+void ABasicPlayer::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (HasAuthority())
+		URechargeSlot::CancelPendingIssues(*this);
+	Super::EndPlay(EndPlayReason);
+}
+
+void ABasicPlayer::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME_CONDITION(ABasicPlayer, MaximumAmmo, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ABasicPlayer, CurrentAmmo, COND_OwnerOnly);
 }
 
 template <typename TSlot>
@@ -106,13 +130,18 @@ void ABasicPlayer::CreateInteractionComponents()
 	CreateItemSlot(RightBeltSlot, TEXT("Right belt slot"), InteractablePointType::Outer);
 	CreateItemSlot(LeftSpineSlot, TEXT("Left spine slot"), InteractablePointType::Outer);
 	CreateItemSlot(RightSpineSlot, TEXT("Right spine slot"), InteractablePointType::Outer);
+	CreateItemSlot(LeftRechargeSlot, TEXT("LeftRechargeSlot"), InteractablePointType::None);
+	CreateItemSlot(RightRechargeSlot, TEXT("RightRechargeSlot"), InteractablePointType::None);
+	LeftRechargeSlot->SetSocketName(TEXT("LeftRechargeSlot"));
+	RightRechargeSlot->SetSocketName(TEXT("RightRechargeSlot"));
 }
 
 // Called every frame
 void ABasicPlayer::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
-
+	if (HasAuthority())
+		URechargeSlot::UpdatePlayer(*this);
 }
 
 // Called to bind functionality to input

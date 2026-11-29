@@ -19,10 +19,14 @@
 #include "Animation/AnimSequence.h"
 #include "InteractiveSystem/Player/Component/ItemSlot.h"
 #include "Kismet2/ComponentEditorUtils.h"
-#include "Player/Component/IK/LowerBodyIKHelper.h"
+#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/HandsIKHelper.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
-#include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
+#include "Animation/UE5Skeleton/ControlRig/HandsControlRig.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Engine/Level.h"
@@ -32,12 +36,20 @@
 #include "MotionControllerComponent.h"
 #include "GameFramework/WorldSettings.h"
 #include "OpenXRCore.h"
+#include "UObject/CoreRedirects.h"
+#include "UObject/SoftObjectPtr.h"
 #include "UObject/UnrealType.h"
 
 struct FRoomScaleMovementTestAccess
 {
 	static void SmoothVisuals(URoomScaleMovementComponent* Movement) { Movement->SmoothClientPosition_UpdateVisuals(); }
 	static void Prepare(URoomScaleMovementComponent* Movement) { Movement->PrepareRoomScaleMove(); }
+	static void ReceiveTrackingState(URoomScaleMovementComponent* Movement, uint32 Generation, float Height)
+	{
+		Movement->TrackingState.Generation = Generation;
+		Movement->TrackingState.Height = Height;
+		Movement->OnRep_TrackingState();
+	}
 	static void Replay(URoomScaleMovementComponent* Movement, float DeltaTime)
 	{
 		Movement->CharacterOwner->bClientUpdating = true;
@@ -153,8 +165,9 @@ struct FRoomScaleWorld
 		const UClass* PlayerClass = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
 		if (!Test.TestNotNull(TEXT("The player Blueprint loads"), PlayerClass))
 			return false;
-		auto* Template = PlayerClass->GetDefaultObject<AVRPlayer>()->GetMesh();
-		auto* Mesh = Player->GetMesh();
+		auto* Template = PlayerClass->GetDefaultObject<AVRPlayer>()->GetVRBodyMesh();
+		auto* Mesh = Player->GetVRBodyMesh();
+		Mesh->SetHandsRigClass(Template->GetHandsRigClass());
 		Mesh->SetRelativeTransform(Template->GetRelativeTransform());
 		Mesh->SetSkeletalMeshAsset(Template->GetSkeletalMeshAsset());
 		Mesh->SetAnimInstanceClass(Template->GetAnimClass());
@@ -288,15 +301,29 @@ bool FRoomScaleWalkingWristsTest::RunTest(const FString& Parameters)
 	FRoomScaleWorld Scene;
 	if (!Scene.SetUpTrackedWrists(*this))
 		return false;
-	auto* Mesh = Scene.Player->GetMesh();
+	auto* Mesh = Scene.Player->GetVRBodyMesh();
+	const auto* Hands = Scene.Player->FindComponentByClass<UHandsIKHelper>();
 	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
 	const double StartX = Scene.Player->GetActorLocation().X;
 	const FVector InitialMeshOffset = Mesh->GetRelativeLocation();
 	double MaxWristError = 0.;
+	double MaxPhysicalWristError = 0.;
 	double MaxCameraOffset = 0.;
+	double MaxViewSocketError = 0.;
+	double MaxBodyHeightError = 0.;
 	double MaxMeshDrift = 0.;
 	double MinHeadY = TNumericLimits<double>::Max();
 	double MaxHeadY = TNumericLimits<double>::Lowest();
+	int32 MissingBodyFrames = 0;
+	const auto CheckView = [&]
+	{
+		const FVector CameraPosition = Scene.Camera->GetComponentLocation();
+		MaxCameraOffset = FMath::Max(MaxCameraOffset, FVector::Dist2D(CameraPosition, Scene.Player->GetActorLocation()));
+		const FVector ViewPoint = Scene.Player->GetVRViewPoint().SocketTransform.GetLocation();
+		MaxViewSocketError = FMath::Max(MaxViewSocketError, FVector::Dist(CameraPosition, ViewPoint));
+		MaxBodyHeightError = FMath::Max(MaxBodyHeightError, FMath::Abs(CameraPosition.Z - Mesh->GetUncenteredBodyViewLocation().Z));
+		MissingBodyFrames += Mesh->GetBodyPoseFrame() != GFrameCounter;
+	};
 	for (int32 Frame = 0; Frame < 240; ++Frame)
 	{
 		if (Frame >= 60)
@@ -306,27 +333,29 @@ bool FRoomScaleWalkingWristsTest::RunTest(const FString& Parameters)
 		if (Frame < 90)
 			continue;
 		const FVector CapsuleLocation = Scene.Player->GetActorLocation();
-		const double HeadY = Scene.Player->GetVRViewPoint().SocketTransform.GetLocation().Y - CapsuleLocation.Y;
+		const double HeadY = Mesh->GetUncenteredBodyViewLocation().Y - CapsuleLocation.Y;
 		MinHeadY = FMath::Min(MinHeadY, HeadY);
 		MaxHeadY = FMath::Max(MaxHeadY, HeadY);
-		MaxCameraOffset = FMath::Max(MaxCameraOffset, FVector::Dist2D(Scene.Camera->GetComponentLocation(), CapsuleLocation));
+		CheckView();
 		MaxMeshDrift = FMath::Max(MaxMeshDrift, FVector::Dist2D(Mesh->GetRelativeLocation(), InitialMeshOffset));
 		for (bool bLeft : {true, false})
 		{
 			const auto* Controller = bLeft ? Scene.Player->GetLeftMotionController() : Scene.Player->GetRightMotionController();
 			const FVector Expected = Controller->GetRelativeLocation() - Scene.Player->TrackingPose.GetLocation();
-			const FVector Actual = Scene.Camera->GetComponentTransform().InverseTransformPosition(
-				Mesh->GetSocketLocation(bLeft ? TEXT("hand_l") : TEXT("hand_r")));
+			const FVector Wrist = Mesh->GetSocketLocation(bLeft ? TEXT("hand_l") : TEXT("hand_r"));
+			const FVector Actual = Scene.Camera->GetComponentTransform().InverseTransformPosition(Wrist);
 			MaxWristError = FMath::Max(MaxWristError, FMath::Abs(Actual.Y - Expected.Y));
+			const FVector PhysicalTarget = (Hands->GetHandTargetTransform(bLeft) * Mesh->GetComponentTransform()).GetLocation();
+			MaxPhysicalWristError = FMath::Max(MaxPhysicalWristError, FVector::Dist2D(Wrist, PhysicalTarget));
 		}
 	}
 	TestTrue(TEXT("The character walked forward"), Scene.Player->GetActorLocation().X > StartX + 50.);
-	AddInfo(FString::Printf(TEXT("Socket lateral travel: %.3f cm, maximum camera XY offset: %.3f cm, mesh XY drift: %.3f cm, wrist lateral error: %.3f cm"),
-		MaxHeadY - MinHeadY, MaxCameraOffset, MaxMeshDrift, MaxWristError));
-	TestTrue(TEXT("The walking animation swayed the head socket"), MaxHeadY - MinHeadY > 1.);
-	TestTrue(TEXT("The camera stays centered during skeletal head sway"), MaxCameraOffset < 0.02);
+	AddInfo(FString::Printf(TEXT("Body socket lateral travel before correction: %.3f cm, mesh component XY drift: %.3f cm, tracked wrist lateral error: %.3f cm, physical wrist XY error: %.3f cm"),
+		MaxHeadY - MinHeadY, MaxMeshDrift, MaxWristError, MaxPhysicalWristError));
+	TestTrue(TEXT("The walking animation swayed the socket before centering"), MaxHeadY - MinHeadY > 1.);
 	TestTrue(TEXT("The mesh component keeps its authored XY offset during walking"), MaxMeshDrift < 0.02);
 	TestTrue(TEXT("Walking wrists stay within 5 mm of the tracked lateral positions"), MaxWristError < 0.5);
+	TestTrue(TEXT("Walking wrists stay within 5 mm horizontally of the current calibrated physical targets"), MaxPhysicalWristError < 0.5);
 
 	Scene.Movement->StopMovementImmediately();
 	const double StandingViewZ = Scene.Camera->GetComponentLocation().Z;
@@ -335,117 +364,257 @@ bool FRoomScaleWalkingWristsTest::RunTest(const FString& Parameters)
 	{
 		++GFrameCounter;
 		Scene.World->Tick(LEVELTICK_All, 1.f / 90.f);
+		CheckView();
 	}
 	const FVector CrouchedView = Scene.Camera->GetComponentLocation();
 	AddInfo(FString::Printf(TEXT("Camera height dropped %.3f cm on crouch"), StandingViewZ - CrouchedView.Z));
 	TestTrue(TEXT("Crouching lowers the camera through the animated socket"), StandingViewZ - CrouchedView.Z > 20.);
 	TestTrue(TEXT("The crouched camera uses capsule XY and socket height"), CrouchedView.Equals(Scene.GetExpectedCameraLocation(), 0.02));
+
+	Scene.Movement->AddRoomScaleTurn(65.f);
+	++GFrameCounter;
+	Scene.World->Tick(LEVELTICK_All, 1.f / 90.f);
+	CheckView();
+	AddInfo(FString::Printf(TEXT("Maximum camera capsule XY error: %.5f cm, presented socket error: %.5f cm, Body IK height error: %.5f cm"),
+		MaxCameraOffset, MaxViewSocketError, MaxBodyHeightError));
+	TestEqual(TEXT("Body IK produced a height on every measured frame"), MissingBodyFrames, 0);
+	TestTrue(TEXT("The camera stays at capsule XY through walking, crouch and turn"), MaxCameraOffset < 0.02);
+	TestTrue(TEXT("The presented socket matches the camera through walking, crouch and turn"), MaxViewSocketError < 0.02);
+	TestTrue(TEXT("The camera preserves the solved Body IK height"), MaxBodyHeightError < 0.02);
+	const FTransform Capsule = Scene.Player->GetCapsuleComponent()->GetComponentTransform();
+	TestTrue(TEXT("Room-scale turns the camera's capsule basis"), FMath::IsNearlyEqual(Capsule.Rotator().Yaw, 65., 0.02));
+	const FTransform Origin = Scene.Player->GetVROrigin()->GetComponentTransform();
+	const FTransform LeftTarget = Scene.Player->GetLeftMotionController()->GetComponentTransform();
+	const FTransform RightTarget = Scene.Player->GetRightMotionController()->GetComponentTransform();
+	const FTransform SocketBefore = Scene.Player->GetVRViewPoint().SocketTransform;
+	FMinimalViewInfo Centered;
+	Scene.Camera->GetCameraView(1.f / 90.f, Centered);
+	FMinimalViewInfo Reread;
+	Scene.Camera->GetCameraView(1.f / 90.f, Reread);
+	TestTrue(TEXT("Repeated reads present the same centered pose"), Reread.Location.Equals(Centered.Location, 0.02)
+		&& Scene.Player->GetVRViewPoint().SocketTransform.Equals(SocketBefore));
+	TestTrue(TEXT("The centered camera follows headset orientation"),
+		Centered.Rotation.Quaternion().Equals(Origin.TransformRotation(Scene.Player->TrackingPose.GetRotation()), 0.001));
+	TestTrue(TEXT("Camera reads leave capsule, tracking origin and controller targets in place"),
+		Scene.Player->GetActorTransform().Equals(Capsule)
+		&& Scene.Player->GetVROrigin()->GetComponentTransform().Equals(Origin)
+		&& Scene.Player->GetLeftMotionController()->GetComponentTransform().Equals(LeftTarget)
+		&& Scene.Player->GetRightMotionController()->GetComponentTransform().Equals(RightTarget));
+	TestTrue(TEXT("The local crouch input still uses HMD height"), FMath::IsNearlyEqual(Scene.Locomotion->GetHeightValue().Height, 110.f, 0.01f));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUpperIKFrameOrderTest, "VRShooter.Movement.RoomScale.UpperIKFrameOrder",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSimulatedVRCrouchHeightTest, "VRShooter.Movement.RoomScale.SimulatedCrouchHeight",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FUpperIKFrameOrderTest::RunTest(const FString& Parameters)
+bool FSimulatedVRCrouchHeightTest::RunTest(const FString& Parameters)
 {
-	for (const bool bBeforePhysics : {false, true})
+	FRoomScaleWorld Scene;
+	Scene.Player->GetController()->UnPossess();
+	Scene.Player->SetRole(ROLE_SimulatedProxy);
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	FRoomScaleMovementTestAccess::ReceiveTrackingState(Scene.Movement, 1, 170.f);
+	Scene.Locomotion->RefreshAnimationState();
+	TestEqual(TEXT("The first simulated crouch height starts at the received value"), Scene.Locomotion->GetHeightValue().Height, 170.f);
+
+	FRoomScaleMovementTestAccess::ReceiveTrackingState(Scene.Movement, 1, 130.f);
+	float Height = 170.f;
+	bool bMonotonic = true;
+	for (int32 Frame = 0; Frame < 60; ++Frame)
 	{
-		FRoomScaleWorld Scene;
-		if (!Scene.SetUpTrackedWrists(*this))
-			return false;
-		auto* Mesh = Scene.Player->GetMesh();
-		if (bBeforePhysics)
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, 1.f / 60.f);
+		Scene.Locomotion->RefreshAnimationState();
+		const float Next = Scene.Locomotion->GetHeightValue().Height;
+		bMonotonic &= Next <= Height && Next >= 130.f;
+		Height = Next;
+		if (Frame == 0)
 		{
-			Mesh->SetTickGroup(TG_PrePhysics);
-			Mesh->PrimaryComponentTick.EndTickGroup = TG_PrePhysics;
+			TestTrue(TEXT("A new replicated height produces an intermediate animation value"), Height > 130.f && Height < 170.f);
+			Scene.Locomotion->RefreshAnimationState();
+			TestEqual(TEXT("A second update in the same frame preserves the animation value"), Scene.Locomotion->GetHeightValue().Height, Height);
 		}
-		TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
-		for (int32 Frame = 0; Frame < 30; ++Frame)
-		{
-			++GFrameCounter;
-			Scene.World->Tick(LEVELTICK_All, 1.f / 90.f);
-		}
-		const auto Rigs = UControlRig::FindControlRigs(Mesh, UFullBodyControlRig::StaticClass());
-		if (!TestEqual(TEXT("One active full body rig"), Rigs.Num(), 1))
-			return false;
-		auto* Rig = Rigs[0];
-		const FName Fields[] = {TEXT("LeftHandTransform"), TEXT("RightHandTransform")};
-		const FStructProperty* Inputs[] = {FindFProperty<FStructProperty>(Rig->GetClass(), Fields[0]),
-			FindFProperty<FStructProperty>(Rig->GetClass(), Fields[1])};
-		if (!TestNotNull(TEXT("Left rig input"), Inputs[0]) || !TestNotNull(TEXT("Right rig input"), Inputs[1]))
-			return false;
-		UMotionControllerComponent* Controllers[] = {Scene.Player->GetLeftMotionController(), Scene.Player->GetRightMotionController()};
-		FBodyInstance* Bodies[] = {FindObjectChecked<UStaticMeshComponent>(Scene.Player, TEXT("LeftHandSimulated"))->GetBodyInstance(),
-			FindObjectChecked<UStaticMeshComponent>(Scene.Player, TEXT("RightHandSimulated"))->GetBodyInstance()};
-		if (!TestNotNull(TEXT("Left physics body"), Bodies[0]) || !TestNotNull(TEXT("Right physics body"), Bodies[1]))
-			return false;
-		int32 Solves = 0;
-		FVector Targets[2];
-		const FDelegateHandle Handle = Rig->OnPreForwardsSolve_AnyThread().AddLambda([&](UControlRig*, const FName&)
-		{
-			++Solves;
-			for (int32 Hand = 0; Hand < 2; ++Hand)
-				Targets[Hand] = Inputs[Hand]->ContainerPtrToValuePtr<FTransform>(Rig)->GetLocation();
-		});
-		double Previous[2] = {Bodies[0]->GetUnrealWorldTransform().GetLocation().Z, Bodies[1]->GetUnrealWorldTransform().GetLocation().Z};
-		int32 Missing = 0, Extra = 0, Distinct = 0, Stale = 0, Mismatch = 0;
-		int32 Repeated = 0, Skipped = 0;
-		int32 LastSourceFrame[2] = {INDEX_NONE, INDEX_NONE};
-		for (int32 Frame = 0; Frame < 360; ++Frame)
-		{
-			// Move both controllers independently so matching a previous pose is observable.
-			Controllers[0]->SetRelativeLocation(FVector(25., -24., 135. + 8. * FMath::Sin(0.13 * Frame)));
-			Controllers[1]->SetRelativeLocation(FVector(25., 24., 135. + 6. * FMath::Sin(0.19 * Frame)));
-			if (Frame == 120)
-				Scene.Player->Jump();
-			if (Frame == 121)
-				Scene.Player->StopJumping();
-			Solves = 0;
-			++GFrameCounter;
-			const float Delta = Frame < 180 ? 1.f / 90.f : (Frame % 2 ? 1.f / 60.f : 1.f / 120.f);
-			Scene.World->Tick(LEVELTICK_All, Delta);
-			Missing += Solves == 0;
-			Extra += FMath::Max(Solves - 1, 0);
-			for (int32 Hand = 0; Hand < 2; ++Hand)
-			{
-				const double Current = Bodies[Hand]->GetUnrealWorldTransform().GetLocation().Z;
-				if (Solves)
-				{
-					const double Input = Mesh->GetComponentTransform().TransformPosition(Targets[Hand]).Z;
-					const bool bDistinct = FMath::Abs(Current - Previous[Hand]) > 0.01;
-					const bool bMatches = FMath::IsNearlyEqual(Input, Current, 0.001);
-					Distinct += bDistinct;
-					Mismatch += !bMatches;
-					const bool bPrevious = bDistinct && !bMatches && FMath::IsNearlyEqual(Input, Previous[Hand], 0.001);
-					Stale += bPrevious;
-					int32 SourceFrame = INDEX_NONE;
-					if (bDistinct && bMatches)
-						SourceFrame = Frame;
-					else if (bPrevious)
-						SourceFrame = Frame - 1;
-					if (LastSourceFrame[Hand] != INDEX_NONE && SourceFrame != INDEX_NONE)
-					{
-						Repeated += SourceFrame == LastSourceFrame[Hand];
-						Skipped += FMath::Max(0, SourceFrame - LastSourceFrame[Hand] - 1);
-					}
-					LastSourceFrame[Hand] = SourceFrame;
-				}
-				if (!Solves)
-					LastSourceFrame[Hand] = INDEX_NONE;
-				Previous[Hand] = Current;
-			}
-		}
-		Rig->OnPreForwardsSolve_AnyThread().Remove(Handle);
-		AddInfo(FString::Printf(TEXT("%s: 360 frames, missing %d, extra %d, distinguishable hand samples %d/720, current mismatches %d, previous-only matches %d, repeated %d, skipped %d"),
-			bBeforePhysics ? TEXT("Pre-physics positive control") : TEXT("Production order"), Missing, Extra, Distinct, Mismatch, Stale, Repeated, Skipped));
-		TestEqual(TEXT("No missed solves"), Missing, 0);
-		TestEqual(TEXT("No duplicate solves"), Extra, 0);
-		TestTrue(TEXT("Physical hand heights distinguish the frames"), Distinct > 650);
-		if (bBeforePhysics)
-			TestTrue(TEXT("Early evaluation exposes last frame's physics pose"), Stale > 0);
-		else
-			TestEqual(TEXT("Upper IK receives both current physics samples"), Mismatch, 0);
 	}
+	TestTrue(TEXT("Simulated crouch reaches the replicated target without overshoot"), bMonotonic && FMath::IsNearlyEqual(Height, 130.f, 0.01f));
+	TestEqual(TEXT("The unsmoothed movement height remains available"), Scene.Movement->GetTrackingHeight(), 130.f);
+
+	FRoomScaleMovementTestAccess::ReceiveTrackingState(Scene.Movement, 2, 145.f);
+	Scene.Locomotion->RefreshAnimationState();
+	TestEqual(TEXT("The new tracking generation starts at its received height"), Scene.Locomotion->GetHeightValue().Height, 145.f);
+	Scene.Player->SetRole(ROLE_Authority);
+	FRoomScaleMovementTestAccess::ReceiveTrackingState(Scene.Movement, 2, 168.f);
+	Scene.Locomotion->RefreshAnimationState();
+	TestEqual(TEXT("Remote authority uses the current movement height directly"), Scene.Locomotion->GetHeightValue().Height, 168.f);
+	Scene.Player->SetRole(ROLE_SimulatedProxy);
+	FRoomScaleMovementTestAccess::ReceiveTrackingState(Scene.Movement, 2, 152.f);
+	Scene.Locomotion->RefreshAnimationState();
+	TestEqual(TEXT("Reentering the simulated role seeds a fresh crouch height"), Scene.Locomotion->GetHeightValue().Height, 152.f);
+	Scene.Player->SetRole(ROLE_Authority);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSplitBodyRigContractTest, "VRShooter.Movement.RoomScale.SplitBodyRigContract",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSplitBodyRigContractTest::RunTest(const FString& Parameters)
+{
+	const auto CheckRig = [this](const TCHAR* Asset, const TCHAR* PreviousAsset, const UClass* NativeParent, TSet<FName> Expected)
+	{
+		const UClass* RigClass = LoadClass<UControlRig>(nullptr, Asset);
+		if (!TestNotNull(Asset, RigClass))
+			return;
+
+		TestTrue(TEXT("Rig asset has its stage-specific native parent"), RigClass->GetSuperClass() == NativeParent);
+		const FString PreviousClassPath = FString(PreviousAsset) + TEXT("_C");
+		const TSoftClassPtr<UControlRig> SavedClass{FSoftObjectPath(PreviousClassPath)};
+		TestTrue(TEXT("The previous soft rig class reference resolves"), SavedClass.LoadSynchronous() == RigClass);
+		TestTrue(TEXT("The previous soft rig asset reference resolves"), FSoftObjectPath(PreviousAsset).TryLoad() == RigClass->ClassGeneratedBy);
+		TestEqual(TEXT("The previous class import redirects"), FCoreRedirects::GetRedirectedName(
+			ECoreRedirectFlags::Type_Class, FCoreRedirectObjectName(PreviousClassPath)).ToString(), FString(Asset));
+
+		const UControlRig* Rig = RigClass->GetDefaultObject<UControlRig>();
+		for (const FRigVMExternalVariable& Variable : Rig->GetExternalVariables())
+		{
+			TestTrue(*FString::Printf(TEXT("Expected public RigVM variable %s"), *Variable.Name.ToString()),
+				Variable.bIsPublic && Expected.Remove(Variable.Name) == 1);
+		}
+		TestEqual(TEXT("All stage variables are available to RigVM"), Expected.Num(), 0);
+	};
+
+	CheckRig(TEXT("/Game/PlayerAnimation/BPCR_Body.BPCR_Body_C"), TEXT("/Game/PlayerAnimation/BPCR_LowerBody.BPCR_LowerBody"),
+		UBodyControlRig::StaticClass(),
+		{TEXT("bIsInEditor"), TEXT("bEnableControlsDraggingInEditor"), TEXT("OwnerScaleRatio"),
+			TEXT("bUseLegsIK"), TEXT("bUseSpineIK"), TEXT("bUseHeadIK"), TEXT("AimPoint"), TEXT("SpineRotation"),
+			TEXT("LeftFootTransform"), TEXT("RightFootTransform"), TEXT("LeftCalfTransform"), TEXT("RightCalfTransform"),
+			TEXT("RootTransform")});
+	CheckRig(TEXT("/Game/PlayerAnimation/BPCR_Hands.BPCR_Hands_C"), TEXT("/Game/PlayerAnimation/BPCR_UpperBody.BPCR_UpperBody"),
+		UHandsControlRig::StaticClass(),
+		{TEXT("bIsInEditor"), TEXT("bEnableControlsDraggingInEditor"), TEXT("OwnerScaleRatio"),
+			TEXT("bUseHandsIK"), TEXT("bUseClavicleIK"), TEXT("LeftHandTransform"), TEXT("RightHandTransform"),
+			TEXT("LeftClavicleRotation"), TEXT("RightClavicleRotation")});
+
+	FRoomScaleWorld Scene;
+	Scene.World->Tick(LEVELTICK_All, 1.f / 60.f);
+	auto* Body = Scene.Player->FindComponentByClass<UBodyIKHelper>();
+	auto* Hands = Scene.Player->FindComponentByClass<UHandsIKHelper>();
+	auto* Left = FindObjectChecked<UStaticMeshComponent>(Scene.Player, TEXT("LeftHandSimulated"));
+	auto* Right = FindObjectChecked<UStaticMeshComponent>(Scene.Player, TEXT("RightHandSimulated"));
+	FIKParams Params;
+	Params.MeshTransform = Scene.Player->GetMesh()->GetComponentTransform();
+	const FVector Origin = Params.MeshTransform.GetLocation();
+	const FVector Forward = Scene.Player->GetActorForwardVector() * 100.;
+	const FVector Side = Scene.Player->GetActorRightVector() * 100.;
+
+	// Supply distinct tracking and simulated poses before physics, then publish new simulated poses.
+	Scene.Player->GetLeftMotionController()->SetWorldLocation(Origin + Forward - Side);
+	Scene.Player->GetRightMotionController()->SetWorldLocation(Origin + Forward - Side);
+	Left->SetWorldLocation(Origin + Forward + Side);
+	Right->SetWorldLocation(Origin + Forward + Side);
+	const FQuat Spine = Body->CalculateSpineIK(Params.MeshTransform);
+	TestTrue(TEXT("Spine follows the available simulated hands even when tracking is on the opposite side"),
+		Spine.Rotator().Roll < -0.1);
+
+	Left->SetWorldLocation(Origin + Forward - Side);
+	Right->SetWorldLocation(Origin + Forward - Side * 0.5);
+	const FHandsIKData Arms = Hands->CalculateHandsIK(Params);
+	TestTrue(TEXT("Hands IK uses both newly published simulated hand poses"),
+		Arms.LeftHandTransform.Equals(Scene.Player->GetLeftHandSimulatedTransform())
+		&& Arms.RightHandTransform.Equals(Scene.Player->GetRightHandSimulatedTransform()));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHandsIKFrameOrderTest, "VRShooter.Movement.RoomScale.HandsIKFrameOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHandsIKFrameOrderTest::RunTest(const FString& Parameters)
+{
+	FRoomScaleWorld Scene;
+	if (!Scene.SetUpTrackedWrists(*this))
+		return false;
+	auto* Mesh = Scene.Player->GetVRBodyMesh();
+	if (!TestTrue(TEXT("Production VR Blueprint selects a Hands rig"), Mesh->UsesSplitBodyRig()))
+		return false;
+
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	for (int32 Frame = 0; Frame < 30; ++Frame)
+	{
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, 1.f / 90.f);
+	}
+	auto* HandsRig = Mesh->GetHandsRig();
+	if (!TestNotNull(TEXT("The production Hands rig evaluated"), HandsRig))
+		return false;
+
+	const FName Fields[] = {TEXT("LeftHandTransform"), TEXT("RightHandTransform")};
+	const FStructProperty* Inputs[] = {FindFProperty<FStructProperty>(HandsRig->GetClass(), Fields[0]),
+		FindFProperty<FStructProperty>(HandsRig->GetClass(), Fields[1])};
+	if (!TestNotNull(TEXT("Left hand rig input"), Inputs[0]) || !TestNotNull(TEXT("Right hand rig input"), Inputs[1]))
+		return false;
+	UMotionControllerComponent* Controllers[] = {Scene.Player->GetLeftMotionController(), Scene.Player->GetRightMotionController()};
+	FBodyInstance* Bodies[] = {FindObjectChecked<UStaticMeshComponent>(Scene.Player, TEXT("LeftHandSimulated"))->GetBodyInstance(),
+		FindObjectChecked<UStaticMeshComponent>(Scene.Player, TEXT("RightHandSimulated"))->GetBodyInstance()};
+	if (!TestNotNull(TEXT("Left physics body"), Bodies[0]) || !TestNotNull(TEXT("Right physics body"), Bodies[1]))
+		return false;
+	const int32 SpineIndex = Mesh->GetBoneIndex(TEXT("spine_05"));
+	if (!TestTrue(TEXT("Production mesh has the top spine bone"), SpineIndex != INDEX_NONE))
+		return false;
+
+	int32 Solves = 0, OutOfOrder = 0, MissingBody = 0;
+	uint64 PhysicsFrame = MAX_uint64;
+	FVector Targets[2];
+	auto* Physics = Scene.World->GetPhysicsScene();
+	const FDelegateHandle PhysicsHandle = Physics->OnPhysScenePreTick.AddLambda([&](FPhysScene_Chaos*, float)
+	{
+		PhysicsFrame = GFrameCounter;
+		MissingBody += Mesh->GetBodyPoseFrame() != GFrameCounter;
+		OutOfOrder += Solves != 0;
+	});
+	const FDelegateHandle HandsHandle = HandsRig->OnPreForwardsSolve_AnyThread().AddLambda([&](UControlRig*, const FName&)
+	{
+		++Solves;
+		OutOfOrder += PhysicsFrame != GFrameCounter;
+		for (int32 Hand = 0; Hand < 2; ++Hand)
+			Targets[Hand] = Inputs[Hand]->ContainerPtrToValuePtr<FTransform>(HandsRig)->GetLocation();
+	});
+
+	double Previous[2] = {Bodies[0]->GetUnrealWorldTransform().GetLocation().Z, Bodies[1]->GetUnrealWorldTransform().GetLocation().Z};
+	int32 Missing = 0, Extra = 0, Distinct = 0, Mismatch = 0, SpineChanges = 0;
+	for (int32 Frame = 0; Frame < 360; ++Frame)
+	{
+		Controllers[0]->SetRelativeLocation(FVector(25., -24., 135. + 8. * FMath::Sin(0.13 * Frame)));
+		Controllers[1]->SetRelativeLocation(FVector(25., 24., 135. + 6. * FMath::Sin(0.19 * Frame)));
+		if (Frame == 120)
+			Scene.Player->Jump();
+		if (Frame == 121)
+			Scene.Player->StopJumping();
+		Solves = 0;
+		++GFrameCounter;
+		const float Delta = Frame < 180 ? 1.f / 90.f : (Frame % 2 ? 1.f / 60.f : 1.f / 120.f);
+		Scene.World->Tick(LEVELTICK_All, Delta);
+		Missing += Solves == 0;
+		Extra += FMath::Max(Solves - 1, 0);
+		SpineChanges += !Mesh->GetComponentSpaceTransforms()[SpineIndex].Equals(Mesh->GetBodySpineTransform(), 0.001);
+		for (int32 Hand = 0; Hand < 2; ++Hand)
+		{
+			const double Current = Bodies[Hand]->GetUnrealWorldTransform().GetLocation().Z;
+			Distinct += FMath::Abs(Current - Previous[Hand]) > 0.01;
+			if (Solves)
+			{
+				const double Input = Mesh->GetComponentTransform().TransformPosition(Targets[Hand]).Z;
+				Mismatch += !FMath::IsNearlyEqual(Input, Current, 0.001);
+			}
+			Previous[Hand] = Current;
+		}
+	}
+	HandsRig->OnPreForwardsSolve_AnyThread().Remove(HandsHandle);
+	Physics->OnPhysScenePreTick.Remove(PhysicsHandle);
+	TestEqual(TEXT("The Body pose and origin alignment precede hand physics"), MissingBody, 0);
+	TestEqual(TEXT("Hands solve follows the physics start"), OutOfOrder, 0);
+	TestEqual(TEXT("No missed Hands solves"), Missing, 0);
+	TestEqual(TEXT("No duplicate Hands solves"), Extra, 0);
+	TestTrue(TEXT("Physical hand heights distinguish the frames"), Distinct > 650);
+	TestEqual(TEXT("Hands IK receives both current physics samples"), Mismatch, 0);
+	TestEqual(TEXT("Hands IK preserves the solved spine"), SpineChanges, 0);
 	return true;
 }
 
@@ -457,7 +626,9 @@ bool FRoomScaleVerticalWristsTest::RunTest(const FString& Parameters)
 	FRoomScaleWorld Scene;
 	if (!Scene.SetUpTrackedWrists(*this))
 		return false;
-	auto* Mesh = Scene.Player->GetMesh();
+	auto* Mesh = Scene.Player->GetVRBodyMesh();
+	if (!TestTrue(TEXT("Production VR Blueprint selects a Hands rig"), Mesh->UsesSplitBodyRig()))
+		return false;
 	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
 	for (int32 Frame = 0; Frame < 90; ++Frame)
 	{
@@ -474,14 +645,15 @@ bool FRoomScaleVerticalWristsTest::RunTest(const FString& Parameters)
 		double MaxWristZError = 0.;
 		double MaxBodyTargetError = 0.;
 		double MaxWristBodyError = 0.;
-		double MaxOriginCorrection = 0.;
+		double MaxPrePhysicsTargetError = 0.;
+		double MaxWristErrorChange = 0.;
+		double PreviousWristError[2] = {};
 		double MinIK = Scene.Player->GetIKOffset();
 		double MaxIK = MinIK;
 		if (bJump)
 			Scene.Player->Jump();
 		for (int32 Frame = 0; Frame < 180; ++Frame)
 		{
-			const double OriginZ = Scene.Player->GetVROrigin()->GetRelativeLocation().Z;
 			if (!bJump)
 				Scene.Player->AddMovementInput(FVector::ForwardVector);
 			++GFrameCounter;
@@ -495,24 +667,31 @@ bool FRoomScaleVerticalWristsTest::RunTest(const FString& Parameters)
 				const double ExpectedZ = Scene.Camera->GetComponentLocation().Z + Hand->GetRelativeLocation().Z - Scene.Player->TrackingPose.GetLocation().Z;
 				const double WristZ = Mesh->GetSocketLocation(bLeft ? TEXT("hand_l") : TEXT("hand_r")).Z;
 				const double BodyZ = FindObjectChecked<UStaticMeshComponent>(Scene.Player, bLeft ? TEXT("LeftHandSimulated") : TEXT("RightHandSimulated"))->GetComponentLocation().Z;
-				const double Rebase = Scene.Player->GetVROrigin()->GetRelativeLocation().Z - OriginZ;
-				MaxOriginCorrection = FMath::Max(MaxOriginCorrection, FMath::Abs(Rebase));
-				MaxBodyTargetError = FMath::Max(MaxBodyTargetError, FMath::Abs(BodyZ + Rebase - ExpectedZ));
+				const double PhysicsTargetZ = Mesh->GetHandTargetZ(bLeft);
+				MaxPrePhysicsTargetError = FMath::Max(MaxPrePhysicsTargetError, FMath::Abs(PhysicsTargetZ - ExpectedZ));
+				MaxBodyTargetError = FMath::Max(MaxBodyTargetError, FMath::Abs(BodyZ - PhysicsTargetZ));
 				MaxWristBodyError = FMath::Max(MaxWristBodyError, FMath::Abs(BodyZ - WristZ));
-				MaxWristZError = FMath::Max(MaxWristZError, FMath::Abs(WristZ - ExpectedZ));
+				const double WristError = WristZ - ExpectedZ;
+				const int32 HandIndex = bLeft ? 0 : 1;
+				if (Frame > 0)
+					MaxWristErrorChange = FMath::Max(MaxWristErrorChange, FMath::Abs(WristError - PreviousWristError[HandIndex]));
+				PreviousWristError[HandIndex] = WristError;
+				MaxWristZError = FMath::Max(MaxWristZError, FMath::Abs(WristError));
 				MaxTargetZError = FMath::Max(MaxTargetZError, FMath::Abs(Hand->GetComponentLocation().Z - ExpectedZ));
 			}
 		}
 		if (bJump)
 			Scene.Player->StopJumping();
 		const FString Phase = bJump ? TEXT("Jump") : TEXT("Step");
-		AddInfo(FString::Printf(TEXT("%s: rise %.3f, lower IK range %.3f, maximum controller/wrist height error %.3f / %.3f cm"),
+		AddInfo(FString::Printf(TEXT("%s: rise %.3f, leg IK range %.3f, maximum controller/wrist height error %.3f / %.3f cm"),
 			*Phase, PeakRise, MaxIK - MinIK, MaxTargetZError, MaxWristZError));
-		AddInfo(FString::Printf(TEXT("Pre physics target residual %.3f; bone-body %.3f; post origin rebase %.3f"), MaxBodyTargetError, MaxWristBodyError, MaxOriginCorrection));
+		AddInfo(FString::Printf(TEXT("Pre-physics target error %.3f; body-target %.3f; wrist-body %.3f; peak one-frame wrist error change %.3f cm"),
+			MaxPrePhysicsTargetError, MaxBodyTargetError, MaxWristBodyError, MaxWristErrorChange));
 		TestTrue(Phase + TEXT(" raised the capsule"), PeakRise > (bJump ? 30. : 20.));
 		TestTrue(Phase + TEXT(" ended back on the floor"), Scene.Movement->IsMovingOnGround() && FMath::Abs(Scene.Player->GetActorLocation().Z - StartZ) < 1.);
-		TestTrue(Phase + TEXT(" exercised lower IK"), MaxIK - MinIK > 1.);
+		TestTrue(Phase + TEXT(" exercised leg IK"), MaxIK - MinIK > 1.);
 		TestTrue(Phase + TEXT(" keeps the controller targets at tracked height"), MaxTargetZError < 0.02);
+		TestTrue(Phase + TEXT(" aligns the physical targets before Chaos"), MaxPrePhysicsTargetError < 0.02);
 		TestTrue(Phase + TEXT(" keeps the wrists within 5 mm of tracked height"), MaxWristZError < 0.5);
 	}
 	return true;
@@ -696,7 +875,8 @@ bool FRoomScaleBlueprintTest::RunTest(const FString& Parameters)
 	TInlineComponentArray<USkeletalMeshComponent*> Meshes(Player);
 	TestEqual(TEXT("The legacy body component is removed"), Meshes.Num(), 1);
 	USkeletalMeshComponent* Mesh = Player->GetMesh();
-	TestEqual(TEXT("The saved body evaluates after hand physics"), Mesh->PrimaryComponentTick.TickGroup.GetValue(), TG_PostPhysics);
+	TestEqual(TEXT("The saved body evaluates locomotion in the configured phase"), Mesh->PrimaryComponentTick.TickGroup.GetValue(),
+		Player->GetVRBodyMesh()->UsesSplitBodyRig() ? TG_PrePhysics : TG_PostPhysics);
 	TestTrue(TEXT("The saved tracking origin starts at capsule floor height"), FMath::IsNearlyEqual(
 		Player->GetVROrigin()->GetRelativeLocation().Z, -Player->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), 0.01));
 	TestTrue(TEXT("Body is directly attached to the capsule"), Mesh->GetAttachParent() == Player->GetCapsuleComponent());
@@ -734,7 +914,9 @@ bool FRoomScaleBlueprintTest::RunTest(const FString& Parameters)
 	Player->GetCamera()->GetCameraView(0.1f, View);
 	const FVRControllableSocketTransform Socket = Player->GetVRViewPoint();
 	TestTrue(TEXT("Real skeletal VRViewPoint exists"), Socket.bIsSocketFound);
-	TestTrue(TEXT("Real Blueprint camera follows capsule XY and skeletal socket height"),
+	TestNull(TEXT("The saved Blueprint camera has no horizontal offset property"),
+		FindFProperty<FProperty>(Player->GetCamera()->GetClass(), TEXT("CapsuleXYOffset")));
+	TestTrue(TEXT("Real Blueprint camera uses capsule XY and skeletal socket height before the first Body solve"),
 		FVector::Dist2D(View.Location, Player->GetActorLocation()) < 0.01
 		&& FMath::IsNearlyEqual(View.Location.Z, Socket.SocketTransform.GetLocation().Z, 0.01));
 	Prediction->MeshTranslationOffset = FVector::ZeroVector;
@@ -758,7 +940,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBodyMeshIKTest, "VRShooter.Movement.BodyMesh.I
 bool FBodyMeshIKTest::RunTest(const FString& Parameters)
 {
 	FRoomScaleWorld Scene;
-	auto* IK = Scene.Player->FindComponentByClass<ULowerBodyIKHelper>();
+	auto* IK = Scene.Player->FindComponentByClass<UBodyIKHelper>();
 	FBoolProperty* Interpolation = FindFProperty<FBoolProperty>(IK->GetClass(), TEXT("bInterpolate"));
 	if (!TestNotNull(TEXT("IK interpolation setting exists"), Interpolation))
 		return false;
@@ -769,10 +951,10 @@ bool FBodyMeshIKTest::RunTest(const FString& Parameters)
 	Params.RightFoot.FootLocalTransform.SetLocation(FVector(0., 10., 15.));
 	Params.LeftFoot.FootWorldTransform = Params.LeftFoot.FootLocalTransform * Params.MeshTransform;
 	Params.RightFoot.FootWorldTransform = Params.RightFoot.FootLocalTransform * Params.MeshTransform;
-	const FLowerIKData Before = IK->CalculateLowerBodyIK(Params);
+	const FLegsIKData Before = IK->CalculateLegsIK(Params);
 	Scene.Player->SetActorLocation(Scene.Player->GetActorLocation() + FVector(0., 0., 100.));
 	// A correction can move the capsule while smoothing holds the visible mesh in place.
-	const FLowerIKData After = IK->CalculateLowerBodyIK(Params);
+	const FLegsIKData After = IK->CalculateLegsIK(Params);
 	TestTrue(TEXT("Capsule correction does not change feet in the held visual frame"),
 		Before.LeftFootTransform.Equals(After.LeftFootTransform, 0.01) && Before.RightFootTransform.Equals(After.RightFootTransform, 0.01));
 	TestTrue(TEXT("Pelvis height is computed in the smoothed mesh frame"),
@@ -1002,7 +1184,7 @@ bool FXRRecenterContinuityTest::RunTest(const FString& Parameters)
 	Scene.Tick();
 	const FTransform ActorBefore = Scene.Player->GetActorTransform();
 	const FTransform WorldHeadBefore = Scene.Player->TrackingPose * Scene.Player->GetVROrigin()->GetComponentTransform();
-	const float HeightBefore = Scene.Player->GetHeightValue().Height;
+	const float HeightBefore = Scene.Locomotion->GetHeightValue().Height;
 	const uint32 Generation = Scene.Movement->GetTrackingGeneration();
 	auto* Prediction = Scene.Movement->GetPredictionData_Client_Character();
 	Prediction->SavedMoves.Add(Prediction->AllocateNewMove());
@@ -1028,7 +1210,7 @@ bool FXRRecenterContinuityTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Recenter preserves capsule position and yaw"), Scene.Player->GetActorTransform().Equals(ActorBefore, 0.02));
 		TestTrue(TEXT("Recenter preserves the world-space HMD pose"), (Scene.Player->TrackingPose * Scene.Player->GetVROrigin()->GetComponentTransform()).Equals(WorldHeadBefore, 0.02));
 		TestTrue(TEXT("The same origin compensation preserves hand targets"), Controllers[0]->GetComponentTransform().Equals(HandBefore, 0.02));
-		TestTrue(TEXT("Vertical origin changes do not change body height"), FMath::IsNearlyEqual(Scene.Player->GetHeightValue().Height, HeightBefore, 0.001f));
+		TestTrue(TEXT("Vertical origin changes do not change body height"), FMath::IsNearlyEqual(Scene.Locomotion->GetHeightValue().Height, HeightBefore, 0.001f));
 		TestTrue(TEXT("Recenter does not create physical movement velocity"), Scene.Movement->GetRoomScaleVelocity().IsNearlyZero(0.01));
 		TestEqual(TEXT("The network stream generation stays unchanged"), Scene.Movement->GetTrackingGeneration(), Generation);
 		TestEqual(TEXT("Saved prediction moves survive recenter"), Prediction->SavedMoves.Num(), 1);
@@ -1041,7 +1223,7 @@ bool FXRRecenterContinuityTest::RunTest(const FString& Parameters)
 	CmCumulative.ScaleTranslation(100.f);
 	Scene.MoveTracking(CmCumulative.InverseTransformVector(PhysicalDelta));
 	TestTrue(TEXT("Real movement after recenter still reaches the capsule"), (Scene.Player->GetActorLocation() - ActorBefore.GetLocation()).Equals(FVector(4., -6., 0.), 0.03));
-	TestTrue(TEXT("Real crouching after recenter changes height"), FMath::IsNearlyEqual(Scene.Player->GetHeightValue().Height, HeightBefore - 10.f, 0.01f));
+	TestTrue(TEXT("Real crouching after recenter changes animation height"), FMath::IsNearlyEqual(Scene.Locomotion->GetHeightValue().Height, HeightBefore - 10.f, 0.01f));
 	return true;
 }
 
@@ -1066,7 +1248,7 @@ bool FXRRecenterLossTest::RunTest(const FString& Parameters)
 	++Recenter->Snapshot.Revision;
 	Scene.Tick();
 	TestTrue(TEXT("Held HMD pose is rebased even while raw tracking is invalid"), (Scene.Player->GetHMDTransform() * Scene.Player->GetVROrigin()->GetComponentTransform()).Equals(HeadBefore, 0.001));
-	TestTrue(TEXT("Held height survives a valid recenter during tracking loss"), FMath::IsNearlyEqual(Scene.Player->GetHeightValue().Height, 170.f, 0.001f));
+	TestTrue(TEXT("Held crouch height survives a valid recenter during tracking loss"), FMath::IsNearlyEqual(Scene.Locomotion->GetHeightValue().Height, 170.f, 0.001f));
 	TestFalse(TEXT("Tracking loss disables render late update"), Recenter->GetRenderState()->bSafe.Load());
 	Scene.Player->bTrackingValid = true;
 	Scene.Tick();

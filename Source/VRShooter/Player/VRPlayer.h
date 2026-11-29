@@ -21,6 +21,7 @@ class UCapsuleComponent;
 class UHandSlot;
 class UInteractionUIComponent;
 class UInventoryInteractionUIComponent;
+class UVRBodyMeshComponent;
 
 struct FInputActionValue;
 
@@ -102,6 +103,9 @@ public:
 	USceneComponent* GetMotionControllerRoot() const override { return MotionControllerRoot; };
 
 	FVRControllableSocketTransform GetVRViewPoint() override;
+	FName GetVRViewSocketName() const { return VRViewSocketName; }
+	UVRBodyMeshComponent* GetVRBodyMesh() const;
+	double GetHandPhysicsTargetZ(bool bLeft) const;
 	virtual void AddActorWorldRotation(FRotator Input) override { Super::AddActorWorldRotation(Input);};
 	virtual void AddActorWorldOffset(FVector Offset) override { Super::AddActorWorldOffset(Offset, true); };
 	virtual FTransform GetActorTransform() const override { return Super::GetActorTransform(); }
@@ -123,7 +127,7 @@ public:
 	// ILocomotionCompatible interface override ---------
 	virtual FLocomotionHeightValue GetHeightValue() const override;
 
-	// IUpperIKCompatible interface -------------------------------------
+	// IHandsIKCompatible interface -------------------------------------
 	virtual FTransform GetLeftHandSimulatedTransform() const override;
 	virtual FTransform GetRightHandSimulatedTransform() const override;
 

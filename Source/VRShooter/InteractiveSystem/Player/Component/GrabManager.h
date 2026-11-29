@@ -10,6 +10,7 @@
 #include "GrabManager.generated.h"
 
 class IInteractableMasterPoint;
+class UHandSlot;
 
 UCLASS( ClassGroup=(Custom), meta=(BlueprintSpawnableComponent) )
 class VRSHOOTER_API UGrabManager : public UActorComponent
@@ -21,7 +22,8 @@ public:
 
 	void Grab(InteractablePointHand Hand);
 	void Release(InteractablePointHand Hand);
-	void ActionInput(InteractablePointHand Hand, bool bHeld);
+	void ActionInput(InteractablePointHand Hand, bool bHeld, float Pressure = 1.f);
+	UHandSlot* FindHandSlot(InteractablePointHand Hand) const;
 	void ReloadAction(InteractablePointHand Hand);
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 

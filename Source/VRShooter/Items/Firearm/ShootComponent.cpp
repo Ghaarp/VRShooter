@@ -225,7 +225,25 @@ void UShootComponent::ExecuteShot(const FItemActionArgs& Args)
 	PlayShot(Args);
 }
 
-void UShootComponent::PlayShot(const FItemActionArgs& Args)
+bool UShootComponent::ConfirmMechanismShot(FItemActionArgs& Args)
+{
+	if (!GetOwner()->HasAuthority())
+		return false;
+	BuildShotArgs(Args);
+	if (!Args.bHasEndpoint)
+		return false;
+	++VirtualShots;
+	ApplyShotImpacts();
+	GetOwner()->ForceNetUpdate();
+	return true;
+}
+
+void UShootComponent::PlayMechanismShot(const FItemActionArgs& Args)
+{
+	PlayShot(Args, false);
+}
+
+void UShootComponent::PlayShot(const FItemActionArgs& Args, bool bCycle)
 {
 	TArray<FVector> Endpoints;
 	if (Args.bHasEndpoint)
@@ -236,8 +254,9 @@ void UShootComponent::PlayShot(const FItemActionArgs& Args)
 			Endpoints.Add(Endpoint);
 	}
 	auto* Firearm = GetOwner<AFirearm>();
-	if (FireMode != EFireMode::Single)
+	if (bCycle && FireMode != EFireMode::Single)
 		Firearm->StartAutomaticStroke(0.f);
+	Firearm->ScheduleShotSmoke();
 	Firearm->Shot(Endpoints);
 }
 

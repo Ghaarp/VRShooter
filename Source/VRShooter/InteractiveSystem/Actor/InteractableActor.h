@@ -69,6 +69,7 @@ public:
 	/** Local Trigger sample. The item decides when to execute an action. */
 	UFUNCTION(BlueprintNativeEvent, Category = "Interaction")
 	void ActionInput(const FItemActionInput& Input);
+	virtual bool UsesAnalogPrimaryAction() const { return false; }
 	virtual void ActionInput_Implementation(const FItemActionInput& Input);
 	virtual void OnActionInputReleased(UInteractionPoint* Point, uint32 AttachmentId) {}
 

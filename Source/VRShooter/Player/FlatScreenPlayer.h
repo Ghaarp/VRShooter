@@ -15,7 +15,7 @@ class VRSHOOTER_API AFlatScreenPlayer : public ABasicPlayer
 public:
 	AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
-	virtual bool IsUpperBodyIKEnabled() const override { return false; }
+	virtual bool IsTrackedIKEnabled() const override { return false; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")

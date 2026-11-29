@@ -15,6 +15,7 @@
 #include "DrawDebugHelpers.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
+#include "Player/Component/VRController/VRControllerComponent.h"
 
 // Sets default values for this component's properties
 ULocomotionComponent::ULocomotionComponent()
@@ -84,6 +85,10 @@ void ULocomotionComponent::Walk(const FInputActionValue& Value)
 		return;
 
 	FVector2D MovementVector = Value.Get<FVector2D>();
+	if (MovementVector.Y < 0.f)
+		if (const auto* VRInput = GetOwner()->FindComponentByClass<UVRControllerComponent>(); VRInput
+			&& VRInput->IsUsingHammerStick(InteractablePointHand::Left))
+			MovementVector.Y = 0.f;
 
 	FVector ForwardVector = CameraComponent->GetForwardVector();
 	FVector RightVector = CameraComponent->GetRightVector();
@@ -308,6 +313,30 @@ void ULocomotionComponent::UpdateHeight()
 		return;
 
 	FLocomotionHeightValue Value = Owner->GetHeightValue();
+	const auto* RoomScale = Value.bIsVR && GetOwnerRole() == ROLE_SimulatedProxy
+		? Cast<URoomScaleMovementComponent>(OwnerMovement) : nullptr;
+	if (RoomScale)
+	{
+		const uint32 Generation = RoomScale->GetTrackingGeneration();
+		const bool bSameGeneration = SimulatedCrouchGeneration.IsSet() && *SimulatedCrouchGeneration == Generation;
+		if (bSameGeneration && SimulatedCrouchFrame == GFrameCounter)
+			return;
+
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (bSameGeneration)
+		{
+			constexpr double CrouchResponseTime = 0.08;
+			const double Elapsed = FMath::Max(0., Now - SimulatedCrouchTime);
+			const double Alpha = 1. - FMath::Exp(-Elapsed / CrouchResponseTime);
+			Value.Height = FMath::Lerp(PrecalculatedHeightValue.Height, Value.Height, Alpha);
+		}
+		SimulatedCrouchGeneration = Generation;
+		SimulatedCrouchFrame = GFrameCounter;
+		SimulatedCrouchTime = Now;
+	}
+	else
+		SimulatedCrouchGeneration.Reset();
+
 	PrecalculatedHeightValue = { Value.bIsVR, Value.Height, Value.CrouchDelta };
 }
 

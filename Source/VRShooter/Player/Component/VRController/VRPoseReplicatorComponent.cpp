@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "MotionControllerComponent.h"
 #include "Player/VRPlayer.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
@@ -437,6 +438,14 @@ void UVRPoseReplicatorComponent::TickComponent(float DeltaTime, ELevelTick TickT
 		PrepareForAnimation();
 		return;
 	}
+	if (!Player->GetVRBodyMesh()->UsesSplitBodyRig())
+		SendLocalPose();
+}
+
+void UVRPoseReplicatorComponent::SendLocalPose()
+{
+	if (!Player.IsValid() || !Player->IsLocallyControlled())
+		return;
 	const double Now = FPlatformTime::Seconds();
 	if (Now < NextSendTime)
 		return;

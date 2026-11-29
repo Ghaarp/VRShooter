@@ -84,9 +84,11 @@ public:
 
 	// Also called before CMC's inline animation update. Never advances smoothing twice at the same world time.
 	void PrepareForAnimation();
+	void SendLocalPose();
 	bool HasRemotePose() const;
 	bool TryGetRemoteHMDTransform(FTransform& Transform) const;
 	bool IsRemoteHMDTracked() const;
+	FTransform GetPresentationCapsuleTransform() const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -124,7 +126,6 @@ private:
 	bool CaptureLocalPose(FVRPoseSnapshot& Pose) const;
 	bool AcceptPose(const FVRPoseSnapshot& Pose, bool bRateLimit);
 	void ApplyRemotePose();
-	FTransform GetPresentationCapsuleTransform() const;
 	static bool IsNewerTimeStamp(uint32 Candidate, uint32 Previous);
 	static FVRPoseSnapshot InterpolatePose(const FVRPoseSnapshot& Current, const FVRPoseSnapshot& Target, float Alpha);
 	static void HoldUntrackedDevices(FVRPoseSnapshot& Pose, const FVRPoseSnapshot& Previous);

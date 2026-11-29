@@ -16,6 +16,7 @@ public:
 	virtual void PostInitializeComponents() override;
 	virtual void ReloadAction_Implementation() override;
 	UMagazineWell* GetMagazineWell() const { return ResolvedMagazineWell; }
+	virtual UItemSlot* GetReadyRechargeMount() const override;
 
 	UFUNCTION(BlueprintPure, Category = "Rifle|Bolt")
 	float GetBoltTravel() const { return BoltTravel; }

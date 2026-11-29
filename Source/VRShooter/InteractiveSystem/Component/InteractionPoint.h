@@ -11,6 +11,7 @@
 class UInteractionPointSocket;
 class UItemSlot;
 class AInteractableActor;
+class URechargeSlot;
 
 // Local physical connection, independent of replicated reservation/confirmation.
 struct FInteractionConnectionState
@@ -97,12 +98,14 @@ public:
 
 private:
 	friend class AInteractableActor;
+	friend class URechargeSlot;
 
 	void SetConnection(IInteractableMasterPoint* MasterPoint);
 	void ReleaseConnection();
 	void ValidateConnection();
 	void RefreshGripOwners(AInteractableActor* BindingActor);
 	FInteractionConnectionState ConnectionState;
+	FSimpleDelegate RechargeWeldConfirmed;
 
 	// Keep the resolved grip frame through actor-side DetachAll during attachment.
 	TWeakObjectPtr<UInteractionPointSocket> AttachmentSocket;
