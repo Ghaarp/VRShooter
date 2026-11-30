@@ -37,6 +37,7 @@ class VRSHOOTER_API ILocomotionAnimCompatible
 public:
 
 	virtual void InitOwner() PURE_VIRTUAL(ILocomotionAnimCompatible::InitOwner, );
+	virtual bool IsInVRMode() const { return false; }
 	virtual float GetCameraPitch() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetCameraPitch, return 0.f;);
 	virtual float GetMaxWalkingSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetMaxWalkingSpeed, return 0.f;);
 	virtual float GetMaxRunningSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetMaxRunningSpeed, return 0.f;);

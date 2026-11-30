@@ -125,6 +125,7 @@ public:
 	virtual float GetIKOffset() const { return IKOffset; };
 	
 	// ILocomotionCompatible interface override ---------
+	virtual bool IsInVRMode() const override { return true; }
 	virtual FLocomotionHeightValue GetHeightValue() const override;
 
 	// IHandsIKCompatible interface -------------------------------------

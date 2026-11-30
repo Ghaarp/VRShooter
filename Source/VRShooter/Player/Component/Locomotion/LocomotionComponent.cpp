@@ -282,6 +282,12 @@ void ULocomotionComponent::InitOwner()
 	CapsuleComponent = Owner->GetCapsuleComponent();
 }
 
+bool ULocomotionComponent::IsInVRMode() const
+{
+	const ILocomotionCompatible* LocomotionOwner = GetOwner<ILocomotionCompatible>();
+	return LocomotionOwner && LocomotionOwner->IsInVRMode();
+}
+
 float ULocomotionComponent::GetMaxWalkingSpeed() const
 {
 	return Owner.GetInterface() ? Owner->GetMaxWalkingSpeed() : 0.f;

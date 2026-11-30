@@ -6,6 +6,7 @@
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -14,7 +15,65 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 #include "UObject/UnrealType.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLocomotionVRModeTest, "VRShooter.Player.Locomotion.VRMode",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLocomotionVRModeTest::RunTest(const FString& Parameters)
+{
+	UClass* AnimClass = LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_Locomotion.ABP_Locomotion_C"));
+	UClass* FlatClass = LoadClass<AFlatScreenPlayer>(nullptr, TEXT("/Game/Player/BP_FlatScreenPlayer.BP_FlatScreenPlayer_C"));
+	UClass* VRClass = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
+	if (!TestNotNull(TEXT("Locomotion AnimBP loads"), AnimClass)
+		|| !TestNotNull(TEXT("Desktop Blueprint loads"), FlatClass)
+		|| !TestNotNull(TEXT("VR Blueprint loads"), VRClass))
+		return false;
+
+	const FName ModeName(TEXT("bIsInVRMode"));
+	const FBoolProperty* Mode = FindFProperty<FBoolProperty>(AnimClass, ModeName);
+	const UBlueprint* AnimBlueprint = Cast<UBlueprint>(AnimClass->ClassGeneratedBy);
+	if (!TestNotNull(TEXT("AnimBP inherits the Boolean mode"), Mode)
+		|| !TestNotNull(TEXT("Locomotion Blueprint asset is available"), AnimBlueprint))
+		return false;
+
+	TSet<FName> VisibleVariables;
+	FBlueprintEditorUtils::GetClassVariableList(AnimBlueprint, VisibleVariables);
+	TestTrue(TEXT("Mode is visible to animation graph authors"), VisibleVariables.Contains(ModeName));
+	TestTrue(TEXT("Blueprint mode is read-only"), Mode->HasAnyPropertyFlags(CPF_BlueprintReadOnly));
+
+	const auto Settings = UWorld::InitializationValues().CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass()),
+		nullptr, true, ERHIFeatureLevel::Num, &Settings);
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+
+	const auto CheckMode = [&](UClass* PlayerClass, const FVector& Location, bool bExpected)
+	{
+		ABasicPlayer* Player = World->SpawnActor<ABasicPlayer>(PlayerClass, Location, FRotator::ZeroRotator);
+		if (!TestNotNull(TEXT("Player spawned"), Player))
+			return;
+
+		TestFalse(TEXT("Player has yet to begin play"), Player->HasActorBegunPlay());
+		const UAnimInstance* Animation = Player->GetMesh()->GetAnimInstance();
+		if (TestNotNull(TEXT("Spawn initialized an AnimInstance"), Animation) && TestTrue(TEXT("Player uses the shared AnimBP"), Animation->IsA(AnimClass)))
+			TestEqual(TEXT("Unpossessed player's mode is set at initialization"), Mode->GetPropertyValue_InContainer(Animation), bExpected);
+	};
+	CheckMode(FlatClass, FVector::ZeroVector, false);
+	CheckMode(VRClass, FVector(500.f, 0.f, 0.f), true);
+
+	USkeletalMeshComponent* OwnerlessMesh = NewObject<USkeletalMeshComponent>();
+	ULocomotionAnimation* OwnerlessAnimation = NewObject<ULocomotionAnimation>(OwnerlessMesh, AnimClass);
+	TestFalse(TEXT("Mode defaults to false"), Mode->GetPropertyValue_InContainer(OwnerlessAnimation));
+	Mode->SetPropertyValue_InContainer(OwnerlessAnimation, true);
+	OwnerlessAnimation->NativeInitializeAnimation();
+	TestFalse(TEXT("Initialization without an owner clears the previous mode"), Mode->GetPropertyValue_InContainer(OwnerlessAnimation));
+
+	World->DestroyWorld(false);
+	GEngine->DestroyWorldContext(World);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlatScreenPlayerRuntimeTest, "VRShooter.Player.FlatScreen.Runtime",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

@@ -87,7 +87,7 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 
 	for (FIKData* Leg : LegsIKData)
 	{
-		Leg->bIsTraced = TryMakeTrace(MeshLocation, *Leg, -1.f);
+		Leg->bIsTraced = TryMakeTrace(MeshLocation, *Leg, Leg == &Right ? 1.f : -1.f);
 		Leg->Offset = CalculateTracedOffset(*Leg);
 	}
 
@@ -180,16 +180,16 @@ bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float Fo
 	if (bDrawDebug)
 	{
 		// Control Rig evaluates on animation workers; line batch buffers belong to the game thread.
-		auto DrawTrace = [World = TWeakObjectPtr<UWorld>(GetWorld()), TraceStart, TraceEnd, MeshLocation,
+		auto DrawTrace = [World = TWeakObjectPtr<UWorld>(GetWorld()), TraceStart, TraceEnd, BoxRotation,
+			BoxExtent = Shape.GetBox(), BoxCenter = bHit ? Result.Location : TraceEnd,
 			bHit, ImpactPoint = Result.ImpactPoint]()
 		{
 			if (UWorld* DebugWorld = World.Get(); DebugWorld && !DebugWorld->bIsTearingDown)
 			{
-				DrawDebugBox(DebugWorld, TraceStart, FVector(2, 2, 2), FColor::Green, false, 0.05f, -100, 0.1f);
-				DrawDebugBox(DebugWorld, TraceEnd, FVector(2, 2, 2), FColor::Green, false, 0.05f, -100, 0.1f);
-				DrawDebugBox(DebugWorld, MeshLocation, FVector(2, 2, 2), FColor::Blue, false, 0.05f, -100, 0.1f);
+				DrawDebugLine(DebugWorld, TraceStart, TraceEnd, FColor::Yellow, false, 0.05f, 0, 0.25f);
+				DrawDebugBox(DebugWorld, BoxCenter, BoxExtent, BoxRotation, FColor::Yellow, false, 0.05f, 0, 0.25f);
 				if (bHit)
-					DrawDebugBox(DebugWorld, ImpactPoint, FVector(1, 1, 1), FColor::Orange, false, 0.05f, -100, 0.1f);
+					DrawDebugPoint(DebugWorld, ImpactPoint, 8.f, FColor::Orange, false, 0.05f);
 			}
 		};
 		if (IsInGameThread())

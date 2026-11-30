@@ -35,6 +35,7 @@ public:
 
 	// ILocomotionAnimCompatible interface ----------------------------------------
 	virtual void InitOwner() override;
+	virtual bool IsInVRMode() const override;
 	virtual float GetCameraPitch() const override;
 	virtual float GetMaxWalkingSpeed() const override;
 	virtual float GetMaxRunningSpeed() const override;

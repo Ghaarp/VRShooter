@@ -39,6 +39,7 @@ class VRSHOOTER_API ILocomotionCompatible
 	// Add interface functions to this class. This is the class that will be inherited to implement this interface.
 public:
 
+	virtual bool IsInVRMode() const { return false; }
 	virtual UCameraComponent* GetCamera() const PURE_VIRTUAL(ILocomotionCompatible::GetCamera, return nullptr;);
 	virtual void AddMovementInput(FVector Input) PURE_VIRTUAL(ILocomotionCompatible::AddMovementInput, );
 	virtual UCharacterMovementComponent* GetCharacterMovementComponent() const PURE_VIRTUAL(ILocomotionCompatible::GetCharacterMovementComponent, return nullptr;);

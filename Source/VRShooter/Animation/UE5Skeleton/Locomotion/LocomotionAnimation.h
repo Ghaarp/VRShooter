@@ -62,6 +62,9 @@ protected:
 
 	// ABP
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")
+	bool bIsInVRMode = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Custom")
 	float Speed = 0.f;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")

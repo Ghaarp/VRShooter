@@ -1503,9 +1503,9 @@ bool FRiflePhysicalBoltTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Main grip survives bolt release"), Support->IsWeldedTo(Handle));
 	TestTrue(TEXT("Returning home enables a chambered round"), Rifle->CanFire());
 	TestTrue(TEXT("Rifle mesh has a recoil socket"), Mesh->DoesSocketExist(TEXT("Recoil")));
-	const FTransform RecoilSocket = Mesh->GetSocketTransform(TEXT("Recoil"));
-	const FVector RecoilAxis = RecoilSocket.GetUnitAxis(EAxis::X);
-	const FVector RecoilLever = RecoilSocket.GetLocation() - Mesh->GetCenterOfMass(TEXT("root"));
+	const FTransform RecoilSocketTransform = Mesh->GetSocketTransform(TEXT("Recoil"));
+	const FVector RecoilAxis = RecoilSocketTransform.GetUnitAxis(EAxis::X);
+	const FVector RecoilLever = RecoilSocketTransform.GetLocation() - Mesh->GetCenterOfMass(TEXT("root"));
 	// Chaos integrates queued impulses on its next step.
 	const auto& ReceiverPhysics = Receiver->GetPhysicsActor()->GetGameThreadAPI();
 	const FVector BeforeRecoil = ReceiverPhysics.LinearImpulseVelocity();

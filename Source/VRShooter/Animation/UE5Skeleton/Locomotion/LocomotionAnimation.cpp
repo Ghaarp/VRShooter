@@ -46,6 +46,7 @@ void ULocomotionAnimation::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 
 void ULocomotionAnimation::UpdateOwner()
 {
+	bIsInVRMode = false;
 	AActor* Owner = GetOwningActor();
 	if (!Owner)
 		return;
@@ -58,6 +59,7 @@ void ULocomotionAnimation::UpdateOwner()
 	}
 	CachedOwnerLocomotionComponent.SetObject(Cast<UObject>(CachedOwnerDataItem));
 	CachedOwnerLocomotionComponent.SetInterface(CachedOwnerDataItem);
+	bIsInVRMode = CachedOwnerDataItem->IsInVRMode();
 }
 
 void ULocomotionAnimation::UpdateOwnerParams()
