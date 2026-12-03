@@ -109,6 +109,9 @@ TOptional<FVector> UVRBodyMeshComponent::GetBufferedViewLocation(FName ViewSocke
 void UVRBodyMeshComponent::CenterBodyOnCamera()
 {
 	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
+	if (!Player->IsLocallyControlled())
+		return;
+
 	const auto* Camera = CastChecked<UVRViewCameraComponent>(Player->GetCamera());
 	if (!Camera->IsFollowingVRViewPoint())
 		return;

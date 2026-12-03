@@ -5,6 +5,7 @@
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
+#include "Player/Component/VRController/VRRotationTrace.h"
 #include "Net/UnrealNetwork.h"
 
 namespace
@@ -217,6 +218,11 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	const bool bTracked = Player->SampleHMDTransform(Tracking);
 	USceneComponent* Origin = Player->GetVROrigin();
 	const bool bCanMove = bRoomScaleEnabled && bTracked && Origin;
+	if (VRRotationTrace::IsCapturing())
+	{
+		TRACE_BOOKMARK(TEXT("VRRotation Tracking frame=%llu valid=%d roomScale=%d stickYaw=%.4f hmd=%s"),
+			GFrameCounter, int32(bTracked), int32(bCanMove), Turn, *Tracking.ToString());
+	}
 	const float Height = Player->GetXRRecenterComponent()->GetTrackingHeight(Tracking);
 	RoomScaleMove.Height = bCanMove ? FMath::RoundToFloat(Height * 10.) / 10.f : Height;
 	if (Player->HasAuthority())
@@ -312,6 +318,12 @@ void URoomScaleMovementComponent::ApplyRoomScaleMove(float DeltaTime)
 	// Replay moves the body only. Re-applying origin compensation/turn would apply tracking twice.
 	USceneComponent* Origin = Player && Player->IsLocallyControlled() && !Player->bClientUpdating ? Player->GetVROrigin() : nullptr;
 	FTransform SavedOrigin = Origin ? Origin->GetComponentTransform() : FTransform::Identity;
+	const bool bTraceRotation = Origin && VRRotationTrace::IsCapturing();
+	if (bTraceRotation)
+	{
+		TRACE_BOOKMARK(TEXT("VRRotation BeforeMove frame=%llu capsule=%s origin=%s"),
+			GFrameCounter, *UpdatedComponent->GetComponentTransform().ToString(), *SavedOrigin.ToString());
+	}
 	const FQuat Rotation = FRotator(0.f, RoomScaleMove.Yaw, 0.f).Quaternion();
 	FHitResult Hit;
 	SafeMoveUpdatedComponent(FVector::ZeroVector, Rotation, true, Hit);
@@ -343,6 +355,11 @@ void URoomScaleMovementComponent::ApplyRoomScaleMove(float DeltaTime)
 		// Follow capsule step height while compensating horizontal tracking displacement.
 		SavedOrigin.AddToTranslation(ActualDelta - Delta);
 		Origin->SetWorldTransform(SavedOrigin);
+		if (bTraceRotation)
+		{
+			TRACE_BOOKMARK(TEXT("VRRotation AfterMove frame=%llu capsule=%s origin=%s"),
+				GFrameCounter, *UpdatedComponent->GetComponentTransform().ToString(), *Origin->GetComponentTransform().ToString());
+		}
 	}
 }
 

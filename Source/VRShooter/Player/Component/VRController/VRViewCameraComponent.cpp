@@ -8,8 +8,33 @@
 #include "Player/VRPlayer.h"
 #include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/VRController/VRRotationViewExtension.h"
+#include "Player/Component/VRController/VRRotationTrace.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
+
+namespace
+{
+	double RotationCaptureEnd = 0.;
+	FAutoConsoleCommand RotationCaptureCommand(TEXT("vr.TraceRotation"),
+		TEXT("Capture five seconds of VR rotation diagnostics into the Bookmark trace channel. Pass a segment label."),
+		FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+		{
+			if (!SHOULD_TRACE_BOOKMARK())
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Start Unreal Trace with the Bookmark channel before calling vr.TraceRotation."));
+				return;
+			}
+			RotationCaptureEnd = FPlatformTime::Seconds() + 5.;
+			TRACE_BOOKMARK(TEXT("VRRotation Segment label=%s frame=%llu"), Args.IsEmpty() ? TEXT("unlabeled") : *Args[0], GFrameCounter);
+		}));
+}
+
+bool VRRotationTrace::IsCapturing()
+{
+	return RotationCaptureEnd > 0. && FPlatformTime::Seconds() < RotationCaptureEnd;
+}
 
 UVRViewCameraComponent::UVRViewCameraComponent()
 {
@@ -117,6 +142,12 @@ void UVRViewCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& De
 	// Refresh after animation and network smoothing, immediately before building the POV.
 	UpdateSocketView(false);
 	Super::GetCameraView(DeltaTime, DesiredView);
+	if (VRRotationTrace::IsCapturing())
+		if (const auto* Player = Cast<AVRPlayer>(GetOwner()); Player && Player->IsLocallyControlled())
+		{
+			TRACE_BOOKMARK(TEXT("VRRotation Camera frame=%llu dt=%.6f camera=%s base=%s"),
+				GFrameCounter, FApp::GetDeltaTime(), *DesiredView.Rotation.Quaternion().ToString(), *ViewHMDOrientation.ToString());
+		}
 }
 
 void UVRViewCameraComponent::ConfigureXRCamera(IXRCamera& XRCamera, float DeltaTime)

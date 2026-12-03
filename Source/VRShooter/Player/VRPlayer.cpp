@@ -12,6 +12,7 @@
 #include "Camera/CameraComponent.h"
 #include "Engine/Engine.h"
 #include "IXRTrackingSystem.h"
+#include "Player/Component/VRController/VRRotationTrace.h"
 #include "MotionControllerComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "XRMotionControllerBase.h"
@@ -279,10 +280,16 @@ bool AVRPlayer::TryGetHMDTransform(FTransform& Transform) const
 		return false;
 	FQuat Rotation = FQuat::Identity;
 	FVector Position = FVector::ZeroVector;
-	if (!GEngine->XRSystem->GetCurrentPose(IXRTrackingSystem::HMDDeviceId, Rotation, Position)
-		|| Rotation.ContainsNaN()
-		|| Position.ContainsNaN()
-		|| !Rotation.IsNormalized())
+	const bool bValid = GEngine->XRSystem->GetCurrentPose(IXRTrackingSystem::HMDDeviceId, Rotation, Position)
+		&& !Rotation.ContainsNaN()
+		&& !Position.ContainsNaN()
+		&& Rotation.IsNormalized();
+	if (VRRotationTrace::IsCapturing())
+	{
+		TRACE_BOOKMARK(TEXT("VRRotation RawHMD frame=%llu valid=%d position=%s orientation=%s"),
+			GFrameCounter, int32(bValid), *Position.ToString(), *Rotation.ToString());
+	}
+	if (!bValid)
 		return false;
 	Transform = FTransform(Rotation, Position);
 	return true;

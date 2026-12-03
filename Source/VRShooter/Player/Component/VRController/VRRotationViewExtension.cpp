@@ -1,4 +1,5 @@
 #include "Player/Component/VRController/VRRotationViewExtension.h"
+#include "Player/Component/VRController/VRRotationTrace.h"
 
 #include "Engine/Engine.h"
 #include "IXRTrackingSystem.h"
@@ -24,11 +25,17 @@ void FVRRotationViewExtension::SetupView(FSceneViewFamily& ViewFamily, FSceneVie
 		|| !Player->IsLocallyControlled()
 		|| View.ViewActor.ActorUniqueId != Player->GetUniqueID()
 		|| View.bIsSceneCapture
-		|| !IStereoRendering::IsStereoEyeView(View)
-		|| !GEngine
-		|| !GEngine->XRSystem.IsValid()
-		|| !GEngine->XRSystem->IsHeadTrackingAllowed()
-		|| !GEngine->XRSystem->DoesSupportLateUpdate())
+		|| !IStereoRendering::IsStereoEyeView(View))
+		return;
+	const bool bTraceRotation = VRRotationTrace::IsCapturing();
+	const bool bLateUpdateAvailable = GEngine && GEngine->XRSystem.IsValid()
+		&& GEngine->XRSystem->IsHeadTrackingAllowed() && GEngine->XRSystem->DoesSupportLateUpdate();
+	if (bTraceRotation)
+	{
+		TRACE_BOOKMARK(TEXT("VRRotation Setup frame=%llu eye=%d eligible=%d scene=%s"),
+			GFrameCounter, View.StereoViewIndex, int32(bLateUpdateAvailable), *View.ViewRotation.Quaternion().ToString());
+	}
+	if (!bLateUpdateAvailable)
 		return;
 	FScopeLock Lock(&ViewsLock);
 	// Abandoned/minimized view families may never reach the render callback.
@@ -37,7 +44,7 @@ void FVRRotationViewExtension::SetupView(FSceneViewFamily& ViewFamily, FSceneVie
 			It.RemoveCurrent();
 	// Use the pose actually applied to the camera, including its held pose during tracking loss.
 	PendingViews.Add(&View, {GEngine->XRSystem, Component->GetViewHMDOrientation(), GFrameCounter,
-		Player->GetXRRecenterComponent()->GetRenderState(), Component->GetViewSpaceRevision(), Component->GetViewBridgeRevision()});
+		Player->GetXRRecenterComponent()->GetRenderState(), Component->GetViewSpaceRevision(), Component->GetViewBridgeRevision(), bTraceRotation});
 }
 
 FQuat FVRRotationViewExtension::LateRotation(const FQuat& ViewRotation, const FQuat& BaseHMD, const FQuat& LatestHMD)
@@ -55,15 +62,34 @@ void FVRRotationViewExtension::PreRenderView_RenderThread(FRDGBuilder& GraphBuil
 	}
 	FQuat Orientation = FQuat::Identity;
 	FVector IgnoredPosition = FVector::ZeroVector;
+	const auto TraceLateUpdate = [&](const TCHAR* Outcome)
+	{
+		if (Pending.bTraceRotation)
+		{
+			TRACE_BOOKMARK(TEXT("VRRotation Render frame=%llu eye=%d status=%s base=%s latest=%s view=%s"),
+				Pending.Frame, View.StereoViewIndex, Outcome, *Pending.BaseOrientation.ToString(),
+				*Orientation.ToString(), *View.ViewRotation.Quaternion().ToString());
+		}
+	};
 	if (!Pending.RecenterState->bSafe.Load() || Pending.RecenterState->Revision.Load() != Pending.SpaceRevision)
+	{
+		TraceLateUpdate(TEXT("recenter"));
 		return;
+	}
 	if (IOpenXRHMD* OpenXR = Pending.Tracking->GetIOpenXRHMD())
 		if (!XRRecenterBridge::CanLateUpdate(Pending.BridgeRevision, OpenXR->GetDisplayTime()))
+		{
+			TraceLateUpdate(TEXT("reference-space"));
 			return;
+		}
 	if (!Pending.Tracking->GetCurrentPose(IXRTrackingSystem::HMDDeviceId, Orientation, IgnoredPosition)
 		|| !Orientation.IsNormalized() || !Pending.BaseOrientation.IsNormalized())
+	{
+		TraceLateUpdate(TEXT("invalid-pose"));
 		return;
+	}
 	// No UObject access and no ViewLocation writes on the render thread.
 	View.ViewRotation = LateRotation(View.ViewRotation.Quaternion(), Pending.BaseOrientation, Orientation).Rotator();
 	View.UpdateViewMatrix();
+	TraceLateUpdate(TEXT("applied"));
 }

@@ -28,6 +28,7 @@ private:
 		TSharedPtr<FXRRecenterRenderState, ESPMode::ThreadSafe> RecenterState;
 		uint64 SpaceRevision;
 		uint64 BridgeRevision;
+		bool bTraceRotation;
 	};
 	TMap<const FSceneView*, FPendingView> PendingViews;
 };
