@@ -326,9 +326,8 @@ void ULocomotionComponent::UpdateHeight()
 		return;
 
 	FLocomotionHeightValue Value = Owner->GetHeightValue();
-	const auto* RoomScale = Value.bIsVR && GetOwnerRole() == ROLE_SimulatedProxy
-		? Cast<URoomScaleMovementComponent>(OwnerMovement) : nullptr;
-	if (RoomScale)
+	const auto* RoomScale = Value.bIsVR ? Cast<URoomScaleMovementComponent>(OwnerMovement) : nullptr;
+	if (RoomScale && GetOwnerRole() == ROLE_SimulatedProxy)
 	{
 		const uint32 Generation = RoomScale->GetTrackingGeneration();
 		const bool bSameGeneration = SimulatedCrouchGeneration.IsSet() && *SimulatedCrouchGeneration == Generation;
@@ -349,6 +348,9 @@ void ULocomotionComponent::UpdateHeight()
 	}
 	else
 		SimulatedCrouchGeneration.Reset();
+
+	if (RoomScale)
+		Value.CrouchDelta = 1.f - RoomScale->CalculateStandingFraction(Value.Height);
 
 	PrecalculatedHeightValue = { Value.bIsVR, Value.Height, Value.CrouchDelta };
 }

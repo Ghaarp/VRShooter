@@ -2,10 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "Player/VRPlayer.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "Components/SceneComponent.h"
+#include "UObject/UnrealType.h"
 #include "RoomScaleTestTypes.generated.h"
 
 // Only tracking is substituted; movement, saved moves, collision and transport are real.
@@ -62,6 +64,29 @@ public:
 	bool bUseMeshSocket = false;
 	mutable int32 TrackingReads = 0;
 
+	void ConfigureFromSavedVRPlayer(bool bUseBodyRig)
+	{
+		const auto* Asset = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
+		if (!Asset)
+			return;
+
+		const auto* Defaults = Asset->GetDefaultObject<AVRPlayer>();
+		auto* BodyMesh = GetVRBodyMesh();
+		auto* TemplateMesh = Defaults->GetVRBodyMesh();
+		BodyMesh->SetRelativeTransform(TemplateMesh->GetRelativeTransform());
+		BodyMesh->SetSkeletalMeshAsset(TemplateMesh->GetSkeletalMeshAsset());
+		for (const FName Property : {FName(TEXT("StandingIdlePose")), FName(TEXT("CrouchingIdlePose"))})
+			FindFProperty<FProperty>(URoomScaleMovementComponent::StaticClass(), Property)->CopyCompleteValue_InContainer(
+				GetCharacterMovement(), Defaults->GetCharacterMovement());
+		if (bUseBodyRig)
+		{
+			BodyMesh->SetAnimInstanceClass(TemplateMesh->GetAnimClass());
+			BodyMesh->SetHandsRigClass(TemplateMesh->GetHandsRigClass());
+			FindFProperty<FProperty>(BodyMesh->GetClass(), TEXT("BodyRigClass"))->CopyCompleteValue_InContainer(BodyMesh, TemplateMesh);
+			bUseMeshSocket = true;
+		}
+	}
+
 	virtual bool TryGetHMDTransform(FTransform& Transform) const override
 	{
 		++TrackingReads;
@@ -83,8 +108,12 @@ void StartHandPhysics()
 	}
 
 protected:
-	// No hand physics/assets are needed to exercise the actual character movement.
-	virtual void BeginPlay() override { ABasicPlayer::BeginPlay(); }
+	virtual void BeginPlay() override
+	{
+		if (GetNetMode() != NM_Standalone)
+			ConfigureFromSavedVRPlayer(false);
+		ABasicPlayer::BeginPlay();
+	}
 };
 
 UCLASS(Transient, NotBlueprintable)

@@ -145,6 +145,7 @@ protected:
 	void UpdateMovementDirection();
 	void UpdateGait();
 	void UpdateInAirParameters();
+	void UpdateStance();
 
 	//IPoseHeightNodeCompatible implementation
 	virtual void UpdateHeightValue(float HeightStanding, float HeightCrouching) override;

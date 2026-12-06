@@ -8,6 +8,20 @@
 #include "BodyIKHelper.generated.h"
 
 class IBodyIKCompatible;
+class UCharacterMovementComponent;
+
+#if WITH_DEV_AUTOMATION_TESTS
+struct FBodyIKSweepSample
+{
+	FVector AnimatedAnkle;
+	FVector AnkleTarget;
+	FVector Start;
+	FVector End;
+	FVector Extent;
+	FQuat Rotation;
+	FHitResult Hit;
+};
+#endif
 
 USTRUCT()
 struct FIKData
@@ -33,6 +47,8 @@ public:
 
 	UPROPERTY()
 	bool bIsTraced = false;
+
+	bool bHasWalkableSupport = false;
 
 	UPROPERTY()
 	FVector TracedLocation = FVector::ZeroVector;
@@ -65,6 +81,11 @@ public:
 	float GetScaledProperty(FString PropertyName);
 	virtual FLegsIKData CalculateLegsIK(FIKParams& Params) override;
 	virtual FQuat CalculateSpineIK(const FTransform& MeshTransform) override;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	const FBodyIKSweepSample& GetLastSweep(bool bLeft) const { return LastSweeps[bLeft ? 0 : 1]; }
+	int32 GetLegSolveCount() const { return LegSolveCount; }
+#endif
 
 protected:
 	// Called when the game starts
@@ -144,7 +165,7 @@ protected:
 	FIKData Right;
 
 	void SetupSocket(FIKData& IKData, FSocketParams& Params);
-	bool TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation);
+	bool TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation, const UCharacterMovementComponent* SupportMovement);
 	float ConvertToLocalOffset(float Offset, FVector MeshLocation);
 	float ConvertToGlobalOffset(float Offset, FVector MeshLocation);
 	float CalculateTracedOffset(FIKData& IKData);
@@ -153,6 +174,14 @@ protected:
 	void CalculateTargetsNotTraced();
 	void CalculateTargetsTraced(FVector MeshLocation, float BodyBalance);
 	void FinalizeLegCalculationsByHeight(FIKData& IKData, float ResultPelvisOffset, FTransform MeshTransform);
+	void CalculateLocalViewSupport(const FIKParams& Params, FLegsIKData& Result);
+	double TerrainViewOffset = 0.;
+	TOptional<double> PreviousSupportReferenceZ;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	FBodyIKSweepSample LastSweeps[2];
+	int32 LegSolveCount = 0;
+#endif
 
 public:	
 		

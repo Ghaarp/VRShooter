@@ -5,6 +5,7 @@
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/IK/HandsIKHelper.h"
+#include "Player/Component/IK/BodyIKHelper.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
 #include "Camera/CameraComponent.h"
@@ -137,6 +138,16 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	Locomotion->RefreshAnimationState();
 	TestEqual(TEXT("Inherited locomotion reports movement speed"), Locomotion->GetSpeed(), 100.f);
 	TestTrue(TEXT("Inherited locomotion reports forward movement"), Locomotion->GetForwardSpeed() > 0.99f);
+
+	World->Tick(LEVELTICK_All, 1.f / 60.f);
+	const auto* IK = Player->FindComponentByClass<UBodyIKHelper>();
+	if (TestTrue(TEXT("Desktop evaluates the shared Legs IK"), IK && IK->GetLegSolveCount() > 0))
+		for (bool bLeft : {true, false})
+		{
+			const FBodyIKSweepSample& Sample = IK->GetLastSweep(bLeft);
+			TestTrue(TEXT("Desktop sweeps use their uncentered animated ankles"),
+				FVector::Dist2D(Sample.AnimatedAnkle, Sample.AnkleTarget) < 0.1);
+		}
 
 	// Execute the real authored rig and inspect its gates while the VM evaluates.
 	UClass* RigClass = LoadClass<UFullBodyControlRig>(nullptr, TEXT("/Game/PlayerAnimation/BPCR_FullBody.BPCR_FullBody_C"));

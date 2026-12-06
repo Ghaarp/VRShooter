@@ -51,6 +51,9 @@ public:
 	UPROPERTY()
 	float BodyBalance = 0.f;
 
+	bool bConstrainViewHeight = false;
+	TOptional<double> SupportReferenceZ;
+
 	// Hands IK
 	UPROPERTY()
 	FTransform LeftClavicleTransform;
@@ -79,6 +82,10 @@ public:
 
 	UPROPERTY(BlueprintReadWrite)
 	FTransform RootTransform;
+
+	double TerrainViewOffset = 0.;
+	bool bLeftPlanted = false;
+	bool bRightPlanted = false;
 };
 
 USTRUCT()

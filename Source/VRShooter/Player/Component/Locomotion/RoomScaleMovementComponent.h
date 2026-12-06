@@ -5,6 +5,8 @@
 #include "GameFramework/CharacterMovementReplication.h"
 #include "RoomScaleMovementComponent.generated.h"
 
+class UAnimSequence;
+
 // World-space movement input, captured once and reused by prediction/server/replay.
 struct FRoomScaleMove
 {
@@ -74,6 +76,7 @@ public:
 	void BeginTrackingStream();
 	float GetTrackingHeight() const { return TrackingState.Height; }
 	virtual float GetStandingFraction() const override;
+	float CalculateStandingFraction(float Height) const;
 	uint32 GetTrackingGeneration() const { return TrackingState.Generation; }
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void ServerMove_PerformMovement(const FCharacterNetworkMoveData& MoveData) override;
@@ -88,6 +91,7 @@ public:
 	virtual void TickCharacterPose(float DeltaTime) override;
 
 protected:
+	virtual void BeginPlay() override;
 	virtual void PerformMovement(float DeltaTime) override;
 	virtual bool ClientUpdatePositionAfterServerUpdate() override;
 	void PrepareRoomScaleMove();
@@ -98,6 +102,15 @@ protected:
 private:
 	friend class FSavedMove_RoomScale;
 	friend struct FRoomScaleMovementTestAccess;
+
+	// Absolute neutral poses sampled at their first frame before procedural IK.
+	UPROPERTY(EditDefaultsOnly, Category = "VR Posture")
+	TObjectPtr<UAnimSequence> StandingIdlePose;
+
+	UPROPERTY(EditDefaultsOnly, Category = "VR Posture")
+	TObjectPtr<UAnimSequence> CrouchingIdlePose;
+
+	FVector2D IdleViewHeights = FVector2D::ZeroVector;
 	FRoomScaleNetworkMoveDataContainer MoveDataContainer;
 	FRoomScaleMoveResponseDataContainer MoveResponseContainer;
 	FVector AccumulatedDelta = FVector::ZeroVector;

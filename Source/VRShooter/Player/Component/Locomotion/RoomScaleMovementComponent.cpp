@@ -1,10 +1,15 @@
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
 
+#include "Animation/AnimationPoseData.h"
+#include "Animation/AnimSequence.h"
+#include "BonePose.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/SceneComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/VRPlayer.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
-#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
 #include "Player/Component/VRController/VRRotationTrace.h"
 #include "Net/UnrealNetwork.h"
@@ -54,10 +59,10 @@ void FSavedMove_RoomScale::PrepMoveFor(ACharacter* Character)
 bool FSavedMove_RoomScale::CanCombineWith(const FSavedMovePtr& NewMove, ACharacter* Character, float MaxDelta) const
 {
 	const auto* Other = static_cast<const FSavedMove_RoomScale*>(NewMove.Get());
-	const auto* Settings = GetDefault<UVRLocomotionSettings>();
+	const auto* Movement = CastChecked<URoomScaleMovementComponent>(Character->GetCharacterMovement());
 	if (RoomScale.Generation != Other->RoomScale.Generation
 		|| RoomScale.bEnabled != Other->RoomScale.bEnabled
-		|| Settings->GetStandingFraction(RoomScale.Height) != Settings->GetStandingFraction(Other->RoomScale.Height)
+		|| Movement->CalculateStandingFraction(RoomScale.Height) != Movement->CalculateStandingFraction(Other->RoomScale.Height)
 		|| !RoomScale.Delta.IsNearlyZero()
 		|| !Other->RoomScale.Delta.IsNearlyZero()
 		|| !FMath::IsNearlyEqual(RoomScale.Yaw, Other->RoomScale.Yaw))
@@ -271,6 +276,65 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	RoomScaleMove.AccumulatedDelta = AccumulatedDelta;
 }
 
+void URoomScaleMovementComponent::BeginPlay()
+{
+	Super::BeginPlay();
+	const auto* Player = Cast<AVRPlayer>(CharacterOwner);
+	const auto* Mesh = Player ? Player->GetVRBodyMesh() : nullptr;
+	const auto* MeshAsset = Mesh ? Mesh->GetSkeletalMeshAsset() : nullptr;
+	FTransform SocketLocal = FTransform::Identity;
+	const int32 ViewBone = MeshAsset ? Mesh->ResolveViewSocket(Player->GetVRViewSocketName(), SocketLocal) : INDEX_NONE;
+
+	if (ViewBone != INDEX_NONE && StandingIdlePose && CrouchingIdlePose
+		&& StandingIdlePose->GetSkeleton() == MeshAsset->GetSkeleton()
+		&& CrouchingIdlePose->GetSkeleton() == MeshAsset->GetSkeleton()
+		&& !StandingIdlePose->IsValidAdditive()
+		&& !CrouchingIdlePose->IsValidAdditive())
+	{
+		const FMemMark Mark(FMemStack::Get());
+		TArray<FBoneIndexType> RequiredBones;
+		RequiredBones.SetNumUninitialized(MeshAsset->GetRefSkeleton().GetNum());
+		for (int32 Index = 0; Index < RequiredBones.Num(); ++Index)
+			RequiredBones[Index] = static_cast<FBoneIndexType>(Index);
+
+		FBoneContainer Bones;
+		Bones.InitializeTo(RequiredBones, UE::Anim::FCurveFilterSettings(), *MeshAsset);
+		const UCapsuleComponent* Capsule = Player->GetCapsuleComponent();
+		const FTransform MeshToCapsule = Mesh->GetComponentTransform().GetRelativeTransform(Capsule->GetComponentTransform());
+		const auto Measure = [&](const UAnimSequence& Idle)
+		{
+			FCompactPose Pose;
+			Pose.SetBoneContainer(&Bones);
+			FBlendedCurve Curves;
+			Curves.InitFrom(Bones);
+			UE::Anim::FStackAttributeContainer Attributes;
+			FAnimationPoseData PoseData(Pose, Curves, Attributes);
+			Idle.GetAnimationPose(PoseData, FAnimExtractContext(0.0));
+
+			FCSPose<FCompactPose> ComponentPose;
+			ComponentPose.InitPose(Pose);
+			const FTransform& Head = ComponentPose.GetComponentSpaceTransform(FCompactPoseBoneIndex(ViewBone));
+			return (SocketLocal * Head * MeshToCapsule).GetLocation().Z + Capsule->GetUnscaledCapsuleHalfHeight();
+		};
+		const FVector2D Heights(Measure(*CrouchingIdlePose), Measure(*StandingIdlePose));
+		if (!Heights.ContainsNaN() && Heights.X > 0. && Heights.Y - Heights.X > UE_SMALL_NUMBER)
+		{
+			IdleViewHeights = Heights;
+			return;
+		}
+	}
+
+	UE_LOG(LogTemp, Warning, TEXT("%s has invalid VR stance idle poses or view socket; using full Standing"), *GetNameSafe(Player));
+}
+
+float URoomScaleMovementComponent::CalculateStandingFraction(float Height) const
+{
+	const double Range = IdleViewHeights.Y - IdleViewHeights.X;
+	return FMath::IsFinite(Height) && Range > UE_SMALL_NUMBER
+		? FMath::Clamp((Height - IdleViewHeights.X) / Range, 0., 1.)
+		: 1.f;
+}
+
 float URoomScaleMovementComponent::GetStandingFraction() const
 {
 	const auto* Player = Cast<AVRPlayer>(CharacterOwner);
@@ -278,7 +342,7 @@ float URoomScaleMovementComponent::GetStandingFraction() const
 		return Super::GetStandingFraction();
 
 	const float Height = bUseMoveHeight ? RoomScaleMove.Height : Player->GetHeightValue().Height;
-	return GetDefault<UVRLocomotionSettings>()->GetStandingFraction(Height);
+	return CalculateStandingFraction(Height);
 }
 
 void URoomScaleMovementComponent::ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration)

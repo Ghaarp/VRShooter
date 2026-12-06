@@ -1,10 +1,24 @@
 #pragma once
 
 #include "ControlRig.h"
+#include "Units/RigUnit.h"
 #include "BodyControlRig.generated.h"
 
 struct FIKParams;
+struct FLegsIKData;
 class UAnimInstance;
+
+USTRUCT(meta = (DisplayName = "Center VR Body", Category = "VRShooter"))
+struct VRSHOOTER_API FRigUnit_CenterVRBody : public FRigUnitMutable
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	virtual void Execute() override;
+
+	UPROPERTY(meta = (Output))
+	bool bCentered = false;
+};
 
 UCLASS(Blueprintable)
 class VRSHOOTER_API UBodyControlRig : public UControlRig
@@ -15,6 +29,10 @@ public:
 	virtual bool Execute(const FName& InEventName) override;
 	virtual TArray<FRigVMExternalVariable> GetExternalVariablesImpl(bool bFallbackToBlueprint) const override;
 	uint64 GetLastSolveFrame() const { return LastSolveFrame; }
+	bool CenteredCurrentPose() const { return LastCenteredSolveFrame == GFrameCounter; }
+#if WITH_DEV_AUTOMATION_TESTS
+	const FVector& GetUncenteredViewLocation() const { return UncenteredViewLocation; }
+#endif
 
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
@@ -56,7 +74,31 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Inputs")
 	FTransform AimPoint;
 
+	UPROPERTY(BlueprintReadOnly, Category = "Inputs")
+	bool bRunLegsBeforeSpine = true;
+
 private:
+	friend struct FRigUnit_CenterVRBody;
+
+	struct FCentering
+	{
+		FName ViewBone;
+		FTransform ViewSocket;
+		FTransform MeshTransform;
+		FVector2D Anchor = FVector2D::ZeroVector;
+		FVector2D LeftFoot = FVector2D::ZeroVector;
+		FVector2D RightFoot = FVector2D::ZeroVector;
+		TOptional<double> TrackingViewHeight;
+		double TerrainViewOffset = 0.;
+		bool bLeftPlanted = false;
+		bool bRightPlanted = false;
+		bool bHasFootTargets = false;
+		bool bApplied = false;
+	};
+
+	UPROPERTY(EditDefaultsOnly, Category = "Settings")
+	bool bUseCenteredLegSweeps = false;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Custom")
 	FName BodyBalanceCurveName = TEXT("BodyPosition");
 
@@ -75,6 +117,16 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Bones")
 	FName PelvisBone = TEXT("pelvis");
 
-	FIKParams PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, const UAnimInstance& AnimInstance) const;
+	FIKParams PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance) const;
+	void PrepareCenteredSweeps(FIKParams& Params, const USkeletalMeshComponent& Mesh, const FName& InEventName);
+	TOptional<FVector> GetCenteringViewLocation() const;
+	bool ApplyCentering();
+	void ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewHeight, int32 LeftControl, int32 RightControl);
+	void SetLegTargets(const FLegsIKData& Legs);
+	FCentering Centering;
 	uint64 LastSolveFrame = MAX_uint64;
+	uint64 LastCenteredSolveFrame = MAX_uint64;
+#if WITH_DEV_AUTOMATION_TESTS
+	FVector UncenteredViewLocation = FVector::ZeroVector;
+#endif
 };

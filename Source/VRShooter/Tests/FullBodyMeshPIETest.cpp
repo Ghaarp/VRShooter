@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/RoomScaleTestTypes.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/IK/BodyIKHelper.h"
 #include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
 #include "Camera/CameraComponent.h"
@@ -37,6 +38,8 @@ struct FBodyMeshPIEState
 	double MaxObserverSocketOffset = 0.;
 	double MaxServerSocketOffset = 0.;
 	int32 ServerPoseSamples = 0;
+	double MaxRemoteSweepShift = 0.;
+	int32 RemoteSweepSamples = 0;
 	bool bSawSpeed = false;
 	bool bSawAnimatedSpeed = false;
 };
@@ -79,6 +82,20 @@ public:
 		AVRPlayer* Observer = FindPeer(Clients[1]);
 		if (!Server || !Observer)
 			return false;
+		for (const AVRPlayer* Peer : {Server, Observer})
+		{
+			const auto* IK = Peer->FindComponentByClass<UBodyIKHelper>();
+			if (IK && IK->GetLegSolveCount() > 0)
+			{
+				for (bool bLeft : {true, false})
+				{
+					const FBodyIKSweepSample& Sample = IK->GetLastSweep(bLeft);
+					State->MaxRemoteSweepShift = FMath::Max(State->MaxRemoteSweepShift,
+						FVector::Dist2D(Sample.AnimatedAnkle, Sample.AnkleTarget));
+				}
+				++State->RemoteSweepSamples;
+			}
+		}
 		if (State->Started == 0.)
 		{
 			State->Started = Owner->GetWorld()->GetTimeSeconds();
@@ -143,6 +160,8 @@ public:
 			State->SmoothedAnchorSamples > 0 && State->MaxObserverPoseError < 0.02 && State->MaxObserverSocketOffset > 0.1);
 		State->Test->TestTrue(TEXT("The remote authority copy preserves the Body socket XY"),
 			State->ServerPoseSamples > 0 && State->MaxServerPoseError < 0.02 && State->MaxServerSocketOffset > 0.1);
+		State->Test->TestTrue(TEXT("Remote sweeps use their own uncentered animated ankles"),
+			State->RemoteSweepSamples > 0 && State->MaxRemoteSweepShift < 0.1);
 		State->Test->TestTrue(TEXT("Real player locomotion receives velocity on every peer"), State->bSawSpeed);
 		State->Test->TestTrue(TEXT("Actual AnimBP receives movement speed on every peer"), State->bSawAnimatedSpeed);
 		State->Test->TestTrue(TEXT("Native body movement converges"), FVector::Dist(Owner->GetActorLocation(), Observer->GetActorLocation()) < 8.);

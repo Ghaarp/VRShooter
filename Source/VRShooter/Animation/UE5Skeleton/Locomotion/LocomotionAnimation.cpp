@@ -7,7 +7,6 @@
 #include "Animation/UE5Skeleton/Locomotion/Interface/LocomotionAnimCompatible.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Math/UnrealMathUtility.h"
-#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 
 void ULocomotionAnimation::NativeInitializeAnimation()
 {
@@ -42,6 +41,7 @@ void ULocomotionAnimation::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 	UpdateMovementDirection();
 	UpdateGait();
 	UpdateInAirParameters();
+	UpdateStance();
 }
 
 void ULocomotionAnimation::UpdateOwner()
@@ -180,13 +180,16 @@ void ULocomotionAnimation::UpdateInAirParameters()
 
 void ULocomotionAnimation::UpdateHeightValue(float, float)
 {
+	UpdateStance();
+}
+
+void ULocomotionAnimation::UpdateStance()
+{
 	if (!CachedOwnerLocomotionComponent.GetInterface())
 		return;
 
 	const FAnimLocomotionHeightValue Height = CachedOwnerLocomotionComponent->GetHeightValue();
-	const float RawCrouch = Height.bIsVR
-		? 1.f - GetDefault<UVRLocomotionSettings>()->GetStandingFraction(Height.Height)
-		: Height.CrouchDelta;
+	const float RawCrouch = Height.CrouchDelta;
 	Crouch = FMath::Clamp(FMath::IsFinite(RawCrouch) ? RawCrouch : 0.f, 0.001f, 0.999f);
 	Stand = 1.f - Crouch;
 }

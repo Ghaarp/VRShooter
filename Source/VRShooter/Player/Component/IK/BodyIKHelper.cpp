@@ -10,6 +10,8 @@
 #include "Async/Async.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 
 // Sets default values for this component's properties
 UBodyIKHelper::UBodyIKHelper()
@@ -85,11 +87,19 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 	SetupSocket(Left, Params.LeftFoot);
 	SetupSocket(Right, Params.RightFoot);
 
+	const auto* Character = Params.bConstrainViewHeight ? Cast<ACharacter>(ActorOwner) : nullptr;
+	const auto* SupportMovement = Character ? Character->GetCharacterMovement() : nullptr;
 	for (FIKData* Leg : LegsIKData)
 	{
-		Leg->bIsTraced = TryMakeTrace(MeshLocation, *Leg, Leg == &Right ? 1.f : -1.f);
+		Leg->bIsTraced = TryMakeTrace(MeshLocation, *Leg, Leg == &Right ? 1.f : -1.f, SupportMovement);
 		Leg->Offset = CalculateTracedOffset(*Leg);
 	}
+
+#if WITH_DEV_AUTOMATION_TESTS
+	LastSweeps[0].AnimatedAnkle = MeshTransform.TransformPosition(Left.SourceTransformLocal.GetLocation());
+	LastSweeps[1].AnimatedAnkle = MeshTransform.TransformPosition(Right.SourceTransformLocal.GetLocation());
+	++LegSolveCount;
+#endif
 
 	//disable calc if in air or 1 leg isn't traced
 	if (!(Left.bIsTraced && Right.bIsTraced))
@@ -107,6 +117,13 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 	Result.LeftFootPole = Left.CalfDelta;
 	Result.RightFootTransform = Right.ResultTransformLocal;
 	Result.RightFootPole = Right.CalfDelta;
+	if (Params.bConstrainViewHeight)
+		CalculateLocalViewSupport(Params, Result);
+	else
+	{
+		TerrainViewOffset = 0.;
+		PreviousSupportReferenceZ.Reset();
+	}
 
 	MeshLocation.Z = ResultRootOffset;
 	Result.RootTransform.SetLocation(MeshLocation);
@@ -114,6 +131,42 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 	Owner->SetIKOffset(ResultRootOffset);
 
 	return Result;
+}
+
+void UBodyIKHelper::CalculateLocalViewSupport(const FIKParams& Params, FLegsIKData& Result)
+{
+	double TargetOffset = 0.;
+	if (Params.SupportReferenceZ.IsSet())
+	{
+		const double Floor = *Params.SupportReferenceZ;
+		const double LeftLift = Left.SourceTransformWorld.GetLocation().Z - Left.TracedLocation.Z;
+		const double RightLift = Right.SourceTransformWorld.GetLocation().Z - Right.TracedLocation.Z;
+		const double ContactBand = GetScaledProperty(TEXT("MinimalFootHeight"));
+		Result.bLeftPlanted = Left.bHasWalkableSupport && (!Right.bHasWalkableSupport || LeftLift <= RightLift + ContactBand);
+		Result.bRightPlanted = Right.bHasWalkableSupport && (!Left.bHasWalkableSupport || RightLift <= LeftLift + ContactBand);
+
+		if (Result.bLeftPlanted || Result.bRightPlanted)
+		{
+			// Prefer the surface closest to the movement floor. Alternating gait weights must not move the camera.
+			const double LeftOffset = Left.TracedLocation.Z - Floor;
+			const double RightOffset = Right.TracedLocation.Z - Floor;
+			TargetOffset = Result.bLeftPlanted && (!Result.bRightPlanted || FMath::Abs(LeftOffset) <= FMath::Abs(RightOffset))
+				? LeftOffset : RightOffset;
+		}
+
+		if (PreviousSupportReferenceZ.IsSet())
+		{
+			const double FloorDelta = Floor - *PreviousSupportReferenceZ;
+			if (FloorDelta * TerrainViewOffset > 0.)
+				TerrainViewOffset -= FMath::Sign(FloorDelta) * FMath::Min(FMath::Abs(FloorDelta), FMath::Abs(TerrainViewOffset));
+		}
+	}
+
+	PreviousSupportReferenceZ = Params.SupportReferenceZ;
+	TerrainViewOffset = bInterpolate
+		? FMath::FInterpTo(TerrainViewOffset, TargetOffset, GetWorld()->GetDeltaSeconds(), PelvisInterpolationSpeed)
+		: TargetOffset;
+	Result.TerrainViewOffset = TerrainViewOffset;
 }
 
 FQuat UBodyIKHelper::CalculateSpineIK(const FTransform& MeshTransform)
@@ -145,7 +198,8 @@ void UBodyIKHelper::SetupSocket(FIKData& IKData, FSocketParams& Params)
 	IKData.CalfDelta = Params.CalfLocalTransform.GetRelativeTransform(Params.FootLocalTransform);
 }
 
-bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation)
+bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation,
+	const UCharacterMovementComponent* SupportMovement)
 {
 	FHitResult Result;
 	float HalfOffset = GetScaledProperty(FString("MaxFootOffset")) / 2;
@@ -177,6 +231,11 @@ bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float Fo
 	FCollisionResponseParams ResponseParams;
 
 	const bool bHit = GetWorld()->SweepSingleByChannel(Result, TraceStart, TraceEnd, BoxRotation, ECollisionChannel::ECC_Visibility, Shape, Params, ResponseParams);
+	IKData.bHasWalkableSupport = bHit && SupportMovement && SupportMovement->IsWalkable(Result);
+#if WITH_DEV_AUTOMATION_TESTS
+	FBodyIKSweepSample& Sample = LastSweeps[&IKData == &Left ? 0 : 1];
+	Sample = { FVector::ZeroVector, BoneLocation, TraceStart, TraceEnd, BoxSize, BoxRotation, Result };
+#endif
 	if (bDrawDebug)
 	{
 		// Control Rig evaluates on animation workers; line batch buffers belong to the game thread.
