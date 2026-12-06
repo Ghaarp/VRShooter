@@ -2,10 +2,12 @@
 
 
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Curves/CurveFloat.h"
 #include "GameFramework/Actor.h"
 #include "Animation/UE5Skeleton/Locomotion/Interface/LocomotionAnimCompatible.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Math/UnrealMathUtility.h"
+#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 
 void ULocomotionAnimation::NativeInitializeAnimation()
 {
@@ -38,9 +40,7 @@ void ULocomotionAnimation::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 	UpdateAimPitch();
 	UpdateSpeedComponents(DeltaSeconds);
 	UpdateMovementDirection();
-	UpdateStride();
-	UpdateWalkRun();
-	UpdatePlayRatio();
+	UpdateGait();
 	UpdateInAirParameters();
 }
 
@@ -68,8 +68,6 @@ void ULocomotionAnimation::UpdateOwnerParams()
 		return;
 
 	CachedOwnerLocomotionComponent->InitOwner();
-	MaxWalkingSpeed = CachedOwnerLocomotionComponent->GetMaxWalkingSpeed();
-	MaxRunningSpeed = CachedOwnerLocomotionComponent->GetMaxRunningSpeed();
 	PredictionVerticalSpeedMaxValue = CachedOwnerLocomotionComponent->GetPredictionVerticalSpeedMaxValue();
 	PredictionVerticalSpeedMinValue = CachedOwnerLocomotionComponent->GetPredictionVerticalSpeedMinValue();
 }
@@ -130,36 +128,35 @@ void ULocomotionAnimation::UpdateMovementDirection()
 	//UE_LOG(LogTemp, Warning, TEXT("Movement angle: %f, Direction: %d"), MovementAngle, (int)MovementDirection);
 }
 
-void ULocomotionAnimation::UpdateStride()
+void ULocomotionAnimation::UpdateGait()
 {
-	float ForwardComponent = CachedOwnerLocomotionComponent->GetForwardSpeed();
-	float RightComponent = CachedOwnerLocomotionComponent->GetRightSpeed();
-	Stride = FMath::Sqrt(FMath::Pow(ForwardComponent, 2) + FMath::Pow(RightComponent, 2));
-}
+	Stride = 0.f;
+	Walkrun = 0.f;
+	PlayRate = 0.f;
 
-void ULocomotionAnimation::UpdateWalkRun()
-{
-	Walkrun = FMath::Clamp((Speed - MaxWalkingSpeed), 0, MaxRunningSpeed) / (MaxRunningSpeed - MaxWalkingSpeed);
-	//UE_LOG(LogTemp, Error, TEXT("Speed: %f, MaxWalkingSpeed: %f, MaxRunningSpeed: %f"), Speed, MaxWalkingSpeed, MaxRunningSpeed);
-}
-
-void ULocomotionAnimation::UpdatePlayRatio()
-{
-	if (FMath::IsNearlyZero(Stride))
-	{
-		PlayRate = 0.f;
+	const float CharacterScale = CachedOwnerLocomotionComponent->GetScaleRatio();
+	if (!FMath::IsFinite(Speed)
+		|| Speed <= 0.f
+		|| !FMath::IsFinite(CharacterScale)
+		|| CharacterScale <= UE_SMALL_NUMBER
+		|| !FMath::IsFinite(AnimWalkingSpeed)
+		|| !FMath::IsFinite(AnimRunningSpeed)
+		|| AnimWalkingSpeed <= UE_SMALL_NUMBER
+		|| AnimRunningSpeed <= AnimWalkingSpeed)
 		return;
-	}
 
-	float PlayRateWalking = (Speed / AnimWalkingSpeed);
-	float PlayRateRunning = (Speed / AnimRunningSpeed);
-	float PlayRateLerped = FMath::Lerp(PlayRateWalking, PlayRateRunning, Walkrun);
-	float PlayRateNotClampedNoScale = PlayRateLerped / Stride;
-	float WorldScale = CachedOwnerLocomotionComponent->GetScaleRatio();
-	float PlayRateNotClamped = PlayRateNotClampedNoScale / WorldScale;
-	
-	PlayRate = FMath::Clamp(PlayRateNotClamped, 0.f, 10.f);
-	//UE_LOG(LogTemp, Warning, TEXT("PlayRate: %f, Speed: %f, Stride: %f, Walkrun: %f"), PlayRate, Speed, Stride, Walkrun);
+	const float ScaledSpeed = Speed / CharacterScale;
+	const bool bRunning = ScaledSpeed > AnimWalkingSpeed;
+	const float SpeedRatio = ScaledSpeed / (bRunning ? AnimRunningSpeed : AnimWalkingSpeed);
+	if (!FMath::IsFinite(SpeedRatio))
+		return;
+
+	Walkrun = bRunning ? 1.f : 0.f;
+	const float CurveInput = FMath::Min(SpeedRatio, 1.f);
+	const UCurveFloat* StrideCurve = bRunning ? RunningStrideCurve : WalkingStrideCurve;
+	const float CurveStride = StrideCurve ? StrideCurve->GetFloatValue(CurveInput) : CurveInput;
+	Stride = FMath::Clamp(FMath::IsFinite(CurveStride) ? CurveStride : CurveInput, CurveInput, 1.f);
+	PlayRate = Stride > 0.f ? SpeedRatio / Stride : 0.f;
 }
 
 void ULocomotionAnimation::UpdateInAirParameters()
@@ -181,42 +178,15 @@ void ULocomotionAnimation::UpdateInAirParameters()
 	}
 }
 
-void ULocomotionAnimation::UpdateHeightValue(float HeightStanding, float HeightCrouching)
+void ULocomotionAnimation::UpdateHeightValue(float, float)
 {
 	if (!CachedOwnerLocomotionComponent.GetInterface())
 		return;
 
-	const float Scale = CachedOwnerLocomotionComponent->GetScaleRatio();
-	CalculateStandCrouch(HeightStanding * Scale, HeightCrouching * Scale);
-}
-
-void ULocomotionAnimation::CalculateStandCrouch(float HeightStanding, float HeightCrouching)
-{
-	if (FMath::IsNearlyZero(HeightCrouching)
-		|| FMath::IsNearlyZero(HeightStanding)
-		|| FMath::IsNearlyZero(HeightStanding - HeightCrouching))
-		return;
-	
-	Crouch = CalculateCrouchAlpha(HeightStanding, HeightCrouching);
+	const FAnimLocomotionHeightValue Height = CachedOwnerLocomotionComponent->GetHeightValue();
+	const float RawCrouch = Height.bIsVR
+		? 1.f - GetDefault<UVRLocomotionSettings>()->GetStandingFraction(Height.Height)
+		: Height.CrouchDelta;
+	Crouch = FMath::Clamp(FMath::IsFinite(RawCrouch) ? RawCrouch : 0.f, 0.001f, 0.999f);
 	Stand = 1.f - Crouch;
-	
-}
-
-float ULocomotionAnimation::CalculateCrouchAlpha(float HeightStanding, float HeightCrouching)
-{
-	FAnimLocomotionHeightValue HeightValue = CachedOwnerLocomotionComponent->GetHeightValue();
-	float PoseDelta = 0.f;
-	if (HeightValue.bIsVR)
-	{
-		float Scale = CachedOwnerLocomotionComponent->GetScaleRatio();
-		float HMDHeight = HeightValue.Height * Scale;
-		float HMDDelta = HeightStanding - HMDHeight;
-		PoseDelta = FMath::Clamp(HMDDelta / (HeightStanding - HeightCrouching), 0.f, 1.f);
-	}
-	else
-	{
-		PoseDelta = HeightValue.CrouchDelta;
-	}
-	
-	return FMath::Clamp(PoseDelta, 0.001f, 0.999f);
 }

@@ -2,6 +2,9 @@
 
 
 #include "Player/VRController.h"
+#include "Player/VRPlayer.h"
+#include "Player/FlatScreenPlayer.h"
+#include "Player/Component/VRController/VRControllerComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputMappingContext.h"
 #include "Engine/LocalPlayer.h"
@@ -24,6 +27,28 @@ void AVRController::SeamlessTravelTo(APlayerController* NewPC)
 	Super::SeamlessTravelTo(NewPC);
 	if (AVRController* NewController = Cast<AVRController>(NewPC))
 		NewController->SetLoginPlayerMode(LoginPlayerMode);
+}
+
+void AVRController::PostProcessInput(const float DeltaTime, const bool bGamePaused)
+{
+	Super::PostProcessInput(DeltaTime, bGamePaused);
+	if (!IsLocalPlayerController())
+		return;
+	if (auto* VRPlayer = GetPawn<AVRPlayer>())
+		VRPlayer->GetVRControllerComponent()->ResolveStickInput();
+	else if (auto* FlatPlayer = GetPawn<AFlatScreenPlayer>())
+		FlatPlayer->ResolveMovementInput();
+}
+
+void AVRController::FlushPressedKeys()
+{
+	Super::FlushPressedKeys();
+	if (!IsLocalPlayerController())
+		return;
+	if (auto* VRPlayer = GetPawn<AVRPlayer>())
+		VRPlayer->GetVRControllerComponent()->ResetStickInput();
+	else if (auto* FlatPlayer = GetPawn<AFlatScreenPlayer>())
+		FlatPlayer->ResetMovementInput();
 }
 
 void AVRController::SetupInputComponent()

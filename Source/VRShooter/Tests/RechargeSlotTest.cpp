@@ -69,6 +69,9 @@ ARechargeTestMagazine::ARechargeTestMagazine()
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
 #include "Editor.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystemInterface.h"
+#include "EnhancedPlayerInput.h"
 #include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
 #include "Engine/OverlapResult.h"
@@ -90,8 +93,12 @@ ARechargeTestMagazine::ARechargeTestMagazine()
 #include "Items/Rifle/Rifle.h"
 #include "Misc/AutomationTest.h"
 #include "InputAction.h"
+#include "InputKeyEventArgs.h"
 #include "InputMappingContext.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "Player/Component/VRController/VRControllerComponent.h"
+#include "Player/VRController.h"
+#include "Player/VRPlayer.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "Tests/ScopedPIESettings.h"
 
@@ -441,17 +448,19 @@ bool FColtAnalogFiringTest::RunTest(const FString& Parameters)
 	const auto* Mapping = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR"));
 	if (!TestNotNull(TEXT("Saved VR input context"), Mapping))
 		return false;
-	int32 HammerMappings = 0;
+	int32 ThumbstickMappings = 0;
 	int32 TriggerMappings = 0;
 	for (const auto& Entry : Mapping->GetMappings())
 		if (const auto* Action = Entry.Action.Get())
 		{
-			if (Action->GetName().StartsWith(TEXT("IA_Hammer")))
+			const bool bThumbstickY = Action->GetName().StartsWith(TEXT("IA_ThumbstickY"));
+			if (bThumbstickY || Action->GetName().StartsWith(TEXT("IA_ThumbstickClick")))
 			{
-				++HammerMappings;
-				const bool bAxis = Action->GetName().Contains(TEXT("Axis"));
-				TestTrue(TEXT("Hammer input is mapped for the correct stick channel without consuming ordinary input"),
-					!Action->bConsumeInput && Entry.Key.GetFName().ToString().EndsWith(bAxis ? TEXT("_Y") : TEXT("_Click")));
+				++ThumbstickMappings;
+				TestTrue(TEXT("Thumbstick input uses the correct key without consuming ordinary input"),
+					!Action->bConsumeInput && Entry.Key.GetFName().ToString().EndsWith(bThumbstickY ? TEXT("_Y") : TEXT("_Click")));
+				TestEqual(TEXT("Thumbstick bindings preserve their value types"), Action->ValueType,
+					bThumbstickY ? EInputActionValueType::Axis1D : EInputActionValueType::Boolean);
 			}
 			else if (Action->GetName() == TEXT("IA_ActionLeft") || Action->GetName() == TEXT("IA_ActionRight"))
 			{
@@ -460,7 +469,7 @@ bool FColtAnalogFiringTest::RunTest(const FString& Parameters)
 				TestTrue(TEXT("Trigger has no action or mapping threshold before grip routing"), Action->Triggers.IsEmpty() && Entry.Triggers.IsEmpty());
 			}
 		}
-	TestEqual(TEXT("Both hands have axis and click mappings for all supported layouts"), HammerMappings, 12);
+	TestEqual(TEXT("Both hands have axis and click mappings for all supported layouts"), ThumbstickMappings, 12);
 	TestTrue(TEXT("VR context preserves both Trigger bindings"), TriggerMappings >= 2);
 
 	FRechargeWorld Scene;
@@ -548,6 +557,312 @@ bool FColtAnalogFiringTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Opening cancels incomplete cylinder travel and the cocked Hammer"), Colt->IsCylinderOpen()
 		&& Colt->GetMechanismState().IndexedSteps == 2 && !Colt->GetMechanismState().bHammerLatched);
 	TestEqual(TEXT("Opening prevents firing"), Colt->GetVirtualShots(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRStickInputRoutingTest, "VRShooter.Input.VRStickRouting",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FVRStickInputRoutingTest::RunTest(const FString& Parameters)
+{
+	struct FGestureEvent
+	{
+		InteractablePointHand Hand;
+		float Value;
+		ETriggerEvent Phase;
+	};
+	TArray<FGestureEvent> Gestures;
+	FVector2D LeftStick = FVector2D::ZeroVector;
+	FVector2D RightStick = FVector2D::ZeroVector;
+	FRechargeWorld Scene;
+	auto* Player = Scene.Spawn<AVRPlayer>(LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C")));
+	auto* Controller = Scene.World->SpawnActor<AVRController>();
+	const auto* Mapping = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR"));
+	if (!TestTrue(TEXT("VR pawn, player controller and mapping context loaded"), Player && Controller && Mapping))
+		return false;
+
+	Controller->SetAsLocalPlayerController();
+	Controller->Possess(Player);
+	auto* Input = NewObject<UEnhancedInputComponent>(Player);
+	auto* PlayerInput = NewObject<UEnhancedPlayerInput>(Controller);
+	Controller->PlayerInput = PlayerInput;
+	Player->SetupPlayerInputComponent(Input);
+	auto* StickInput = Player->GetVRControllerComponent();
+	StickInput->OnLeftStickInput.AddLambda([&LeftStick](const FVector2D& Value) { LeftStick = Value; });
+	StickInput->OnRightStickInput.AddLambda([&RightStick](const FVector2D& Value) { RightStick = Value; });
+	StickInput->OnClickedDownInput.AddLambda([&Gestures](InteractablePointHand Hand, float Value, ETriggerEvent Phase)
+	{
+		Gestures.Add({Hand, Value, Phase});
+	});
+
+	const auto FindAction = [Mapping](const TCHAR* Name) -> const UInputAction*
+	{
+		const auto* Entry = Mapping->GetMappings().FindByPredicate([Name](const FEnhancedActionKeyMapping& Candidate)
+		{
+			return Candidate.Action && Candidate.Action->GetFName() == FName(Name);
+		});
+		return Entry ? Entry->Action.Get() : nullptr;
+	};
+	const auto* Walk = FindAction(TEXT("IA_Walk"));
+	const auto* Turn = FindAction(TEXT("IA_Turn"));
+	const auto* Jump = FindAction(TEXT("IA_Jump"));
+	const auto* LeftAxis = FindAction(TEXT("IA_ThumbstickYLeft"));
+	const auto* RightAxis = FindAction(TEXT("IA_ThumbstickYRight"));
+	const auto* LeftClick = FindAction(TEXT("IA_ThumbstickClickLeft"));
+	const auto* RightClick = FindAction(TEXT("IA_ThumbstickClickRight"));
+	const auto* RightTrigger = FindAction(TEXT("IA_ActionRight"));
+	if (!TestTrue(TEXT("All tested actions exist in the saved mapping context"),
+		Walk && Turn && Jump && LeftAxis && RightAxis && LeftClick && RightClick && RightTrigger))
+		return false;
+
+	const auto CountBindings = [](const UEnhancedInputComponent& Component, const UInputAction* Action, ETriggerEvent Phase)
+	{
+		int32 Count = 0;
+		for (const auto& Binding : Component.GetActionEventBindings())
+			if (Binding->GetAction() == Action && Binding->GetTriggerEvent() == Phase)
+				++Count;
+		return Count;
+	};
+	TestEqual(TEXT("VR has one walk binding"), CountBindings(*Input, Walk, ETriggerEvent::Triggered), 1);
+	TestEqual(TEXT("VR keeps its jump binding"), CountBindings(*Input, Jump, ETriggerEvent::Started), 1);
+
+	constexpr float Step = 1.f / 90.f;
+	const auto Process = [&]()
+	{
+		Player->ConsumeMovementInputVector();
+		PlayerInput->ProcessInputStack({Input}, Step, false);
+		StickInput->SecondaryTick(Step);
+		return Player->ConsumeMovementInputVector();
+	};
+	const auto PushLeft = [&](const FVector2D& Vector, float Down)
+	{
+		PlayerInput->InjectInputForAction(Walk, Vector);
+		PlayerInput->InjectInputForAction(LeftAxis, -Down);
+	};
+	const auto PushRight = [&](const FVector2D& Vector, float Down)
+	{
+		PlayerInput->InjectInputForAction(Turn, Vector);
+		PlayerInput->InjectInputForAction(RightAxis, -Down);
+	};
+	const auto ExpectGesture = [&](const TCHAR* What, InteractablePointHand Hand, ETriggerEvent Phase, float Value)
+	{
+		TestTrue(What, !Gestures.IsEmpty() && Gestures.Last().Hand == Hand && Gestures.Last().Phase == Phase
+			&& FMath::IsNearlyEqual(Gestures.Last().Value, Value));
+	};
+
+	const FVector2D Down(0., -0.75);
+	const FVector2D DiagonalDown(0.25, -0.75);
+	PushLeft(Down, 0.75f);
+	TestFalse(TEXT("Unclicked down reaches locomotion"), Process().IsZero());
+	TestEqual(TEXT("Unclicked axis retains ordinary negative Y"), LeftStick, Down);
+	TestTrue(TEXT("Unclicked down emits no combination"), Gestures.IsEmpty());
+
+	PushLeft(DiagonalDown, 0.75f);
+	PlayerInput->InjectInputForAction(LeftClick, true);
+	PlayerInput->InjectInputForAction(Turn, Down);
+	PlayerInput->InjectInputForAction(RightAxis, -0.75f);
+	Process();
+	TestEqual(TEXT("Axis and click in the same update preserve X and consume Y"), LeftStick, FVector2D(0.25, 0.));
+	TestEqual(TEXT("Left click leaves right ordinary down intact"), RightStick, Down);
+	ExpectGesture(TEXT("Combination begins with analog magnitude and empty hands"),
+		InteractablePointHand::Left, ETriggerEvent::Started, 0.75f);
+
+	PlayerInput->InjectInputForAction(LeftClick, true);
+	PushLeft(Down, 0.5f);
+	TestTrue(TEXT("The empty hand combination produces no backward locomotion"), Process().IsZero());
+	ExpectGesture(TEXT("Held click updates analog magnitude"), InteractablePointHand::Left, ETriggerEvent::Triggered, 0.5f);
+
+	PushLeft(Down, 0.75f);
+	PlayerInput->InjectInputForAction(LeftClick, false);
+	TestFalse(TEXT("Releasing click while down restores movement in the same update"), Process().IsZero());
+	ExpectGesture(TEXT("Click release ends the combination"), InteractablePointHand::Left, ETriggerEvent::Completed, 0.f);
+	const int32 GestureCount = Gestures.Num();
+	const auto* CancelClick = Input->GetActionEventBindings().FindByPredicate([LeftClick](const auto& Binding)
+	{
+		return Binding->GetAction() == LeftClick && Binding->GetTriggerEvent() == ETriggerEvent::Canceled;
+	});
+	if (!TestNotNull(TEXT("Click cancellation binding"), CancelClick))
+		return false;
+	(*CancelClick)->Execute(FInputActionInstance(LeftClick));
+	PushLeft(Down, 0.75f);
+	Process();
+	TestEqual(TEXT("A canceled inactive click preserves the ordinary down input"), LeftStick, Down);
+	TestEqual(TEXT("Release is emitted once and inactive cancellation emits no gesture"), Gestures.Num(), GestureCount);
+
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PushRight(DiagonalDown, 0.75f);
+	Process();
+	TestEqual(TEXT("Right click resolves negative Y while retaining yaw input"), RightStick, FVector2D(0.25, 0.));
+	ExpectGesture(TEXT("Right combination starts with the click injected first"),
+		InteractablePointHand::Right, ETriggerEvent::Started, 0.75f);
+
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PlayerInput->InjectInputForAction(Turn, FVector2D(0.25, 0.5));
+	PlayerInput->InjectInputForAction(RightAxis, 0.5f);
+	Process();
+	TestEqual(TEXT("Clicked positive Y preserves both ordinary axes"), RightStick, FVector2D(0.25, 0.5));
+	ExpectGesture(TEXT("Returning through center with click held releases"), InteractablePointHand::Right, ETriggerEvent::Completed, 0.f);
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PushRight(Down, 0.75f);
+	Process();
+	ExpectGesture(TEXT("Click stays active for a new downward stroke"), InteractablePointHand::Right, ETriggerEvent::Started, 0.75f);
+
+	Input = NewObject<UEnhancedInputComponent>(Player);
+	Player->SetupPlayerInputComponent(Input);
+	ExpectGesture(TEXT("Rebinding cancels an active chord"), InteractablePointHand::Right, ETriggerEvent::Canceled, 0.f);
+	Process();
+	TestTrue(TEXT("Rebinding clears the old ordinary vectors"), LeftStick.IsZero() && RightStick.IsZero());
+
+	auto* Hand = Player->GetGrabManager()->FindHandSlot(InteractablePointHand::Right);
+	auto* Magazine = Scene.Spawn<ARifleMagazine>(MagazineClass());
+	auto* Colt = Scene.Spawn<ABasicRevolver>(ColtLoadingClass());
+	if (!TestTrue(TEXT("Grip and both test items are available"), Hand && Magazine && Colt))
+		return false;
+
+	// Give the simulated hand a deterministic collision body in the headset-free world.
+	auto* HandBody = Cast<UStaticMeshComponent>(Hand->GetAttachParent());
+	auto* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestTrue(TEXT("The test can configure the physical hand body"), HandBody && Cube))
+		return false;
+	HandBody->SetStaticMesh(Cube);
+	HandBody->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+	HandBody->SetSimulatePhysics(true);
+	if (!TestTrue(TEXT("The hand has a live weld endpoint"), HandBody->IsSimulatingPhysics() && Hand->IsInteractionEnabled()))
+		return false;
+
+	GripInstant(*Hand, *Magazine);
+	TestTrue(TEXT("Magazine has a confirmed grip without analog actions"), !Hand->IsHandFree() && !Hand->HasAnalogActionGrip());
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PushRight(Down, 0.75f);
+	Process();
+	TestTrue(TEXT("A non-analog grip receives the same ordinary vector"), RightStick.IsZero());
+	ExpectGesture(TEXT("A non-analog grip produces the same combination"),
+		InteractablePointHand::Right, ETriggerEvent::Started, 0.75f);
+	Process();
+	Hand->ForceRelease();
+
+	GripInstant(*Hand, *Colt);
+	if (!TestTrue(TEXT("Colt has a confirmed analog grip"), Hand->HasAnalogActionGrip()))
+		return false;
+	FindFProperty<FBoolProperty>(ABasicRevolver::StaticClass(), TEXT("bTriggerCocksHammer"))->SetPropertyValue_InContainer(Colt, false);
+	Process();
+	PlayerInput->InjectInputForAction(RightTrigger, 1.f);
+	Process();
+	PlayerInput->InjectInputForAction(RightTrigger, 1.f);
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PushRight(Down, 1.f);
+	Process();
+	TestTrue(TEXT("Closed Colt leaves ordinary downward input suppressed"), RightStick.IsZero());
+	ExpectGesture(TEXT("Closed Colt receives the same combination"), InteractablePointHand::Right, ETriggerEvent::Started, 1.f);
+	TestEqual(TEXT("Analog combination reaches the Colt"), Colt->GetMechanismPose().Hammer, 1.f);
+
+	Controller->FlushPressedKeys();
+	PlayerInput->InjectInputForAction(RightTrigger, 1.f);
+	Process();
+	ExpectGesture(TEXT("Flushing keys cancels the chord"), InteractablePointHand::Right, ETriggerEvent::Canceled, 0.f);
+	TestEqual(TEXT("Cancellation with trigger held causes no hammer fall"), Colt->GetDryFireCount(), 0);
+
+	Process();
+	PlayerInput->InjectInputForAction(RightTrigger, 1.f);
+	Process();
+	PlayerInput->InjectInputForAction(RightTrigger, 1.f);
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PushRight(Down, 1.f);
+	Process();
+	PlayerInput->InjectInputForAction(RightTrigger, 1.f);
+	PushRight(Down, 1.f);
+	Process();
+	TestEqual(TEXT("Ordinary release still reaches the analog grip"), Colt->GetDryFireCount(), 1);
+
+	Hand->ReloadAction();
+	Colt->Tick(1.f);
+	TestTrue(TEXT("Colt cylinder is open"), Colt->IsCylinderOpen());
+	PlayerInput->InjectInputForAction(RightClick, true);
+	PushRight(Down, 1.f);
+	Process();
+	TestTrue(TEXT("Open cylinder leaves the same ordinary output"), RightStick.IsZero());
+	ExpectGesture(TEXT("Open cylinder leaves the same combination"), InteractablePointHand::Right, ETriggerEvent::Started, 1.f);
+	Hand->ForceRelease();
+
+	auto* Desktop = Scene.Spawn<ABasicPlayer>(LoadClass<ABasicPlayer>(nullptr, TEXT("/Game/Player/BP_FlatScreenPlayer.BP_FlatScreenPlayer_C")));
+	if (!TestNotNull(TEXT("Desktop player Blueprint"), Desktop))
+		return false;
+	Controller->Possess(Desktop);
+	auto* DesktopInput = NewObject<UEnhancedInputComponent>(Desktop);
+	Desktop->SetupPlayerInputComponent(DesktopInput);
+	TestEqual(TEXT("Desktop keeps one ordinary walk binding"), CountBindings(*DesktopInput, Walk, ETriggerEvent::Triggered), 1);
+	TestEqual(TEXT("Desktop keeps its jump binding"), CountBindings(*DesktopInput, Jump, ETriggerEvent::Started), 1);
+	Desktop->ConsumeMovementInputVector();
+	PushLeft(Down, 0.75f);
+	PlayerInput->InjectInputForAction(LeftClick, true);
+	PlayerInput->ProcessInputStack({DesktopInput}, Step, false);
+	TestFalse(TEXT("Desktop walk uses the ordinary input"), Desktop->ConsumeMovementInputVector().IsZero());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRJumpDirectionTest, "VRShooter.Input.VRJumpDirection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FVRJumpDirectionTest::RunTest(const FString& Parameters)
+{
+	struct FTestInputSubsystem : IEnhancedInputSubsystemInterface
+	{
+		UEnhancedPlayerInput* PlayerInput = nullptr;
+		TMap<TObjectPtr<const UInputAction>, FInjectedInput> ContinuousInputs;
+
+		virtual UEnhancedPlayerInput* GetPlayerInput() const override { return PlayerInput; }
+		virtual TMap<TObjectPtr<const UInputAction>, FInjectedInput>& GetContinuouslyInjectedInputs() override
+		{
+			return ContinuousInputs;
+		}
+	};
+
+	const auto* Context = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR"));
+	const auto* Jump = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Jump.IA_Jump"));
+	if (!TestTrue(TEXT("The saved input context and jump action exist"), Context && Jump))
+		return false;
+
+	FRechargeWorld Scene;
+	auto* PlayerInput = NewObject<UEnhancedPlayerInput>(Scene.World->GetFirstPlayerController());
+	FTestInputSubsystem Subsystem;
+	Subsystem.PlayerInput = PlayerInput;
+	FModifyContextOptions Options;
+	Options.bForceImmediately = true;
+	Subsystem.AddMappingContext(Context, 0, Options);
+
+	auto* Input = NewObject<UEnhancedInputComponent>();
+	int32 JumpRequests = 0;
+	Input->BindActionInstanceLambda(Jump, ETriggerEvent::Started, [&JumpRequests](const FInputActionInstance&) { ++JumpRequests; });
+	constexpr float Step = 1.f / 90.f;
+	const auto SendKey = [&](const FKey& Key, EInputEvent Event, float Value)
+	{
+		PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Event, Value));
+	};
+	const auto SendStick = [&](float Y)
+	{
+		SendKey(EKeys::OculusTouch_Right_Thumbstick_Y, IE_Axis, Y);
+		PlayerInput->ProcessInputStack({Input}, Step, false);
+	};
+
+	SendStick(-1.f);
+	TestEqual(TEXT("Right stick down does not request jump"), JumpRequests, 0);
+	SendStick(0.f);
+	SendKey(EKeys::OculusTouch_Right_Thumbstick_Click, IE_Pressed, 1.f);
+	SendStick(-1.f);
+	TestEqual(TEXT("Clicked right stick down does not request jump"), JumpRequests, 0);
+	SendKey(EKeys::OculusTouch_Right_Thumbstick_Click, IE_Released, 0.f);
+	SendStick(1.f);
+	TestEqual(TEXT("Reversing directly to full positive Y requests one jump"), JumpRequests, 1);
+	SendStick(1.f);
+	TestEqual(TEXT("Holding positive Y does not repeat the request"), JumpRequests, 1);
+	SendStick(0.59f);
+	TestEqual(TEXT("Positive Y below 0.6 does not request jump"), JumpRequests, 1);
+	SendStick(0.6f);
+	TestEqual(TEXT("Crossing the existing 0.6 threshold requests jump again"), JumpRequests, 2);
+	SendStick(-1.f);
+	SendKey(EKeys::SpaceBar, IE_Pressed, 1.f);
+	SendStick(-1.f);
+	TestEqual(TEXT("Space Bar still requests jump with the right stick down"), JumpRequests, 3);
 	return true;
 }
 

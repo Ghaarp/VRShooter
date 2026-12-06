@@ -10,6 +10,7 @@
 #include "LocomotionAnimation.generated.h"
 
 class ILocomotionAnimCompatible;
+class UCurveFloat;
 
 USTRUCT(BlueprintType)
 struct FSpeedComponents
@@ -54,11 +55,17 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Settings")
 	float SpeedInterpolation = 5.f;
 
-	UPROPERTY(EditAnywhere, category = "Play rate settings")
-	float AnimWalkingSpeed = 150.f;
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="cm/s"))
+	float AnimWalkingSpeed;
 
-	UPROPERTY(EditAnywhere, category = "Play rate settings")
-	float AnimRunningSpeed = 350.f;
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="cm/s"))
+	float AnimRunningSpeed;
+
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
+	TObjectPtr<UCurveFloat> WalkingStrideCurve;
+
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
+	TObjectPtr<UCurveFloat> RunningStrideCurve;
 
 	// ABP
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")
@@ -125,15 +132,7 @@ protected:
 	UPROPERTY()
 	TScriptInterface<ILocomotionAnimCompatible> CachedOwnerLocomotionComponent;
 
-	UPROPERTY()
-	float MaxWalkingSpeed = 0.f;
-
-	UPROPERTY()
-	float MaxRunningSpeed = 0.f;
-
 	//Functions ----------------------------------------------------
-	void CalculateStandCrouch(float HeightStanding, float HeightCrouching);
-	float CalculateCrouchAlpha(float HeightStanding, float HeightCrouching);
 
 	//Initialization
 	void UpdateOwner();
@@ -144,9 +143,7 @@ protected:
 	void UpdateAimPitch();
 	void UpdateSpeedComponents(float DeltaSeconds);
 	void UpdateMovementDirection();
-	void UpdateStride();
-	void UpdateWalkRun();
-	void UpdatePlayRatio();
+	void UpdateGait();
 	void UpdateInAirParameters();
 
 	//IPoseHeightNodeCompatible implementation

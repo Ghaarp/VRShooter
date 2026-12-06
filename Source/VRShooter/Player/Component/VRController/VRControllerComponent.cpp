@@ -30,14 +30,16 @@ UVRControllerComponent::UVRControllerComponent()
 	static ConstructorHelpers::FObjectFinder<UInputAction> RightReload(TEXT("/Game/Input/IA_ReloadActionRight.IA_ReloadActionRight"));
 	LeftReloadAction = LeftReload.Object;
 	RightReloadAction = RightReload.Object;
-	static ConstructorHelpers::FObjectFinderOptional<UInputAction> LeftAxis(TEXT("/Game/Input/IA_HammerAxisLeft.IA_HammerAxisLeft"));
-	static ConstructorHelpers::FObjectFinderOptional<UInputAction> RightAxis(TEXT("/Game/Input/IA_HammerAxisRight.IA_HammerAxisRight"));
-	static ConstructorHelpers::FObjectFinderOptional<UInputAction> LeftClick(TEXT("/Game/Input/IA_HammerClickLeft.IA_HammerClickLeft"));
-	static ConstructorHelpers::FObjectFinderOptional<UInputAction> RightClick(TEXT("/Game/Input/IA_HammerClickRight.IA_HammerClickRight"));
-	LeftHammerAxis = LeftAxis.Get();
-	RightHammerAxis = RightAxis.Get();
-	LeftHammerClick = LeftClick.Get();
-	RightHammerClick = RightClick.Get();
+	static ConstructorHelpers::FObjectFinder<UInputAction> LeftPhysicalAxis(TEXT("/Game/Input/IA_Thumbstick2DLeft.IA_Thumbstick2DLeft"));
+	static ConstructorHelpers::FObjectFinderOptional<UInputAction> LeftAxis(TEXT("/Game/Input/IA_ThumbstickYLeft.IA_ThumbstickYLeft"));
+	static ConstructorHelpers::FObjectFinderOptional<UInputAction> RightAxis(TEXT("/Game/Input/IA_ThumbstickYRight.IA_ThumbstickYRight"));
+	static ConstructorHelpers::FObjectFinderOptional<UInputAction> LeftClick(TEXT("/Game/Input/IA_ThumbstickClickLeft.IA_ThumbstickClickLeft"));
+	static ConstructorHelpers::FObjectFinderOptional<UInputAction> RightClick(TEXT("/Game/Input/IA_ThumbstickClickRight.IA_ThumbstickClickRight"));
+	LeftThumbstickY = LeftAxis.Get();
+	LeftThumbstick2D = LeftPhysicalAxis.Object;
+	RightThumbstickY = RightAxis.Get();
+	LeftThumbstickClick = LeftClick.Get();
+	RightThumbstickClick = RightClick.Get();
 	
 	SecondaryComponentTick.bCanEverTick = true;
 	SecondaryComponentTick.bStartWithTickEnabled = true;
@@ -115,9 +117,8 @@ void UVRControllerComponent::SecondaryTick(float DeltaTime)
 		{
 			auto& State = GetActionState(Hand);
 			if (auto* Slot = GrabManager->FindHandSlot(Hand))
-				Slot->AnalogActionInput(State.Trigger, State.bStickClicked ? State.HammerPull : 0.f,
-					State.bStickClicked && State.HammerPull > 0.f, State.bCanceled);
-			State.bCanceled = false;
+				Slot->AnalogActionInput(State.Trigger, State.ClickedDown, State.ClickedDown > 0.f, State.bAnalogCanceled);
+			State.bAnalogCanceled = false;
 		}
 	/*
 	if(!bDisableVRCamera)
@@ -133,7 +134,7 @@ void UVRControllerComponent::SecondaryTick(float DeltaTime)
 }
 
 // Input -------------------------------------------------------------------------------------------------------------
-void UVRControllerComponent::BindPlayerInput(UInputComponent* PlayerInputComponent)
+void UVRControllerComponent::BindPlayerInput(UInputComponent* PlayerInputComponent, const UInputAction* WalkAction)
 {
 	UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent);
 
@@ -144,11 +145,12 @@ void UVRControllerComponent::BindPlayerInput(UInputComponent* PlayerInputCompone
 		return;
 	}
 
-	EnhancedInputComponent->BindAction(TurnAction, ETriggerEvent::Triggered, this, &UVRControllerComponent::Turn);
+	EnhancedInputComponent->ClearBindingsForObject(this);
 	bLeftGrabActive = false;
 	bRightGrabActive = false;
-	LeftActionState = {};
-	RightActionState = {};
+	LeftActionState.Trigger = 0.f;
+	RightActionState.Trigger = 0.f;
+	ResetStickInput();
 	if (LeftGrabAction)
 	{
 		EnhancedInputComponent->BindAction(LeftGrabAction, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandleGrabInput, InteractablePointHand::Left);
@@ -177,20 +179,26 @@ void UVRControllerComponent::BindPlayerInput(UInputComponent* PlayerInputCompone
 		EnhancedInputComponent->BindAction(LeftReloadAction, ETriggerEvent::Started, this, &UVRControllerComponent::HandleReloadInput, InteractablePointHand::Left);
 	if (RightReloadAction)
 		EnhancedInputComponent->BindAction(RightReloadAction, ETriggerEvent::Started, this, &UVRControllerComponent::HandleReloadInput, InteractablePointHand::Right);
+	if (LeftThumbstick2D)
+	{
+		EnhancedInputComponent->BindAction(LeftThumbstick2D, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandlePhysicalMovementStick);
+		EnhancedInputComponent->BindAction(LeftThumbstick2D, ETriggerEvent::Canceled, this, &UVRControllerComponent::ResetSprintInput);
+	}
 	for (const InteractablePointHand Hand : {InteractablePointHand::Left, InteractablePointHand::Right})
 	{
 		const bool bLeft = Hand == InteractablePointHand::Left;
-		if (const UInputAction* Axis = bLeft ? LeftHammerAxis.Get() : RightHammerAxis.Get())
+		if (const UInputAction* Axis = bLeft ? WalkAction : TurnAction)
+			EnhancedInputComponent->BindAction(Axis, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandleStickAxis, Hand);
+		if (const UInputAction* Axis = bLeft ? LeftThumbstickY.Get() : RightThumbstickY.Get())
 		{
-			EnhancedInputComponent->BindAction(Axis, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandleHammerAxis, Hand);
-			EnhancedInputComponent->BindAction(Axis, ETriggerEvent::Completed, this, &UVRControllerComponent::ResetHammerAxis, Hand);
-			EnhancedInputComponent->BindAction(Axis, ETriggerEvent::Canceled, this, &UVRControllerComponent::CancelHammerInput, Hand);
+			EnhancedInputComponent->BindAction(Axis, ETriggerEvent::Triggered, this, &UVRControllerComponent::HandleThumbstickY, Hand);
+			EnhancedInputComponent->BindAction(Axis, ETriggerEvent::Canceled, this, &UVRControllerComponent::CancelStickInput, Hand, false);
 		}
-		if (const UInputAction* Click = bLeft ? LeftHammerClick.Get() : RightHammerClick.Get())
+		if (const UInputAction* Click = bLeft ? LeftThumbstickClick.Get() : RightThumbstickClick.Get())
 		{
-			EnhancedInputComponent->BindAction(Click, ETriggerEvent::Started, this, &UVRControllerComponent::HandleHammerClick, Hand, true);
-			EnhancedInputComponent->BindAction(Click, ETriggerEvent::Completed, this, &UVRControllerComponent::HandleHammerClick, Hand, false);
-			EnhancedInputComponent->BindAction(Click, ETriggerEvent::Canceled, this, &UVRControllerComponent::CancelHammerInput, Hand);
+			EnhancedInputComponent->BindAction(Click, ETriggerEvent::Started, this, &UVRControllerComponent::HandleThumbstickClick, Hand, true);
+			EnhancedInputComponent->BindAction(Click, ETriggerEvent::Completed, this, &UVRControllerComponent::HandleThumbstickClick, Hand, false);
+			EnhancedInputComponent->BindAction(Click, ETriggerEvent::Canceled, this, &UVRControllerComponent::CancelStickInput, Hand, true);
 		}
 	}
 }
@@ -219,37 +227,115 @@ void UVRControllerComponent::ResetActionInput(InteractablePointHand Hand)
 void UVRControllerComponent::CancelActionInput(InteractablePointHand Hand)
 {
 	ResetActionInput(Hand);
-	GetActionState(Hand).bCanceled = true;
+	GetActionState(Hand).bAnalogCanceled = true;
 }
 
-void UVRControllerComponent::HandleHammerAxis(const FInputActionValue& Value, InteractablePointHand Hand)
+void UVRControllerComponent::HandleStickAxis(const FInputActionValue& Value, InteractablePointHand Hand)
 {
-	GetActionState(Hand).HammerPull = FMath::Clamp(-Value.Get<float>(), 0.f, 1.f);
+	GetActionState(Hand).Stick = Value.Get<FVector2D>();
 }
 
-void UVRControllerComponent::ResetHammerAxis(InteractablePointHand Hand)
+void UVRControllerComponent::HandleThumbstickY(const FInputActionValue& Value, InteractablePointHand Hand)
 {
-	GetActionState(Hand).HammerPull = 0.f;
+	GetActionState(Hand).DownAxis = FMath::Clamp(-Value.Get<float>(), 0.f, 1.f);
 }
 
-void UVRControllerComponent::HandleHammerClick(InteractablePointHand Hand, bool bClicked)
+void UVRControllerComponent::HandlePhysicalMovementStick(const FInputActionValue& Value)
 {
-	GetActionState(Hand).bStickClicked = bClicked;
+	LeftPhysicalStick = Value.Get<FVector2D>();
 }
 
-void UVRControllerComponent::CancelHammerInput(InteractablePointHand Hand)
+void UVRControllerComponent::HandleThumbstickClick(InteractablePointHand Hand, bool bClicked)
 {
 	auto& State = GetActionState(Hand);
-	State.bCanceled |= State.bStickClicked && State.HammerPull > 0.f;
-	State.bStickClicked = false;
-	State.HammerPull = 0.f;
+	if (Hand == InteractablePointHand::Left)
+		bLeftStickPressed |= bClicked && !State.bStickClicked;
+	State.bStickClicked = bClicked;
 }
 
-bool UVRControllerComponent::IsUsingHammerStick(InteractablePointHand Hand) const
+void UVRControllerComponent::CancelStickInput(InteractablePointHand Hand, bool bClickCanceled)
 {
-	const auto& State = Hand == InteractablePointHand::Left ? LeftActionState : RightActionState;
-	const auto* Slot = GrabManager ? GrabManager->FindHandSlot(Hand) : nullptr;
-	return State.bStickClicked && Slot && Slot->HasAnalogActionGrip();
+	auto& State = GetActionState(Hand);
+	State.bStickCanceled = true;
+	if (bClickCanceled)
+		State.bStickClicked = false;
+}
+
+void UVRControllerComponent::ResetSprintInput()
+{
+	LeftPhysicalStick = FVector2D::ZeroVector;
+	bLeftStickPressed = false;
+	if (AActor* OwningActor = GetOwner())
+		if (auto* Movement = OwningActor->FindComponentByClass<URoomScaleMovementComponent>())
+			Movement->StopSprint();
+}
+
+void UVRControllerComponent::ResetStickInput()
+{
+	ResetSprintInput();
+	for (const InteractablePointHand Hand : {InteractablePointHand::Left, InteractablePointHand::Right})
+	{
+		auto& State = GetActionState(Hand);
+		const bool bWasActive = State.ClickedDown > 0.f;
+		State.Stick = FVector2D::ZeroVector;
+		State.DownAxis = 0.f;
+		State.ClickedDown = 0.f;
+		State.bStickClicked = false;
+		State.bStickCanceled = false;
+		State.bAnalogCanceled |= bWasActive;
+		if (bWasActive)
+			OnClickedDownInput.Broadcast(Hand, 0.f, ETriggerEvent::Canceled);
+	}
+}
+
+void UVRControllerComponent::ResolveStickInput()
+{
+	for (const InteractablePointHand Hand : {InteractablePointHand::Left, InteractablePointHand::Right})
+	{
+		auto& State = GetActionState(Hand);
+		const bool bWasActive = State.ClickedDown > 0.f;
+		const bool bCanceled = State.bStickCanceled;
+		FVector2D Stick = State.Stick;
+		const bool bSuppressDown = State.bStickClicked || (bWasActive && bCanceled);
+		if (bSuppressDown)
+			Stick.Y = FMath::Max(Stick.Y, 0.);
+
+
+		const float ClickedDown = State.bStickClicked && !bCanceled ? State.DownAxis : 0.f;
+		State.ClickedDown = ClickedDown;
+		State.bAnalogCanceled |= bWasActive && bCanceled;
+		State.Stick = FVector2D::ZeroVector;
+		State.DownAxis = 0.f;
+		State.bStickCanceled = false;
+
+		if (ClickedDown > 0.f)
+			OnClickedDownInput.Broadcast(Hand, ClickedDown, bWasActive ? ETriggerEvent::Triggered : ETriggerEvent::Started);
+		else if (bWasActive)
+			OnClickedDownInput.Broadcast(Hand, 0.f, bCanceled ? ETriggerEvent::Canceled : ETriggerEvent::Completed);
+
+		if (Hand == InteractablePointHand::Left)
+		{
+			if (auto* Movement = GetOwner()->FindComponentByClass<URoomScaleMovementComponent>())
+			{
+				FVector2D MovementStick = LeftPhysicalStick;
+				if (bSuppressDown)
+					MovementStick.Y = FMath::Max(MovementStick.Y, 0.);
+
+				if (bCanceled)
+					Movement->StopSprint();
+				else if (Movement->UpdateSprintInput(LeftPhysicalStick, MovementStick, bLeftStickPressed))
+					Stick = MovementStick;
+			}
+			LeftPhysicalStick = FVector2D::ZeroVector;
+			bLeftStickPressed = false;
+			OnLeftStickInput.Broadcast(Stick);
+		}
+		else
+		{
+			OnRightStickInput.Broadcast(Stick);
+			Turn(Stick);
+		}
+	}
 }
 
 void UVRControllerComponent::HandleGrabInput(const FInputActionValue& Value, InteractablePointHand Hand)
@@ -287,30 +373,21 @@ void UVRControllerComponent::Release(InteractablePointHand Hand)
 		GrabManager->Release(Hand);
 }
 
-void UVRControllerComponent::Turn(const FInputActionValue& Value)
+void UVRControllerComponent::Turn(const FVector2D& Stick)
 {
-	if (!CameraComponent || !VROrigin)
+	if (Stick.IsZero() || !CameraComponent || !VROrigin)
 		return;
 
 	if (!bDisableVRCamera)
 	{
-		const float Angle = RotationRate * Value.Get<FVector2D>().X * GetWorld()->GetDeltaSeconds();
+		const float Angle = RotationRate * Stick.X * GetWorld()->GetDeltaSeconds();
 		if (auto* Movement = GetOwner()->FindComponentByClass<URoomScaleMovementComponent>())
 			Movement->AddRoomScaleTurn(Angle);
 	}
 	else
 	{
-		FVector2D TurnVector = Value.Get<FVector2D>();
-		float DeltaAxisX = TurnVector.X;
-		float DeltaAxisY = TurnVector.Y;
-		if (DeltaAxisY < 0.f && IsUsingHammerStick(InteractablePointHand::Right))
-			DeltaAxisY = 0.f;
-		float DeltaTime = GetWorld()->GetDeltaSeconds();
-
-		float AngleX = RotationRate * DeltaAxisX * DeltaTime;
-		float AngleY = RotationRate * DeltaAxisY * DeltaTime;
-
-		VROrigin->AddRelativeRotation(FRotator(AngleY, AngleX, 0));
+		const FVector2D Angles = Stick * (RotationRate * GetWorld()->GetDeltaSeconds());
+		VROrigin->AddRelativeRotation(FRotator(Angles.Y, Angles.X, 0));
 	}
 	
 }

@@ -7,6 +7,7 @@
 #include "Player/Component/VRController/XRRecenterComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
+#include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Common/Structs.h"
 #include "Components/SceneComponent.h"
 #include "Camera/CameraComponent.h"
@@ -298,14 +299,17 @@ bool AVRPlayer::TryGetHMDTransform(FTransform& Transform) const
 FVector AVRPlayer::GetLocomotionVelocity() const
 {
 	const URoomScaleMovementComponent* Movement = Cast<URoomScaleMovementComponent>(GetCharacterMovement());
-	return Movement ? Movement->GetLocomotionVelocity() : GetVelocity();
+	return Movement ? Movement->GetAnimationVelocity() : GetVelocity();
 }
 
 void AVRPlayer::GatherCurrentMovement()
 {
 	Super::GatherCurrentMovement();
 	if (IsReplicatingMovement())
-		GetReplicatedMovement_Mutable().LinearVelocity = GetLocomotionVelocity();
+	{
+		const auto* Movement = Cast<URoomScaleMovementComponent>(GetCharacterMovement());
+		GetReplicatedMovement_Mutable().LinearVelocity = Movement ? Movement->GetLocomotionVelocity() : GetVelocity();
+	}
 }
 
 void AVRPlayer::InitializeLocalTracking()
@@ -320,6 +324,8 @@ void AVRPlayer::InitializeLocalTracking()
 void AVRPlayer::PawnClientRestart()
 {
 	Super::PawnClientRestart();
+	if (auto* Movement = Cast<URoomScaleMovementComponent>(GetCharacterMovement()))
+		Movement->ResetPresentationMotion();
 	InitializeLocalTracking();
 }
 
@@ -359,7 +365,9 @@ void AVRPlayer::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AVRPlayer::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
-	VRControllerComponent->BindPlayerInput(PlayerInputComponent);
+	VRControllerComponent->OnLeftStickInput.RemoveAll(LocomotionComponent.Get());
+	VRControllerComponent->OnLeftStickInput.AddUObject(LocomotionComponent.Get(), &ULocomotionComponent::Walk);
+	VRControllerComponent->BindPlayerInput(PlayerInputComponent, LocomotionComponent->GetWalkAction());
 }
 
 // IVRLocomotionControllable interface ----------------------------------

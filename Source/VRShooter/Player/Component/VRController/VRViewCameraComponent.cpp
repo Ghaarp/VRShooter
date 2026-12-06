@@ -143,10 +143,12 @@ void UVRViewCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& De
 	UpdateSocketView(false);
 	Super::GetCameraView(DeltaTime, DesiredView);
 	if (VRRotationTrace::IsCapturing())
-		if (const auto* Player = Cast<AVRPlayer>(GetOwner()); Player && Player->IsLocallyControlled())
+		if (auto* Player = Cast<AVRPlayer>(GetOwner()); Player && Player->IsLocallyControlled())
 		{
-			TRACE_BOOKMARK(TEXT("VRRotation Camera frame=%llu dt=%.6f camera=%s base=%s"),
-				GFrameCounter, FApp::GetDeltaTime(), *DesiredView.Rotation.Quaternion().ToString(), *ViewHMDOrientation.ToString());
+			const auto Socket = Player->GetVRViewPoint();
+			TRACE_BOOKMARK(TEXT("VRRotation Camera frame=%llu dt=%.6f camera=%s base=%s position=%s socketZ=%.4f socketValid=%d"),
+				GFrameCounter, FApp::GetDeltaTime(), *DesiredView.Rotation.Quaternion().ToString(), *ViewHMDOrientation.ToString(),
+				*DesiredView.Location.ToString(), Socket.SocketTransform.GetLocation().Z, int32(Socket.bIsSocketFound));
 		}
 }
 

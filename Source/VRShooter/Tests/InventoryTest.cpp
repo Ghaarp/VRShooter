@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Components/CapsuleComponent.h"
+#include "InteractiveSystem/Physics/ChaosCollisionIgnoreSubsystem.h"
 #include "Tests/InventoryTestTypes.h"
 #include "UObject/UnrealType.h"
 #include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
@@ -219,6 +220,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryTransferTest, "VRShooter.Interaction.
 bool FInventoryTransferTest::RunTest(const FString& Parameters)
 {
 	FInventoryWorld Scene;
+	UCapsuleComponent* Capsule = NewObject<UCapsuleComponent>(Scene.Player);
+	Scene.Player->AddInstanceComponent(Capsule);
+	Capsule->SetCollisionProfileName(TEXT("Pawn"));
+	Capsule->RegisterComponent();
+	UPrimitiveComponent* Body = CastChecked<UPrimitiveComponent>(Scene.Item->GetRootComponent());
+	const auto* Registry = Scene.World->GetSubsystem<UChaosCollisionIgnoreSubsystem>();
+	const auto OriginalCollision = Body->GetCollisionEnabled();
 	Scene.Grab();
 	TestTrue(TEXT("The source is a real hand constraint"), Scene.Player->Hand->IsWeldedTo(Scene.Item->Grip));
 	Scene.Player->Hand->SetWorldLocation(Scene.Player->Inventory->GetPointLocation());
@@ -233,6 +241,14 @@ bool FInventoryTransferTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Release requests instant Outer attachment"), Scene.Item->Outer->GetAttachmentState().bIsInstant);
 	TestTrue(TEXT("Store completes a real engine attachment before the next tick"),
 		Scene.Player->Inventory->IsWeldedTo(Scene.Item->Outer) && !Scene.Item->IsAttaching());
+	TestEqual(TEXT("Stored item owns a capsule exclusion"), Registry->GetRequestCount(Capsule, Body), 1);
+	TestTrue(TEXT("Stored item and capsule ignore reciprocal sweeps"),
+		Capsule->GetMoveIgnoreComponents().Contains(Body) && Body->GetMoveIgnoreComponents().Contains(Capsule));
+	TestEqual(TEXT("Storage still suspends item collision"), Body->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+	Capsule->SetWorldLocation(Body->GetComponentLocation());
+	FHitResult SweepHit;
+	Capsule->AddWorldOffset(FVector(10., 0., 0.), true, &SweepHit);
+	TestFalse(TEXT("Capsule movement through the stored item is clear"), SweepHit.bBlockingHit);
 	const uint32 StoredOwnership = Scene.Item->Outer->GetAttachmentState().OwnershipId;
 	Scene.Player->Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
 	Scene.Player->Hand->Grab();
@@ -244,11 +260,25 @@ bool FInventoryTransferTest::RunTest(const FString& Parameters)
 	Scene.Item->Grip->ReconcileAttachment();
 	TestTrue(TEXT("Extraction returns to the hand constraint"), Scene.Player->Hand->IsWeldedTo(Scene.Item->Grip));
 	TestTrue(TEXT("Extracted item simulates again"), CastChecked<UPrimitiveComponent>(Scene.Item->GetRootComponent())->IsSimulatingPhysics());
+	TestEqual(TEXT("Extraction retains the capsule exclusion"), Registry->GetRequestCount(Capsule, Body), 1);
+	Scene.Player->Hand->ForceRelease();
+	Capsule->SetWorldLocation(Body->GetComponentLocation());
+	Scene.Item->Tick(0.f);
+	TestEqual(TEXT("An intersecting drop retains the capsule exclusion"), Registry->GetRequestCount(Capsule, Body), 1);
+	TestEqual(TEXT("A drop restores normal collision"), Body->GetCollisionEnabled(), OriginalCollision);
+	Capsule->AddWorldOffset(FVector(1000., 0., 0.));
+	Scene.Item->Tick(0.f);
+	TestEqual(TEXT("Separation releases the capsule exclusion"), Registry->GetRequestCount(Capsule, Body), 0);
+	TestFalse(TEXT("Separation restores reciprocal sweeps"),
+		Capsule->GetMoveIgnoreComponents().Contains(Body) || Body->GetMoveIgnoreComponents().Contains(Capsule));
+	Scene.Grab();
 	Scene.Player->Hand->Release();
 	Scene.FinishStore();
 	Scene.Player->Inventory->DestroyComponent();
 	TestNull(TEXT("Destroying inventory detaches the item"), Scene.Item->GetRootComponent()->GetAttachParent());
 	TestFalse(TEXT("Destroying inventory frees the item"), Scene.Item->IsAttached() || Scene.Item->IsAttaching());
+	Scene.Item->Destroy();
+	TestEqual(TEXT("Destroying the item removes its capsule exclusion"), Registry->GetRequestCount(Capsule, Body), 0);
 	return true;
 }
 

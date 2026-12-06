@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameFramework/CharacterMovementComponent.h"
+#include "Player/Component/Locomotion/PlayerMovementComponent.h"
 #include "GameFramework/CharacterMovementReplication.h"
 #include "RoomScaleMovementComponent.generated.h"
 
@@ -26,10 +26,10 @@ struct FRoomScaleTrackingState
 	float Height = 170.f;
 };
 
-class FSavedMove_RoomScale : public FSavedMove_Character
+class FSavedMove_RoomScale : public FSavedMove_Player
 {
 public:
-	using Super = FSavedMove_Character;
+	using Super = FSavedMove_Player;
 	FRoomScaleMove RoomScale;
 	virtual void Clear() override;
 	virtual void SetMoveFor(ACharacter* Character, float InDeltaTime, const FVector& NewAcceleration,
@@ -63,7 +63,7 @@ struct FRoomScaleMoveResponseDataContainer : public FCharacterMoveResponseDataCo
 };
 
 UCLASS()
-class VRSHOOTER_API URoomScaleMovementComponent : public UCharacterMovementComponent
+class VRSHOOTER_API URoomScaleMovementComponent : public UPlayerMovementComponent
 {
 	GENERATED_BODY()
 
@@ -73,11 +73,14 @@ public:
 	void SetRoomScaleEnabled(bool bEnabled);
 	void BeginTrackingStream();
 	float GetTrackingHeight() const { return TrackingState.Height; }
+	virtual float GetStandingFraction() const override;
 	uint32 GetTrackingGeneration() const { return TrackingState.Generation; }
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void ServerMove_PerformMovement(const FCharacterNetworkMoveData& MoveData) override;
 	virtual void ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse) override;
 	FVector GetLocomotionVelocity() const;
+	FVector GetAnimationVelocity() const;
+	void ResetPresentationMotion();
 	FVector GetRoomScaleVelocity() const { return RoomScaleVelocity; }
 	virtual FNetworkPredictionData_Client* GetPredictionData_Client() const override;
 	virtual void ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration) override;
@@ -100,8 +103,13 @@ private:
 	FVector AccumulatedDelta = FVector::ZeroVector;
 	FVector ServerAccumulatedDelta = FVector::ZeroVector;
 	FVector RoomScaleVelocity = FVector::ZeroVector;
+	FVector PresentationRoomScaleVelocity = FVector::ZeroVector;
+	FVector2D RecentRoomScaleDisplacement = FVector2D::ZeroVector;
+	uint64 PresentationSpaceRevision = 0;
+	bool bPresentRoomScaleMovement = false;
 	float PendingTurn = 0.f;
 	bool bRoomScaleEnabled = true;
+	bool bUseMoveHeight = false;
 	uint32 LocalGeneration = 0;
 	UPROPERTY(ReplicatedUsing=OnRep_TrackingState)
 	FRoomScaleTrackingState TrackingState;

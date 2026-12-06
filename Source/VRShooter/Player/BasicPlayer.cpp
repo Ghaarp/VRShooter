@@ -3,6 +3,7 @@
 #include "Player/BasicPlayer.h"
 #include "Common/Structs.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/Locomotion/PlayerMovementComponent.h"
 #include "Player/Component/IK/BodyIKHelper.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 
@@ -91,7 +92,8 @@ void ABasicPlayer::BeginPlay()
 			CurrentAmmo.Set(Type, FMath::Clamp(StartingAmmo.Get(Type), 0, Limit));
 		}
 	Super::BeginPlay();
-	UpdateWalkRun(false);
+	if (!GetCharacterMovement()->IsA<UPlayerMovementComponent>())
+		UpdateWalkRun(false);
 }
 
 void ABasicPlayer::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -149,7 +151,7 @@ void ABasicPlayer::SetupPlayerInputComponent(UInputComponent* PlayerInputCompone
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
 
-	LocomotionComponent->BindPlayerLocomotionInput(PlayerInputComponent);
+	LocomotionComponent->BindPlayerLocomotionInput(PlayerInputComponent, !UsesResolvedWalkInput());
 }
 
 FSocketTransformLocal ABasicPlayer::GetSocketTransform(FName Socket)
@@ -162,15 +164,28 @@ UCharacterMovementComponent* ABasicPlayer::GetCharacterMovementComponent() const
 	return GetCharacterMovement();
 }
 
+float ABasicPlayer::GetMaxWalkingSpeed() const
+{
+	if (const auto* Movement = Cast<UPlayerMovementComponent>(GetCharacterMovement()))
+		return Movement->MaxWalkSpeed;
+	return MaxWalkingSpeed;
+}
+
+float ABasicPlayer::GetMaxRunningSpeed() const
+{
+	if (const auto* Movement = Cast<UPlayerMovementComponent>(GetCharacterMovement()))
+		return Movement->MaxRunningSpeed;
+	return MaxRunningSpeed;
+}
+
 void ABasicPlayer::UpdateWalkRun(bool bIsRunning) const
 {
-	GetCharacterMovement()->MaxWalkSpeed = bIsRunning ? MaxRunningSpeed : MaxWalkingSpeed;
+	GetCharacterMovement()->MaxWalkSpeed = bIsRunning ? GetMaxRunningSpeed() : GetMaxWalkingSpeed();
 }
 
 FLocomotionHeightValue ABasicPlayer::GetHeightValue() const
 {
-	FLocomotionHeightValue Result;
-	Result.bIsVR = false;
-	Result.Height = CrouchAlpha;
-	return FLocomotionHeightValue();
+	FLocomotionHeightValue Result{};
+	Result.CrouchDelta = bIsCrouched ? 1.f : CrouchAlpha;
+	return Result;
 }

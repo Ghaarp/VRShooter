@@ -6,10 +6,20 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
 #include "Player/Component/IK/HandsIKHelper.h"
+#include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/Locomotion/PlayerMovementComponent.h"
+#include "EnhancedInputComponent.h"
+#include "InputAction.h"
+#include "UObject/ConstructorHelpers.h"
 
 AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer)
-	: ABasicPlayer(ObjectInitializer)
+	: ABasicPlayer(ObjectInitializer.SetDefaultSubobjectClass<UPlayerMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
+	static ConstructorHelpers::FObjectFinder<UInputAction> KeyboardWalk(TEXT("/Game/Input/IA_KeyboardWalk.IA_KeyboardWalk"));
+	static ConstructorHelpers::FObjectFinder<UInputAction> KeyboardSprint(TEXT("/Game/Input/IA_KeyboardSprint.IA_KeyboardSprint"));
+	KeyboardWalkAction = KeyboardWalk.Object;
+	KeyboardSprintAction = KeyboardSprint.Object;
+
 	bUseControllerRotationYaw = true;
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationRoll = false;
@@ -35,10 +45,56 @@ AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer
 void AFlatScreenPlayer::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
+	ResetMovementInput();
+	if (auto* Input = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+	{
+		Input->ClearBindingsForObject(this);
+		if (const auto* WalkAction = LocomotionComponent->GetWalkAction())
+			Input->BindAction(WalkAction, ETriggerEvent::Triggered, this, &AFlatScreenPlayer::CollectWalk);
+		if (KeyboardWalkAction)
+		{
+			Input->BindAction(KeyboardWalkAction, ETriggerEvent::Triggered, this, &AFlatScreenPlayer::CollectKeyboardWalk);
+			Input->BindAction(KeyboardWalkAction, ETriggerEvent::Canceled, this, &AFlatScreenPlayer::ResetMovementInput);
+		}
+		if (KeyboardSprintAction)
+		{
+			Input->BindAction(KeyboardSprintAction, ETriggerEvent::Started, this, &AFlatScreenPlayer::CollectSprintPress);
+			Input->BindAction(KeyboardSprintAction, ETriggerEvent::Canceled, this, &AFlatScreenPlayer::ResetMovementInput);
+		}
+	}
 
 	// Keep the controller's shared mapping contexts and locomotion action bindings.
 	PlayerInputComponent->BindAxisKey(EKeys::MouseX, this, &AFlatScreenPlayer::LookYaw);
 	PlayerInputComponent->BindAxisKey(EKeys::MouseY, this, &AFlatScreenPlayer::LookPitch);
+}
+
+void AFlatScreenPlayer::CollectWalk(const FInputActionValue& Value)
+{
+	WalkInput = Value.Get<FVector2D>();
+}
+
+void AFlatScreenPlayer::CollectKeyboardWalk(const FInputActionValue& Value)
+{
+	KeyboardWalkInput = Value.Get<FVector2D>();
+}
+
+void AFlatScreenPlayer::ResolveMovementInput()
+{
+	auto* Movement = CastChecked<UPlayerMovementComponent>(GetCharacterMovement());
+	const bool bSprint = Movement->UpdateSprintInput(KeyboardWalkInput, KeyboardWalkInput, bSprintPressed);
+	const FVector2D Input = bSprint ? KeyboardWalkInput : WalkInput;
+	WalkInput = FVector2D::ZeroVector;
+	KeyboardWalkInput = FVector2D::ZeroVector;
+	bSprintPressed = false;
+	LocomotionComponent->Walk(Input);
+}
+
+void AFlatScreenPlayer::ResetMovementInput()
+{
+	WalkInput = FVector2D::ZeroVector;
+	KeyboardWalkInput = FVector2D::ZeroVector;
+	bSprintPressed = false;
+	CastChecked<UPlayerMovementComponent>(GetCharacterMovement())->StopSprint();
 }
 
 void AFlatScreenPlayer::LookYaw(float Value)

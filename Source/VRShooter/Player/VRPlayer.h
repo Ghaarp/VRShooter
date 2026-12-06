@@ -115,6 +115,7 @@ public:
 	void ResetHMDTrackingCache(float Height);
 	void TracePublishedHandHeights() const;
 	UXRRecenterComponent* GetXRRecenterComponent() const { return XRRecenterComponent; }
+	UVRControllerComponent* GetVRControllerComponent() const { return VRControllerComponent; }
 	UVRPoseReplicatorComponent* GetVRPoseReplicator() const { return VRPoseReplicator; }
 	UMotionControllerComponent* GetLeftMotionController() const { return LeftMotionController; }
 	UMotionControllerComponent* GetRightMotionController() const { return RightMotionController; }

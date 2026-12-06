@@ -166,6 +166,17 @@ public:
 			Test->TestTrue(TEXT("Server receives HMD tracking height"), FMath::IsNearlyEqual(Server->GetHeightValue().Height, 130.f, 0.1f));
 			Test->TestTrue(TEXT("Observer receives HMD tracking height"), FMath::IsNearlyEqual(Observer->GetHeightValue().Height, 130.f, 0.1f));
 			Test->TestTrue(TEXT("Observer locomotion uses replicated HMD height"), FMath::IsNearlyEqual(ObserverAnimation->GetHeightValue().Height, 130.f, 0.1f));
+			auto* ServerMovement = CastChecked<URoomScaleMovementComponent>(Server->GetCharacterMovement());
+			auto* ObserverMovement = CastChecked<URoomScaleMovementComponent>(Observer->GetCharacterMovement());
+			Test->TestTrue(TEXT("All peers normalize the received height to the same standing fraction"),
+				FMath::IsNearlyEqual(OwnerMovement->GetStandingFraction(), ServerMovement->GetStandingFraction(), 0.002f)
+				&& FMath::IsNearlyEqual(ServerMovement->GetStandingFraction(), ObserverMovement->GetStandingFraction(), 0.002f));
+			Test->TestTrue(FString::Printf(TEXT("Owner and authority use the same crouch cap (owner %.2f mode %d, authority %.2f mode %d)"),
+				OwnerMovement->GetMaxSpeed(), int32(OwnerMovement->MovementMode),
+				ServerMovement->GetMaxSpeed(), int32(ServerMovement->MovementMode)),
+				FMath::IsNearlyEqual(OwnerMovement->GetMaxSpeed(), ServerMovement->GetMaxSpeed(), 0.3f));
+			Test->TestTrue(TEXT("Partial crouch lowers the commanded movement cap"),
+				OwnerMovement->GetMaxSpeed() < OwnerMovement->MaxWalkSpeed);
 			CastChecked<URoomScaleMovementComponent>(Server->GetCharacterMovement())->BeginTrackingStream();
 			State->ExpectedGeneration = CastChecked<URoomScaleMovementComponent>(Server->GetCharacterMovement())->GetTrackingGeneration();
 			State->Start = Owner->GetActorLocation();

@@ -19,6 +19,7 @@ class VRSHOOTER_API AVRController : public APlayerController
 public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void SeamlessTravelTo(APlayerController* NewPC) override;
+	virtual void FlushPressedKeys() override;
 	void SetLoginPlayerMode(EPlayerPawnMode Mode);
 
 	UFUNCTION(BlueprintPure, Category = "Player Mode")
@@ -32,6 +33,7 @@ protected:
 
 	/** Input mapping context setup */
 	virtual void SetupInputComponent() override;
+	virtual void PostProcessInput(const float DeltaTime, const bool bGamePaused) override;
 
 private:
 	// A concrete server-selected mode, retained for respawns and seamless travel.

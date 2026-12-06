@@ -4,6 +4,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 #include "Player/Component/VRController/XRRecenterComponent.h"
 #include "Player/Component/VRController/VRRotationTrace.h"
 #include "Net/UnrealNetwork.h"
@@ -38,7 +39,8 @@ void FSavedMove_RoomScale::SetMoveFor(ACharacter* Character, float InDeltaTime, 
 	FNetworkPredictionData_Client_Character& ClientData)
 {
 	Super::SetMoveFor(Character, InDeltaTime, NewAcceleration, ClientData);
-	RoomScale = CastChecked<URoomScaleMovementComponent>(Character->GetCharacterMovement())->RoomScaleMove;
+	const auto* Movement = CastChecked<URoomScaleMovementComponent>(Character->GetCharacterMovement());
+	RoomScale = Movement->RoomScaleMove;
 	// A displacement must never be applied once for two separate time slices.
 	bForceNoCombine |= !RoomScale.Delta.IsNearlyZero();
 }
@@ -52,8 +54,10 @@ void FSavedMove_RoomScale::PrepMoveFor(ACharacter* Character)
 bool FSavedMove_RoomScale::CanCombineWith(const FSavedMovePtr& NewMove, ACharacter* Character, float MaxDelta) const
 {
 	const auto* Other = static_cast<const FSavedMove_RoomScale*>(NewMove.Get());
+	const auto* Settings = GetDefault<UVRLocomotionSettings>();
 	if (RoomScale.Generation != Other->RoomScale.Generation
 		|| RoomScale.bEnabled != Other->RoomScale.bEnabled
+		|| Settings->GetStandingFraction(RoomScale.Height) != Settings->GetStandingFraction(Other->RoomScale.Height)
 		|| !RoomScale.Delta.IsNearlyZero()
 		|| !Other->RoomScale.Delta.IsNearlyZero()
 		|| !FMath::IsNearlyEqual(RoomScale.Yaw, Other->RoomScale.Yaw))
@@ -144,6 +148,7 @@ void URoomScaleMovementComponent::ResetTrackingStream()
 	AccumulatedDelta = FVector::ZeroVector;
 	ServerAccumulatedDelta = FVector::ZeroVector;
 	RoomScaleVelocity = FVector::ZeroVector;
+	ResetPresentationMotion();
 	PendingTurn = 0.f;
 	LocalGeneration = TrackingState.Generation;
 	ResetPredictionData_Client();
@@ -180,6 +185,7 @@ void URoomScaleMovementComponent::SetRoomScaleEnabled(bool bEnabled)
 	{
 		PendingTurn = 0.f;
 		RoomScaleVelocity = FVector::ZeroVector;
+		ResetPresentationMotion();
 	}
 }
 
@@ -188,6 +194,19 @@ FVector URoomScaleMovementComponent::GetLocomotionVelocity() const
 	// Simulated proxies receive the total velocity in the character movement snapshot.
 	return CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy
 		? Velocity : Velocity + RoomScaleVelocity;
+}
+
+FVector URoomScaleMovementComponent::GetAnimationVelocity() const
+{
+	return CharacterOwner && CharacterOwner->IsLocallyControlled()
+		? Velocity + PresentationRoomScaleVelocity : GetLocomotionVelocity();
+}
+
+void URoomScaleMovementComponent::ResetPresentationMotion()
+{
+	PresentationRoomScaleVelocity = FVector::ZeroVector;
+	RecentRoomScaleDisplacement = FVector2D::ZeroVector;
+	bPresentRoomScaleMovement = false;
 }
 
 FNetworkPredictionData_Client* URoomScaleMovementComponent::GetPredictionData_Client() const
@@ -209,6 +228,7 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 		return;
 	if (!Player->IsLocallyControlled())
 	{
+		ResetPresentationMotion();
 		RoomScaleMove.Height = GetTrackingHeight();
 		return;
 	}
@@ -216,6 +236,7 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	FTransform Tracking;
 	// Sampling also applies recentering and returns the held transform on tracking loss.
 	const bool bTracked = Player->SampleHMDTransform(Tracking);
+	const uint64 SpaceRevision = Player->GetXRRecenterComponent()->GetRenderState()->Revision.Load();
 	USceneComponent* Origin = Player->GetVROrigin();
 	const bool bCanMove = bRoomScaleEnabled && bTracked && Origin;
 	if (VRRotationTrace::IsCapturing())
@@ -223,10 +244,12 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 		TRACE_BOOKMARK(TEXT("VRRotation Tracking frame=%llu valid=%d roomScale=%d stickYaw=%.4f hmd=%s"),
 			GFrameCounter, int32(bTracked), int32(bCanMove), Turn, *Tracking.ToString());
 	}
-	const float Height = Player->GetXRRecenterComponent()->GetTrackingHeight(Tracking);
-	RoomScaleMove.Height = bCanMove ? FMath::RoundToFloat(Height * 10.) / 10.f : Height;
+	RoomScaleMove.Height = Player->GetXRRecenterComponent()->GetTrackingHeight(Tracking);
 	if (Player->HasAuthority())
 		TrackingState.Height = RoomScaleMove.Height;
+	if (!bCanMove || SpaceRevision != PresentationSpaceRevision || !FMath::IsNearlyZero(Turn))
+		ResetPresentationMotion();
+	PresentationSpaceRevision = SpaceRevision;
 	if (!bCanMove)
 		return;
 
@@ -248,6 +271,16 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	RoomScaleMove.AccumulatedDelta = AccumulatedDelta;
 }
 
+float URoomScaleMovementComponent::GetStandingFraction() const
+{
+	const auto* Player = Cast<AVRPlayer>(CharacterOwner);
+	if (!Player)
+		return Super::GetStandingFraction();
+
+	const float Height = bUseMoveHeight ? RoomScaleMove.Height : Player->GetHeightValue().Height;
+	return GetDefault<UVRLocomotionSettings>()->GetStandingFraction(Height);
+}
+
 void URoomScaleMovementComponent::ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration)
 {
 	const APlayerController* Controller = Cast<APlayerController>(CharacterOwner->GetController());
@@ -257,6 +290,7 @@ void URoomScaleMovementComponent::ReplicateMoveToServer(float DeltaTime, const F
 		return;
 	// Corrections/replay have already run; capture the new input from the corrected transform.
 	PrepareRoomScaleMove();
+	const TGuardValue<bool> UseSavedHeight(bUseMoveHeight, true);
 	Super::ReplicateMoveToServer(DeltaTime, NewAcceleration);
 }
 
@@ -276,6 +310,7 @@ void URoomScaleMovementComponent::MoveAutonomous(float ClientTimeStamp, float De
 			TrackingState.Height = RoomScaleMove.Height;
 		}
 	}
+	const TGuardValue<bool> UseSavedHeight(bUseMoveHeight, true);
 	Super::MoveAutonomous(ClientTimeStamp, DeltaTime, CompressedFlags, NewAcceleration);
 }
 
@@ -307,16 +342,21 @@ bool URoomScaleMovementComponent::ClientUpdatePositionAfterServerUpdate()
 void URoomScaleMovementComponent::ApplyRoomScaleMove(float DeltaTime)
 {
 	RoomScaleVelocity = FVector::ZeroVector;
+	AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner);
+	const bool bPresentLocalMove = Player && Player->IsLocallyControlled() && !Player->bClientUpdating;
 	if (!RoomScaleMove.bEnabled
 		|| DeltaTime < MIN_TICK_TIME
 		|| MovementMode == MOVE_None
 		|| RoomScaleMove.Delta.ContainsNaN()
 		|| !FMath::IsFinite(RoomScaleMove.Yaw))
+	{
+		if (bPresentLocalMove)
+			ResetPresentationMotion();
 		return;
+	}
 
-	AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner);
 	// Replay moves the body only. Re-applying origin compensation/turn would apply tracking twice.
-	USceneComponent* Origin = Player && Player->IsLocallyControlled() && !Player->bClientUpdating ? Player->GetVROrigin() : nullptr;
+	USceneComponent* Origin = bPresentLocalMove ? Player->GetVROrigin() : nullptr;
 	FTransform SavedOrigin = Origin ? Origin->GetComponentTransform() : FTransform::Identity;
 	const bool bTraceRotation = Origin && VRRotationTrace::IsCapturing();
 	if (bTraceRotation)
@@ -350,6 +390,16 @@ void URoomScaleMovementComponent::ApplyRoomScaleMove(float DeltaTime)
 	bForceNextFloorCheck |= !ActualDelta.IsNearlyZero();
 	if (Origin)
 	{
+		// Net travel over a short interval separates steps from alternating sub-centimeter samples.
+		constexpr double DisplacementDecaySeconds = 0.18;
+		constexpr double BeginMotionCm = 0.5;
+		constexpr double EndMotionCm = 0.25;
+		RecentRoomScaleDisplacement = RecentRoomScaleDisplacement * FMath::Exp(-DeltaTime / DisplacementDecaySeconds)
+			+ FVector2D(ActualDelta);
+		const double Threshold = bPresentRoomScaleMovement ? EndMotionCm : BeginMotionCm;
+		bPresentRoomScaleMovement = RecentRoomScaleDisplacement.SizeSquared() >= FMath::Square(Threshold);
+		PresentationRoomScaleVelocity = bPresentRoomScaleMovement ? RoomScaleVelocity : FVector::ZeroVector;
+
 		// Rebase rejected tracking displacement: sliding and immediately stepping away
 		// remain possible without first returning through accumulated blocked motion.
 		// Follow capsule step height while compensating horizontal tracking displacement.
@@ -374,11 +424,14 @@ void URoomScaleMovementComponent::TickCharacterPose(float DeltaTime)
 
 void URoomScaleMovementComponent::PerformMovement(float DeltaTime)
 {
-	if (HasValidData()
+	const bool bCaptureMove = HasValidData()
 		&& CharacterOwner->HasAuthority()
 		&& CharacterOwner->IsLocallyControlled()
-		&& !CharacterOwner->bClientUpdating)
+		&& !CharacterOwner->bClientUpdating;
+	if (bCaptureMove)
 		PrepareRoomScaleMove();
+	const bool bReplayingMove = CharacterOwner && CharacterOwner->bClientUpdating;
+	const TGuardValue<bool> UseSavedHeight(bUseMoveHeight, bUseMoveHeight || bCaptureMove || bReplayingMove);
 	if (HasValidData() && !UpdatedComponent->IsSimulatingPhysics())
 		ApplyRoomScaleMove(DeltaTime);
 	// Server ForcePositionUpdate must not consume the last tracking displacement again.

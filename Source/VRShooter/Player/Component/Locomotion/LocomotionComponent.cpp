@@ -15,7 +15,6 @@
 #include "DrawDebugHelpers.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
-#include "Player/Component/VRController/VRControllerComponent.h"
 
 // Sets default values for this component's properties
 ULocomotionComponent::ULocomotionComponent()
@@ -64,7 +63,7 @@ void ULocomotionComponent::RefreshAnimationState()
 
 
 // Input -------------------------------------------------------------------------------------------------------------
-void ULocomotionComponent::BindPlayerLocomotionInput(UInputComponent* PlayerInputComponent)
+void ULocomotionComponent::BindPlayerLocomotionInput(UInputComponent* PlayerInputComponent, bool bBindWalk)
 {
 	UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent);
 
@@ -76,19 +75,27 @@ void ULocomotionComponent::BindPlayerLocomotionInput(UInputComponent* PlayerInpu
 	}
 
 	EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &ULocomotionComponent::JumpStart);
-	EnhancedInputComponent->BindAction(WalkAction, ETriggerEvent::Triggered, this, &ULocomotionComponent::Walk);
+	if (bBindWalk)
+		EnhancedInputComponent->BindAction(WalkAction, ETriggerEvent::Triggered, this, &ULocomotionComponent::HandleWalkInput);
 }
 
-void ULocomotionComponent::Walk(const FInputActionValue& Value)
+void ULocomotionComponent::HandleWalkInput(const FInputActionValue& Value)
 {
-	if (!CameraComponent)
+	Walk(Value.Get<FVector2D>());
+}
+
+void ULocomotionComponent::Walk(const FVector2D& MovementVector)
+{
+	if (MovementVector.IsZero() || !CameraComponent)
 		return;
 
-	FVector2D MovementVector = Value.Get<FVector2D>();
-	if (MovementVector.Y < 0.f)
-		if (const auto* VRInput = GetOwner()->FindComponentByClass<UVRControllerComponent>(); VRInput
-			&& VRInput->IsUsingHammerStick(InteractablePointHand::Left))
-			MovementVector.Y = 0.f;
+	if (Owner->IsInVRMode())
+	{
+		const FRotator Heading(0., CameraComponent->GetComponentRotation().Yaw, 0.);
+		const FVector Input = Heading.RotateVector(FVector(MovementVector.Y, MovementVector.X, 0.));
+		Owner->AddMovementInput(Input.GetClampedToMaxSize(1.));
+		return;
+	}
 
 	FVector ForwardVector = CameraComponent->GetForwardVector();
 	FVector RightVector = CameraComponent->GetRightVector();

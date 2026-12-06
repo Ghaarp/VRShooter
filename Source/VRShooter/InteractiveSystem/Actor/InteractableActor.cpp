@@ -468,9 +468,6 @@ void AInteractableActor::UpdateAttachmentCollision(bool bRestoreOriginal)
 			if (Point->GetConnectionState().bIsConnected)
 				AddGrip(Point->GetConnectionState().MasterPoint.Get());
 	}
-	// Inventory removes both query and simulation collision, including child primitives.
-	if (bInventory)
-		PlayerCollisionIgnores.Clear(*this);
 	TArray<UPrimitiveComponent*, TInlineAllocator<4>> CollidableBodies;
 	for (const FOriginalPhysicsState& State : OriginalPhysicsState)
 		if (UPrimitiveComponent* Body = State.Body.Get())
@@ -485,11 +482,10 @@ void AInteractableActor::UpdateAttachmentCollision(bool bRestoreOriginal)
 				Mode = ECollisionEnabled::QueryOnly;
 			if (Body->GetCollisionEnabled() != Mode)
 				Body->SetCollisionEnabled(Mode);
-			if (!bInventory && State.CollisionEnabled != ECollisionEnabled::NoCollision)
+			if (State.CollisionEnabled != ECollisionEnabled::NoCollision)
 				CollidableBodies.Add(Body);
 		}
-	if (!bInventory)
-		PlayerCollisionIgnores.Update(*this, Capsules, ContactBodies, CollidableBodies);
+	PlayerCollisionIgnores.Update(*this, Capsules, ContactBodies, CollidableBodies);
 
 	TArray<AActor*> AttachedActors;
 	GetAttachedActors(AttachedActors);

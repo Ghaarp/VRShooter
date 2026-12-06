@@ -29,7 +29,9 @@ class VRSHOOTER_API ULocomotionComponent : public UActorComponent, public ILocom
 public:	
 	// Sets default values for this component's properties
 	ULocomotionComponent();
-	void BindPlayerLocomotionInput(UInputComponent* PlayerInputComponent);
+	void BindPlayerLocomotionInput(UInputComponent* PlayerInputComponent, bool bBindWalk = true);
+	const UInputAction* GetWalkAction() const { return WalkAction; }
+	void Walk(const FVector2D& MovementVector);
 	void RefreshAnimationState();
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
@@ -132,7 +134,7 @@ protected:
 
 	// Functions ----------------------------------------
 	virtual UCharacterMovementComponent* GetCharacterMovementComponent() const;
-	void Walk(const FInputActionValue& Value);
+	void HandleWalkInput(const FInputActionValue& Value);
 	void JumpStart();
 	void Jump();
 	

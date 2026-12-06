@@ -17,6 +17,10 @@ class APawn;
 class UInputAction;
 class UGrabManager;
 struct FInputActionValue;
+enum class ETriggerEvent : uint8;
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FVRStickInput, const FVector2D&);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FVRClickedDownInput, InteractablePointHand, float, ETriggerEvent);
 
 USTRUCT()
 struct FSecondaryTickFunction : public FActorComponentTickFunction
@@ -48,8 +52,13 @@ public:
 	UVRControllerComponent();
 
 	void SecondaryTick(float DeltaTime);
-	void BindPlayerInput(UInputComponent* PlayerInputComponent);
-	bool IsUsingHammerStick(InteractablePointHand Hand) const;
+	void BindPlayerInput(UInputComponent* PlayerInputComponent, const UInputAction* WalkAction = nullptr);
+	void ResolveStickInput();
+	void ResetStickInput();
+
+	FVRStickInput OnLeftStickInput;
+	FVRStickInput OnRightStickInput;
+	FVRClickedDownInput OnClickedDownInput;
 
 protected:
 
@@ -84,13 +93,15 @@ protected:
 	TObjectPtr<UInputAction> RightReloadAction;
 
 	UPROPERTY()
-	TObjectPtr<UInputAction> LeftHammerAxis;
+	TObjectPtr<UInputAction> LeftThumbstickY;
 	UPROPERTY()
-	TObjectPtr<UInputAction> RightHammerAxis;
+	TObjectPtr<UInputAction> LeftThumbstick2D;
 	UPROPERTY()
-	TObjectPtr<UInputAction> LeftHammerClick;
+	TObjectPtr<UInputAction> RightThumbstickY;
 	UPROPERTY()
-	TObjectPtr<UInputAction> RightHammerClick;
+	TObjectPtr<UInputAction> LeftThumbstickClick;
+	UPROPERTY()
+	TObjectPtr<UInputAction> RightThumbstickClick;
 
 	// Shared analog threshold for grips and triggers, on a scale from 0 to 1.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input|Settings", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
@@ -121,13 +132,18 @@ protected:
 private:
 	struct FHandActionState
 	{
+		FVector2D Stick = FVector2D::ZeroVector;
 		float Trigger = 0.f;
-		float HammerPull = 0.f;
+		float DownAxis = 0.f;
+		float ClickedDown = 0.f;
 		bool bStickClicked = false;
-		bool bCanceled = false;
+		bool bStickCanceled = false;
+		bool bAnalogCanceled = false;
 	};
 
 	FHandActionState LeftActionState, RightActionState;
+	FVector2D LeftPhysicalStick = FVector2D::ZeroVector;
+	bool bLeftStickPressed = false;
 	FHandActionState& GetActionState(InteractablePointHand Hand)
 	{
 		return Hand == InteractablePointHand::Left ? LeftActionState : RightActionState;
@@ -137,15 +153,17 @@ private:
 	bool bRightGrabActive = false;
 
 	// Functions ----------------------------------------
-	void Turn(const FInputActionValue& Value);
+	void Turn(const FVector2D& Stick);
+	void HandleStickAxis(const FInputActionValue& Value, InteractablePointHand Hand);
+	void HandlePhysicalMovementStick(const FInputActionValue& Value);
+	void ResetSprintInput();
 	void HandleGrabInput(const FInputActionValue& Value, InteractablePointHand Hand);
 	void HandleActionInput(const FInputActionValue& Value, InteractablePointHand Hand);
 	void ResetActionInput(InteractablePointHand Hand);
 	void CancelActionInput(InteractablePointHand Hand);
-	void HandleHammerAxis(const FInputActionValue& Value, InteractablePointHand Hand);
-	void ResetHammerAxis(InteractablePointHand Hand);
-	void HandleHammerClick(InteractablePointHand Hand, bool bClicked);
-	void CancelHammerInput(InteractablePointHand Hand);
+	void HandleThumbstickY(const FInputActionValue& Value, InteractablePointHand Hand);
+	void HandleThumbstickClick(InteractablePointHand Hand, bool bClicked);
+	void CancelStickInput(InteractablePointHand Hand, bool bClickCanceled);
 	void HandleReloadInput(InteractablePointHand Hand);
 	void ResetGrabInput(InteractablePointHand Hand);
 	void Grab(InteractablePointHand Hand);

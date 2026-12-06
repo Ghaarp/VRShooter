@@ -1,9 +1,19 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "AssetCompilingManager.h"
 #include "Tests/RoomScaleTestTypes.h"
 #include "Player/Component/Locomotion/RoomScaleMovementComponent.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
+#include "Player/Component/Locomotion/VRLocomotionSettings.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Curves/CurveFloat.h"
+#include "Player/FlatScreenPlayer.h"
+#include "Player/VRController.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystemInterface.h"
+#include "EnhancedPlayerInput.h"
+#include "InputMappingContext.h"
 #include "Player/Component/VRController/VRViewCameraComponent.h"
 #include "Player/Component/VRController/VRControllerComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
@@ -14,9 +24,12 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimClassInterface.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/BlendSpace.h"
+#include "AnimNodes/AnimNode_BlendSpacePlayer.h"
 #include "InteractiveSystem/Player/Component/ItemSlot.h"
 #include "Kismet2/ComponentEditorUtils.h"
 #include "Player/Component/IK/BodyIKHelper.h"
@@ -63,7 +76,7 @@ struct FRoomScaleMovementTestAccess
 		if (bThroughServer)
 			Movement->ServerMove_PerformMovement(Data);
 		else
-			Movement->MoveAutonomous(Data.TimeStamp, DeltaTime, 0, FVector::ZeroVector);
+			Movement->MoveAutonomous(Data.TimeStamp, DeltaTime, Data.CompressedMoveFlags, Data.Acceleration);
 		Movement->SetCurrentNetworkMoveData(nullptr);
 		Movement->CharacterOwner->bClientUpdating = false;
 	}
@@ -140,7 +153,7 @@ struct FRoomScaleWorld
 		GEngine->DestroyWorldContext(World);
 	}
 
-	void AddBox(FVector Location, FVector Extent)
+	AActor* AddBox(FVector Location, FVector Extent)
 	{
 		AActor* Actor = World->SpawnActor<AActor>();
 		UBoxComponent* Box = NewObject<UBoxComponent>(Actor);
@@ -151,6 +164,7 @@ struct FRoomScaleWorld
 		Box->SetWorldLocation(Location);
 		Box->SetMobility(EComponentMobility::Static);
 		Box->RegisterComponent();
+		return Actor;
 	}
 
 	void Tick(float DeltaTime = 0.1f)
@@ -844,6 +858,701 @@ bool FRoomScalePredictionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+namespace
+{
+	struct FTestInputSubsystem : IEnhancedInputSubsystemInterface
+	{
+		UEnhancedPlayerInput* PlayerInput = nullptr;
+		TMap<TObjectPtr<const UInputAction>, FInjectedInput> ContinuousInputs;
+
+		UEnhancedPlayerInput* GetPlayerInput() const override { return PlayerInput; }
+		TMap<TObjectPtr<const UInputAction>, FInjectedInput>& GetContinuouslyInjectedInputs() override
+		{
+			return ContinuousInputs;
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLocomotionGaitTest, "VRShooter.Player.Locomotion.Gait",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLocomotionGaitTest::RunTest(const FString& Parameters)
+{
+	FRoomScaleWorld Scene;
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	const auto* CurveProperty = FindFProperty<FObjectProperty>(ULocomotionAnimation::StaticClass(), TEXT("WalkingStrideCurve"));
+	const auto* RunCurveProperty = FindFProperty<FObjectProperty>(ULocomotionAnimation::StaticClass(), TEXT("RunningStrideCurve"));
+	const auto* Settings = GetDefault<UVRLocomotionSettings>();
+	TestEqual(TEXT("Default gameplay walk limit"), Settings->WalkingSpeed, 300.f);
+	TestEqual(TEXT("Default gameplay sprint limit"), Settings->SprintSpeed, 450.f);
+	TestEqual(TEXT("Default crouch limit"), Settings->CrouchingSpeed, 150.f);
+	TestEqual(TEXT("Default sprint posture threshold"), Settings->MinStandingForSprint, 0.75f);
+	for (const TCHAR* Path : {
+		TEXT("/Game/Player/BP_FlatScreenPlayer.BP_FlatScreenPlayer_C"),
+		TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C")})
+	{
+		UClass* PlayerClass = LoadClass<ABasicPlayer>(nullptr, Path);
+		if (!TestNotNull(TEXT("Playable Blueprint loads"), PlayerClass))
+			return false;
+
+		const FVector Origin(0., PlayerClass->IsChildOf<AVRPlayer>() ? -2500. : 2500., 98.);
+		auto* Player = Scene.World->SpawnActor<ABasicPlayer>(PlayerClass, Origin, FRotator::ZeroRotator);
+		if (!TestNotNull(TEXT("Playable Blueprint spawns"), Player))
+			return false;
+
+		if (!Player->HasActorBegunPlay())
+			Player->DispatchBeginPlay();
+		auto* Movement = CastChecked<UPlayerMovementComponent>(Player->GetCharacterMovement());
+		Movement->SetMovementMode(MOVE_Walking);
+		auto* Mesh = Player->GetMesh();
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		Mesh->bEnableUpdateRateOptimizations = false;
+		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		auto* Anim = Cast<ULocomotionAnimation>(Mesh->GetAnimInstance());
+		if (!TestNotNull(TEXT("Playable Blueprint uses the shared animation instance"), Anim))
+			return false;
+		auto* Locomotion = Player->FindComponentByClass<ULocomotionComponent>();
+		Anim->NativeBeginPlay();
+
+		const auto Read = [Anim](const TCHAR* Name)
+		{
+			return FindFProperty<FFloatProperty>(ULocomotionAnimation::StaticClass(), Name)->GetPropertyValue_InContainer(Anim);
+		};
+		constexpr float Step = 1.f / 90.f;
+		const auto Evaluate = [&](FVector Velocity)
+		{
+			++GFrameCounter;
+			Movement->Velocity = Velocity;
+			Locomotion->RefreshAnimationState();
+			Mesh->TickAnimation(Step, false);
+			Mesh->RefreshBoneTransforms();
+		};
+		const auto Gait = [&](float Speed, FVector Expected)
+		{
+			Evaluate(FVector(Speed, 0., 0.));
+			TestTrue(TEXT("Locomotion samples the supplied velocity"), FMath::IsNearlyEqual(Locomotion->GetSpeed(), Speed));
+			const FVector Actual(Read(TEXT("Stride")), Read(TEXT("Walkrun")), Read(TEXT("PlayRate")));
+			TestTrue(FString::Printf(TEXT("%s gait at %.1f is %s"), *PlayerClass->GetName(), Speed, *Actual.ToString()),
+				Actual.Equals(Expected, 0.002));
+		};
+
+		TestEqual(TEXT("Authored walk reference"), Read(TEXT("AnimWalkingSpeed")), 150.f);
+		TestEqual(TEXT("Authored run reference"), Read(TEXT("AnimRunningSpeed")), 350.f);
+		auto* AuthoredCurve = Cast<UCurveFloat>(CurveProperty->GetObjectPropertyValue_InContainer(Anim));
+		auto* AuthoredRunCurve = Cast<UCurveFloat>(RunCurveProperty->GetObjectPropertyValue_InContainer(Anim));
+		if (!TestNotNull(TEXT("Walking stride curve is assigned on the AnimBP"), AuthoredCurve)
+			|| !TestNotNull(TEXT("Running stride curve is assigned on the AnimBP"), AuthoredRunCurve))
+			return false;
+		Gait(0.f, FVector::ZeroVector);
+		Gait(37.5f, FVector(0.5, 0., 0.5));
+		Gait(149.f, FVector(AuthoredCurve->GetFloatValue(149.f / 150.f), 0.,
+			(149.f / 150.f) / AuthoredCurve->GetFloatValue(149.f / 150.f)));
+		Gait(150.f, FVector(1., 0., 1.));
+		Gait(151.f, FVector(151. / 350., 1., 1.));
+		Gait(250.f, FVector(250. / 350., 1., 1.));
+		Gait(300.f, FVector(300. / 350., 1., 1.));
+		Gait(350.f, FVector(1., 1., 1.));
+		Gait(420.f, FVector(1., 1., 1.2));
+		auto* FullRunStride = NewObject<UCurveFloat>(Anim);
+		FullRunStride->FloatCurve.AddKey(0.f, 1.f);
+		RunCurveProperty->SetObjectPropertyValue_InContainer(Anim, FullRunStride);
+		Gait(250.f, FVector(1., 1., 250. / 350.));
+		RunCurveProperty->SetObjectPropertyValue_InContainer(Anim, nullptr);
+		Gait(250.f, FVector(250. / 350., 1., 1.));
+		RunCurveProperty->SetObjectPropertyValue_InContainer(Anim, AuthoredRunCurve);
+
+		FAnimNode_BlendSpacePlayer* StandingPlayer = nullptr;
+		FAnimNode_BlendSpacePlayer* CrouchingPlayer = nullptr;
+		for (const FStructProperty* Property : IAnimClassInterface::GetFromClass(Anim->GetClass())->GetAnimNodeProperties())
+		{
+			if (Property->Struct != FAnimNode_BlendSpacePlayer::StaticStruct())
+				continue;
+			auto* Node = Property->ContainerPtrToValuePtr<FAnimNode_BlendSpacePlayer>(Anim);
+			const UBlendSpace* BlendSpace = Node->GetBlendSpace();
+			if (!BlendSpace)
+				continue;
+			if (BlendSpace->GetFName() == TEXT("BS_ForwardWalkRun"))
+				StandingPlayer = Node;
+			if (BlendSpace->GetFName() == TEXT("BS_CrouchF"))
+				CrouchingPlayer = Node;
+		}
+		if (!TestTrue(TEXT("The real AnimBP contains both forward gait players"), StandingPlayer && CrouchingPlayer))
+			return false;
+
+		const auto CheckRates = [&](float Speed, float ExpectedRate)
+		{
+			Evaluate(FVector(Speed, 0., 0.));
+			TestTrue(TEXT("Standing forward player reads the shared PlayRate"),
+				FMath::IsNearlyEqual(StandingPlayer->GetPlayRate(), ExpectedRate));
+			TestTrue(TEXT("Crouching forward player reads the shared PlayRate"),
+				FMath::IsNearlyEqual(CrouchingPlayer->GetPlayRate(), ExpectedRate));
+			TestTrue(TEXT("Both active nodes receive the same stride"),
+				FMath::IsNearlyEqual(StandingPlayer->GetPosition().X, CrouchingPlayer->GetPosition().X));
+			TestEqual(TEXT("Crouch remains on its single gait row"), CrouchingPlayer->GetPosition().Y, 0.);
+		};
+		CheckRates(300.f, 1.f);
+		CheckRates(420.f, 1.2f);
+		CheckRates(0.f, 0.f);
+
+		for (int32 Frame = 0; Frame < 90; ++Frame)
+			Evaluate(FVector(150., 0., 0.));
+		for (const float Speed : {151.f, 150.f, 151.f, 150.f})
+		{
+			bool bMixed = false;
+			const float ExpectedWalkrun = Speed > 150.f ? 1.f : 0.f;
+			for (int32 Frame = 0; Frame < 90; ++Frame)
+			{
+				Evaluate(FVector(Speed, 0., 0.));
+				const double FilteredGait = StandingPlayer->GetFilteredPosition().Y;
+				bMixed |= FilteredGait > 0.01 && FilteredGait < 0.99;
+			}
+			TestEqual(TEXT("Raw gait stays binary"), Read(TEXT("Walkrun")), ExpectedWalkrun);
+			TestTrue(TEXT("The Standing Blend Space travels through intermediate weights"), bMixed);
+			TestTrue(TEXT("The smoothed gait settles at the endpoint"),
+				FMath::IsNearlyEqual(StandingPlayer->GetFilteredPosition().Y, double(ExpectedWalkrun), 0.01));
+		}
+
+		if (auto* RoomScale = Cast<URoomScaleMovementComponent>(Movement))
+		{
+			float MinCrouch = 1.f;
+			float MaxCrouch = 0.f;
+			for (const float Height : {162.f, 147.f, 102.f, 162.f})
+			{
+				FRoomScaleMovementTestAccess::ReceiveTrackingState(RoomScale, 1, Height);
+				CheckRates(150.f, 1.f);
+				if (Height == 147.f)
+					CheckRates(250.f, 1.f);
+				const float Crouch = Read(TEXT("Crouch"));
+				MinCrouch = FMath::Min(MinCrouch, Crouch);
+				MaxCrouch = FMath::Max(MaxCrouch, Crouch);
+				UE_LOG(LogTemp, Display, TEXT("GAIT_STANCE Height=%.0f Crouch=%.3f Rates=%.3f/%.3f SampleLengths=%.3f/%.3f"),
+					Height, Crouch, StandingPlayer->GetPlayRate(), CrouchingPlayer->GetPlayRate(),
+					StandingPlayer->GetCurrentAssetLength(), CrouchingPlayer->GetCurrentAssetLength());
+			}
+			TestTrue(TEXT("VR height exercises the real stance blend"), MaxCrouch - MinCrouch > 0.5f);
+			TestTrue(TEXT("VR stance blend returns to standing"), Read(TEXT("Crouch")) < 0.1f);
+		}
+
+		const auto* Scale = FindFProperty<FFloatProperty>(ABasicPlayer::StaticClass(), TEXT("PlayerScaleRatio"));
+		Scale->SetPropertyValue_InContainer(Player, 0.f);
+		Gait(250.f, FVector::ZeroVector);
+		Scale->SetPropertyValue_InContainer(Player, 2.f);
+		Gait(500.f, FVector(250. / 350., 1., 1.));
+		Scale->SetPropertyValue_InContainer(Player, 1.f);
+
+		Movement->MaxWalkSpeed = 200.f;
+		Movement->MaxRunningSpeed = 500.f;
+		TestEqual(TEXT("Configured walk cap is effective"), Movement->GetMaxSpeed(), 200.f);
+		const FVector2D BelowThreshold(0., 0.39);
+		const FVector2D AtThreshold(0., 0.4);
+		TestFalse(TEXT("Sprint rejects a desired speed below the component walk cap"),
+			Movement->UpdateSprintInput(BelowThreshold, BelowThreshold, true));
+		TestTrue(TEXT("Sprint accepts a desired speed equal to the component walk cap"),
+			Movement->UpdateSprintInput(AtThreshold, AtThreshold, true));
+		TestEqual(TEXT("Configured run cap is effective"), Movement->GetMaxSpeed(), 500.f);
+		Gait(250.f, FVector(250. / 350., 1., 1.));
+		Movement->StopSprint();
+		Gait(250.f, FVector(250. / 350., 1., 1.));
+
+		Movement->bRunPhysicsWithNoController = true;
+		const auto SampleFeet = [&](FVector Direction, float Speed)
+		{
+			Player->SetActorLocation(Origin, false, nullptr, ETeleportType::TeleportPhysics);
+			Movement->StopMovementImmediately();
+			Movement->SetMovementMode(MOVE_Walking);
+			const TGuardValue<float> SpeedLimit(Movement->MaxWalkSpeed, Speed);
+			TArray<FVector> Feet[2];
+			TArray<FVector> CapsulePositions;
+			double CycleTravel = 0.;
+			float PreviousPhase = StandingPlayer->GetAccumulatedTime();
+			const FName ToeBones[] = {TEXT("ball_l"), TEXT("ball_r")};
+			for (int32 Frame = 0; Frame < 440; ++Frame)
+			{
+				++GFrameCounter;
+				Player->AddMovementInput(Direction);
+				Scene.World->Tick(LEVELTICK_All, Step);
+				const float Phase = StandingPlayer->GetAccumulatedTime();
+				if (Frame >= 120)
+				{
+					if (Direction.Equals(FVector::ForwardVector))
+						CycleTravel += FMath::Fmod(1.5 + Phase - PreviousPhase, 1.) - 0.5;
+					CapsulePositions.Add(Player->GetActorLocation());
+					for (int32 Side = 0; Side < 2; ++Side)
+						Feet[Side].Add(Mesh->GetBoneLocation(ToeBones[Side]));
+				}
+				PreviousPhase = Phase;
+			}
+			TestTrue(TEXT("Capsule reaches the reference speed over the measurement window"), FMath::IsNearlyEqual(
+				FVector::Dist2D(CapsulePositions.Last(), CapsulePositions[0]) / (Step * (CapsulePositions.Num() - 1)), Speed, 1.));
+
+			double DriftSquared = 0.;
+			int32 ContactSamples = 0;
+			double Excursion = 0.;
+			for (const auto& Foot : Feet)
+			{
+				TArray<double> Heights;
+				double Low = TNumericLimits<double>::Max();
+				double High = TNumericLimits<double>::Lowest();
+				for (int32 Index = 0; Index < Foot.Num(); ++Index)
+				{
+					Heights.Add(Foot[Index].Z);
+					const FVector RelativeTravel = Foot[Index] - Foot[0] - (CapsulePositions[Index] - CapsulePositions[0]);
+					const double AlongMovement = FVector::DotProduct(RelativeTravel, Direction);
+					Low = FMath::Min(Low, AlongMovement);
+					High = FMath::Max(High, AlongMovement);
+				}
+				Excursion += (High - Low) * 0.5;
+				Heights.Sort();
+				const double ContactHeight = Heights[Heights.Num() / 5];
+				for (int32 Index = 1; Index < Foot.Num(); ++Index)
+					if (Foot[Index - 1].Z <= ContactHeight && Foot[Index].Z <= ContactHeight)
+					{
+						DriftSquared += (Foot[Index] - Foot[Index - 1]).SizeSquared2D() / FMath::Square(Step);
+						++ContactSamples;
+					}
+			}
+			TestTrue(TEXT("Evaluated rig produces foot motion and low-height contact samples"), Excursion > 1. && ContactSamples > 20);
+			const auto* Group = Anim->GetSyncGroupMapRead().Find(TEXT("MovementSyncGroup"));
+			const UAnimationAsset* Leader = Group && Group->ActivePlayers.IsValidIndex(Group->GroupLeaderIndex)
+				? Group->ActivePlayers[Group->GroupLeaderIndex].SourceAsset.Get() : nullptr;
+			UE_LOG(LogTemp, Display, TEXT("GAIT_RIG %s Dir=%s Speed=%.1f ContactSamples=%d SlipRMS=%.2f FootTravel=%.2f ForwardCycles=%.3f SyncLeader=%s"),
+				*PlayerClass->GetName(), *Direction.ToString(), Speed, ContactSamples,
+				FMath::Sqrt(DriftSquared / FMath::Max(1, ContactSamples)), Excursion, CycleTravel, *GetNameSafe(Leader));
+			return Excursion;
+		};
+
+		const double ShortStride = SampleFeet(FVector::ForwardVector, 75.f);
+		auto* FullStrideCurve = NewObject<UCurveFloat>(Anim);
+		FullStrideCurve->FloatCurve.AddKey(0.5f, 1.f);
+		CurveProperty->SetObjectPropertyValue_InContainer(Anim, FullStrideCurve);
+		const double FullStride = SampleFeet(FVector::ForwardVector, 75.f);
+		TestTrue(TEXT("The real standing pose lengthens its step when stride increases"), FullStride > ShortStride + 0.5);
+		CurveProperty->SetObjectPropertyValue_InContainer(Anim, AuthoredCurve);
+
+		for (const FVector& Direction : {FVector::ForwardVector, FVector::RightVector, -FVector::ForwardVector})
+			for (const float Speed : {150.f, 250.f, 350.f})
+				SampleFeet(Direction, Speed);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRThumbstickSprintTest, "VRShooter.Input.VRThumbstickSprint",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FVRThumbstickSprintTest::RunTest(const FString& Parameters)
+{
+	const auto* Context = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR"));
+	const auto* PhysicalStick = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Thumbstick2DLeft.IA_Thumbstick2DLeft"));
+	UClass* PlayerClass = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
+	if (!TestTrue(TEXT("Saved VR Blueprint and input assets load"), Context && PhysicalStick && PlayerClass))
+		return false;
+
+	FRoomScaleWorld Scene;
+	APlayerController* Controller = Scene.World->GetFirstPlayerController();
+	AVRPlayer* Player = Scene.World->SpawnActor<AVRPlayer>(PlayerClass, FVector(0., 500., 98.), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Saved VR Blueprint spawns"), Player))
+		return false;
+	Controller->Possess(Player);
+	if (!Player->HasActorBegunPlay())
+		Player->DispatchBeginPlay();
+	auto* Movement = CastChecked<URoomScaleMovementComponent>(Player->GetCharacterMovement());
+	Movement->SetMovementMode(MOVE_Walking);
+	TestEqual(TEXT("Blueprint walk limit comes from game configuration"), Movement->GetMaxSpeed(), 300.f);
+	TestEqual(TEXT("Blueprint sprint limit comes from game configuration"), Player->GetMaxRunningSpeed(), 450.f);
+
+	auto* PlayerInput = NewObject<UEnhancedPlayerInput>(Controller);
+	auto* InputComponent = NewObject<UEnhancedInputComponent>(Player);
+	Player->SetupPlayerInputComponent(InputComponent);
+	auto* VRInput = Player->GetVRControllerComponent();
+	FTestInputSubsystem Subsystem;
+	Subsystem.PlayerInput = PlayerInput;
+	FModifyContextOptions Options;
+	Options.bForceImmediately = true;
+	Subsystem.AddMappingContext(Context, 0, Options);
+	constexpr float Step = 1.f / 90.f;
+	const auto SendKey = [&](const FKey& Key, EInputEvent Event, float Value)
+	{
+		PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Event, Value));
+	};
+	const auto SendClick = [&](bool bPressed)
+	{
+		SendKey(EKeys::OculusTouch_Left_Thumbstick_Click, bPressed ? IE_Pressed : IE_Released, bPressed ? 1.f : 0.f);
+	};
+	const auto Frame = [&](float X, float Y, bool bMove = false)
+	{
+		Player->ConsumeMovementInputVector();
+		SendKey(EKeys::OculusTouch_Left_Thumbstick_X, IE_Axis, X);
+		SendKey(EKeys::OculusTouch_Left_Thumbstick_Y, IE_Axis, Y);
+		PlayerInput->ProcessInputStack({InputComponent}, Step, false);
+		VRInput->ResolveStickInput();
+		if (bMove)
+			Movement->TickComponent(Step, LEVELTICK_All, &Movement->PrimaryComponentTick);
+	};
+
+	Frame(0.f, 0.6f, true);
+	TestTrue(TEXT("Partial walk uses proportional analog input"), FMath::IsNearlyEqual(
+		Movement->GetMaxSpeed() * Movement->GetAnalogInputModifier(), 150.f, 0.1f));
+	Frame(1.f, 1.f);
+	TestTrue(TEXT("Full diagonal walk input has the same magnitude as full cardinal input"), FMath::IsNearlyEqual(
+		Player->GetPendingMovementInputVector().Size(), 1., 0.001));
+	SendKey(EKeys::W, IE_Pressed, 1.f);
+	SendClick(true);
+	Frame(0.f, 0.f);
+	TestEqual(TEXT("Keyboard input cannot arm sprint while the physical stick is centered"), Movement->GetMaxSpeed(), 300.f);
+	TestTrue(TEXT("Keyboard locomotion still feeds the VR pawn"), Player->GetPendingMovementInputVector().Size() > 0.9);
+	SendKey(EKeys::W, IE_Released, 0.f);
+	Frame(0.f, 1.f);
+	TestEqual(TEXT("Holding a rejected click cannot arm sprint"), Movement->GetMaxSpeed(), 300.f);
+	SendClick(false);
+	Frame(0.f, 1.f);
+	SendKey(EKeys::OculusTouch_Right_Thumbstick_Click, IE_Pressed, 1.f);
+	Frame(0.f, 1.f);
+	TestEqual(TEXT("Right click cannot arm sprint"), Movement->GetMaxSpeed(), 300.f);
+	SendClick(true);
+	Frame(0.f, 1.f);
+	TestEqual(TEXT("Mapped left click arms sprint in the same frame"), Movement->GetMaxSpeed(), 450.f);
+	SendClick(false);
+	Frame(0.f, 0.8f, true);
+	TestTrue(TEXT("Release keeps sprint and partial deflection requests 337.5 cm/s"), FMath::IsNearlyEqual(
+		Movement->GetMaxSpeed() * Movement->GetAnalogInputModifier(), 337.5f, 0.1f));
+
+	for (const float Side : {-1.f, 1.f})
+	{
+		Frame(Side, -1.f);
+		TestEqual(TEXT("Both rear diagonals cancel sprint"), Movement->GetMaxSpeed(), 300.f);
+		SendClick(true);
+		Frame(Side, -1.f);
+		TestEqual(TEXT("Filtering a rear diagonal cannot arm sprint"), Movement->GetMaxSpeed(), 300.f);
+		Frame(Side, 0.f);
+		TestEqual(TEXT("Eligible deflection with the same held click stays walking"), Movement->GetMaxSpeed(), 300.f);
+		SendClick(false);
+		Frame(Side, 0.f);
+		SendClick(true);
+		Frame(Side, 0.f);
+		TestEqual(TEXT("A fresh press starts sprint in either side sector"), Movement->GetMaxSpeed(), 450.f);
+		SendClick(false);
+		Frame(Side, 0.f);
+	}
+
+	PlayerInput->InjectInputForAction(PhysicalStick, FVector2D(0., 2. / 3.));
+	Frame(0.f, 0.f);
+	TestEqual(TEXT("Exactly the walking limit retains sprint"), Movement->GetMaxSpeed(), 450.f);
+	Frame(0.f, 0.7f);
+	TestEqual(TEXT("Below the walking limit cancels sprint"), Movement->GetMaxSpeed(), 300.f);
+	Frame(0.f, 1.f);
+	TestEqual(TEXT("Higher deflection alone cannot restart sprint"), Movement->GetMaxSpeed(), 300.f);
+
+	const double StartX = Player->GetActorLocation().X;
+	const FVector WallLocation(130., 500., 100.);
+	const FVector WallExtent(10., 240., 100.);
+	AActor* Wall = Scene.AddBox(WallLocation, WallExtent);
+	SendClick(true);
+	for (int FrameIndex = 0; FrameIndex < 90; ++FrameIndex)
+		Frame(0.f, 1.f, true);
+	const double BlockedX = Player->GetActorLocation().X;
+	TestTrue(FString::Printf(TEXT("The obstacle stops forward movement from X=%.2f to X=%.2f at %.2f cm/s"),
+		StartX, BlockedX, Player->GetVelocity().Size2D()),
+		BlockedX > StartX && BlockedX < WallLocation.X - WallExtent.X && Player->GetVelocity().Size2D() < 1.);
+	TestEqual(TEXT("The obstacle does not clear desired sprint"), Movement->GetMaxSpeed(), 450.f);
+	Wall->Destroy();
+	SendClick(false);
+	for (int FrameIndex = 0; FrameIndex < 90; ++FrameIndex)
+		Frame(0.f, 1.f, true);
+	TestTrue(TEXT("Sprint speed recovers without another click when the route clears"), FMath::IsNearlyEqual(
+		Player->GetVelocity().Size2D(), 450., 0.1));
+	VRInput->ResetStickInput();
+	TestEqual(TEXT("Input reset clears sprint immediately"), Movement->GetMaxSpeed(), 300.f);
+
+	auto* Defaults = GetMutableDefault<UVRLocomotionSettings>();
+	const TGuardValue<float> Walking(Defaults->WalkingSpeed, 240.f);
+	const TGuardValue<float> Sprint(Defaults->SprintSpeed, 480.f);
+	AVRPlayer* TunedPlayer = Scene.World->SpawnActor<AVRPlayer>(PlayerClass, FVector(0., 1000., 98.), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Blueprint spawns using alternate configuration"), TunedPlayer))
+		return false;
+	if (!TunedPlayer->HasActorBegunPlay())
+		TunedPlayer->DispatchBeginPlay();
+	auto* TunedMovement = CastChecked<URoomScaleMovementComponent>(TunedPlayer->GetCharacterMovement());
+	TunedMovement->SetMovementMode(MOVE_Walking);
+	TestEqual(TEXT("Alternate walk limit takes effect at spawn"), TunedMovement->GetMaxSpeed(), 240.f);
+	const FVector2D TunedThreshold(0., 0.5);
+	TestTrue(TEXT("Alternate limits change the sprint activation threshold"),
+		TunedMovement->UpdateSprintInput(TunedThreshold, TunedThreshold, true));
+	TestEqual(TEXT("Alternate sprint limit takes effect"), TunedMovement->GetMaxSpeed(), 480.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlatScreenSprintTest, "VRShooter.Input.FlatScreenSprint",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlatScreenSprintTest::RunTest(const FString& Parameters)
+{
+	const auto* Context = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR"));
+	UClass* PlayerClass = LoadClass<AFlatScreenPlayer>(nullptr, TEXT("/Game/Player/BP_FlatScreenPlayer.BP_FlatScreenPlayer_C"));
+	if (!TestTrue(TEXT("Saved flat-screen Blueprint and mapping exist"), Context && PlayerClass))
+		return false;
+
+	FRoomScaleWorld Scene;
+	APlayerController* Controller = Scene.World->SpawnActor<AVRController>();
+	Controller->SetAsLocalPlayerController();
+	auto* Player = Scene.World->SpawnActor<AFlatScreenPlayer>(PlayerClass, FVector(0., 500., 98.), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Saved flat-screen Blueprint spawns"), Player))
+		return false;
+	Controller->Possess(Player);
+	Controller->AcknowledgedPawn = Player;
+	if (!Player->HasActorBegunPlay())
+		Player->DispatchBeginPlay();
+	auto* Movement = Cast<UPlayerMovementComponent>(Player->GetCharacterMovement());
+	if (!TestNotNull(TEXT("Saved Blueprint uses shared movement"), Movement))
+		return false;
+	Movement->SetMovementMode(MOVE_Walking);
+	TestEqual(TEXT("Flat-screen standing uses its authored walk cap"), Movement->GetMaxSpeed(), Movement->MaxWalkSpeed);
+	Movement->MaxWalkSpeed = 300.f;
+	Movement->MaxRunningSpeed = 450.f;
+
+	auto* PlayerInput = NewObject<UEnhancedPlayerInput>(Controller);
+	Controller->PlayerInput = PlayerInput;
+	auto* InputComponent = NewObject<UEnhancedInputComponent>(Player);
+	Player->SetupPlayerInputComponent(InputComponent);
+	FTestInputSubsystem Subsystem;
+	Subsystem.PlayerInput = PlayerInput;
+	FModifyContextOptions Options;
+	Options.bForceImmediately = true;
+	Subsystem.AddMappingContext(Context, 0, Options);
+	constexpr float Step = 1.f / 90.f;
+	const auto SendKey = [&](const FKey& Key, bool bPressed)
+	{
+		PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Key, bPressed ? IE_Pressed : IE_Released, bPressed ? 1.f : 0.f));
+	};
+	const auto Frame = [&](bool bMove = false)
+	{
+		Player->ConsumeMovementInputVector();
+		PlayerInput->ProcessInputStack({InputComponent}, Step, false);
+		if (bMove)
+			Movement->TickComponent(Step, LEVELTICK_All, &Movement->PrimaryComponentTick);
+	};
+	const auto CheckSpeed = [&](const TCHAR* Message, float Expected)
+	{
+		TestEqual(Message, Movement->GetMaxSpeed(), Expected);
+	};
+
+	SendKey(EKeys::LeftShift, true);
+	Frame();
+	SendKey(EKeys::W, true);
+	Frame();
+	CheckSpeed(TEXT("Shift pressed at rest is not buffered"), 300.f);
+	SendKey(EKeys::LeftShift, false);
+	Frame();
+	SendKey(EKeys::LeftShift, true);
+	SendKey(EKeys::D, true);
+	Frame(true);
+	CheckSpeed(TEXT("Shift starts sprint with WASD in the same frame"), 450.f);
+	TestTrue(TEXT("A digital diagonal requests the full sprint limit once"), FMath::IsNearlyEqual(Movement->GetAnalogInputModifier(), 1.f));
+	SendKey(EKeys::LeftShift, false);
+	Frame();
+	CheckSpeed(TEXT("Shift release retains sprint"), 450.f);
+	SendKey(EKeys::W, false);
+	SendKey(EKeys::S, true);
+	Frame();
+	CheckSpeed(TEXT("Rear-right diagonal cancels sprint"), 300.f);
+
+	SendKey(EKeys::D, false);
+	SendKey(EKeys::A, true);
+	SendKey(EKeys::LeftShift, true);
+	Frame();
+	CheckSpeed(TEXT("Rear-left diagonal rejects a new Shift press"), 300.f);
+	SendKey(EKeys::S, false);
+	Frame();
+	CheckSpeed(TEXT("Holding Shift after a rejected press stays walking"), 300.f);
+	SendKey(EKeys::LeftShift, false);
+	SendKey(EKeys::A, false);
+	SendKey(EKeys::W, true);
+	Frame();
+	SendKey(EKeys::LeftShift, true);
+	Frame();
+	CheckSpeed(TEXT("A fresh Shift press starts sprint"), 450.f);
+
+	const double StartX = Player->GetActorLocation().X;
+	AActor* Wall = Scene.AddBox(FVector(StartX + 130., 500., 100.), FVector(10., 240., 100.));
+	for (int FrameIndex = 0; FrameIndex < 90; ++FrameIndex)
+		Frame(true);
+	TestTrue(TEXT("The obstacle stops the flat-screen pawn"),
+		Player->GetActorLocation().X > StartX && Player->GetVelocity().Size2D() < 1.);
+	CheckSpeed(TEXT("A collision retains the sprint latch"), 450.f);
+	Wall->Destroy();
+
+	const FVector Acceleration(Movement->GetMaxAcceleration(), 0., 0.);
+	auto* Prediction = Movement->GetPredictionData_Client_Character();
+	FSavedMovePtr Sprint = Prediction->AllocateNewMove();
+	Sprint->SetMoveFor(Player, 0.1f, Acceleration, *Prediction);
+	SendKey(EKeys::W, false);
+	Frame();
+	CheckSpeed(TEXT("Releasing movement cancels sprint even with Shift held"), 300.f);
+	FSavedMovePtr Walk = Prediction->AllocateNewMove();
+	Walk->SetMoveFor(Player, 0.1f, Acceleration, *Prediction);
+	TestFalse(TEXT("Flat-screen moves cannot combine across the sprint transition"), Sprint->CanCombineWith(Walk, Player, 0.25f));
+
+	FCharacterNetworkMoveData MoveData;
+	MoveData.ClientFillNetworkMoveData(*Sprint, FCharacterNetworkMoveData::ENetworkMoveType::NewMove);
+	MoveData.TimeStamp = 0.1f;
+	Movement->Velocity = FVector(300., 0., 0.);
+	Movement->ServerMove_PerformMovement(MoveData);
+	TestTrue(TEXT("Authority applies the saved flat-screen sprint limit"), FMath::IsNearlyEqual(Movement->Velocity.Size2D(), 450., 0.1));
+	Movement->Velocity = FVector(300., 0., 0.);
+	Sprint->PrepMoveFor(Player);
+	Movement->MoveAutonomous(0.1f, 0.1f, Sprint->GetCompressedFlags(), Sprint->Acceleration);
+	TestTrue(TEXT("Flat-screen replay applies the saved sprint limit"), FMath::IsNearlyEqual(Movement->Velocity.Size2D(), 450., 0.1));
+	CheckSpeed(TEXT("Replaying sprint preserves the live walking state"), 300.f);
+
+	SendKey(EKeys::LeftShift, false);
+	SendKey(EKeys::W, true);
+	Frame();
+	SendKey(EKeys::LeftShift, true);
+	Frame();
+	CheckSpeed(TEXT("Sprint is active before reset"), 450.f);
+	Controller->FlushPressedKeys();
+	CheckSpeed(TEXT("Input reset cancels flat-screen sprint"), 300.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRSprintPredictionTest, "VRShooter.Movement.RoomScale.SprintPrediction",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FVRSprintPredictionTest::RunTest(const FString& Parameters)
+{
+	FRoomScaleWorld Scene;
+	auto* Movement = Scene.Movement;
+	const FVector2D Forward(0., 1.);
+	const FVector Acceleration(Movement->GetMaxAcceleration(), 0., 0.);
+	auto* Prediction = Movement->GetPredictionData_Client_Character();
+	FSavedMovePtr Walk = Prediction->AllocateNewMove();
+	Walk->SetMoveFor(Scene.Player, 0.1f, Acceleration, *Prediction);
+	Movement->UpdateSprintInput(Forward, Forward, true);
+	FSavedMovePtr Sprint = Prediction->AllocateNewMove();
+	Sprint->SetMoveFor(Scene.Player, 0.1f, Acceleration, *Prediction);
+	TestTrue(TEXT("Sprint transition is important for retransmission"), Sprint->IsImportantMove(Walk));
+	TestFalse(TEXT("Moves across the sprint transition cannot combine"), Walk->CanCombineWith(Sprint, Scene.Player, 0.25f));
+
+	FRoomScaleNetworkMoveData Outgoing;
+	Outgoing.ClientFillNetworkMoveData(*Sprint, FCharacterNetworkMoveData::ENetworkMoveType::NewMove);
+	FBitWriter Writer(0, true);
+	TestTrue(TEXT("Sprint move serializes"), Outgoing.Serialize(*Movement, Writer, nullptr, FCharacterNetworkMoveData::ENetworkMoveType::NewMove));
+	FBitReader Reader(Writer.GetData(), Writer.GetNumBits());
+	FRoomScaleNetworkMoveData Incoming;
+	TestTrue(TEXT("Sprint move deserializes"), Incoming.Serialize(*Movement, Reader, nullptr, FCharacterNetworkMoveData::ENetworkMoveType::NewMove));
+	TestEqual(TEXT("Sprint flag survives transit"), Incoming.CompressedMoveFlags, Sprint->GetCompressedFlags());
+
+	Movement->StopSprint();
+	Scene.World->GetFirstPlayerController()->AcknowledgedPawn = Scene.Player;
+	Movement->Velocity = FVector(Scene.Player->GetMaxWalkingSpeed(), 0., 0.);
+	Incoming.TimeStamp = 0.1f;
+	FRoomScaleMovementTestAccess::Receive(Movement, Incoming, 0.1f, true);
+	TestTrue(TEXT("Server simulation reaches the saved sprint limit"), FMath::IsNearlyEqual(
+		Movement->Velocity.Size2D(), Scene.Player->GetMaxRunningSpeed(), 0.1));
+
+	const auto Replay = [&](const FSavedMovePtr& Saved)
+	{
+		Movement->Velocity = FVector(Scene.Player->GetMaxWalkingSpeed(), 0., 0.);
+		Saved->PrepMoveFor(Scene.Player);
+		FRoomScaleNetworkMoveData ReplayMove;
+		ReplayMove.ClientFillNetworkMoveData(*Saved, FCharacterNetworkMoveData::ENetworkMoveType::NewMove);
+		FRoomScaleMovementTestAccess::Receive(Movement, ReplayMove, 0.1f);
+		return Movement->Velocity.Size2D();
+	};
+	TestTrue(TEXT("Correction replays an old sprint while the live latch is off"), FMath::IsNearlyEqual(
+		Replay(Sprint), Scene.Player->GetMaxRunningSpeed(), 0.1));
+	TestEqual(TEXT("Replaying a sprint leaves live walking selected"), Movement->GetMaxSpeed(), Scene.Player->GetMaxWalkingSpeed());
+	Movement->UpdateSprintInput(Forward, Forward, true);
+	TestTrue(TEXT("Correction replays an old walk while the live latch is on"), FMath::IsNearlyEqual(
+		Replay(Walk), Scene.Player->GetMaxWalkingSpeed(), 0.1));
+	TestEqual(TEXT("Replaying a walk leaves live sprint selected"), Movement->GetMaxSpeed(), Scene.Player->GetMaxRunningSpeed());
+
+	FRoomScaleNetworkMoveData Crouched = Incoming;
+	Crouched.RoomScale.Height = 132.f;
+	Crouched.TimeStamp = 0.2f;
+	Movement->Velocity = FVector(225., 0., 0.);
+	FRoomScaleMovementTestAccess::Receive(Movement, Crouched, 0.1f, true);
+	TestTrue(TEXT("Authority rejects a sprint flag under the saved posture cutoff"),
+		FMath::IsNearlyEqual(Movement->Velocity.Size2D(), 225., 0.1));
+
+	const auto ReplayAtHeight = [&](float Height, float ExpectedSpeed)
+	{
+		Movement->Velocity = FVector(ExpectedSpeed, 0., 0.);
+		Crouched.RoomScale.Height = Height;
+		FRoomScaleMovementTestAccess::Receive(Movement, Crouched, 0.1f);
+		TestTrue(TEXT("Replay uses the saved posture and sprint flag"),
+			FMath::IsNearlyEqual(Movement->Velocity.Size2D(), ExpectedSpeed, 0.1));
+	};
+	ReplayAtHeight(147.f, 375.f);
+	ReplayAtHeight(132.f, 225.f);
+	TestEqual(TEXT("Replay preserves the live standing sprint"), Movement->GetMaxSpeed(), Scene.Player->GetMaxRunningSpeed());
+
+	FSavedMovePtr Partial = Prediction->AllocateNewMove();
+	Partial->SetMoveFor(Scene.Player, 0.1f, Acceleration, *Prediction);
+	static_cast<FSavedMove_RoomScale*>(Partial.Get())->RoomScale.Height = 147.f;
+	TestFalse(TEXT("Different posture caps prevent move combining even with the same sprint flag"),
+		Sprint->CanCombineWith(Partial, Scene.Player, 0.25f));
+
+	Crouched.RoomScale.Generation++;
+	Crouched.TimeStamp = 0.3f;
+	Movement->Velocity = FVector(280., 0., 0.);
+	FRoomScaleMovementTestAccess::Receive(Movement, Crouched, 0.1f, true);
+	TestEqual(TEXT("A stale posture move leaves velocity unchanged"), Movement->Velocity.X, 280.);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrouchMovementLimitsTest, "VRShooter.Movement.RoomScale.CrouchLimits",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCrouchMovementLimitsTest::RunTest(const FString& Parameters)
+{
+	FRoomScaleWorld Scene;
+	auto* Movement = Scene.Movement;
+	const FVector2D Forward(0., 1.);
+	const auto SetHeight = [&](float Height)
+	{
+		Scene.Player->TrackingPose.SetLocation(FVector(0., 0., Height));
+	};
+	TestEqual(TEXT("Full crouch uses the configured default"), Movement->MaxWalkSpeedCrouched, 150.f);
+	SetHeight(162.f);
+	TestEqual(TEXT("Full standing walk"), Movement->GetMaxSpeed(), 300.f);
+	TestTrue(TEXT("A press starts sprint while standing"), Movement->UpdateSprintInput(Forward, Forward, true));
+	TestEqual(TEXT("Full standing sprint"), Movement->GetMaxSpeed(), 450.f);
+	SetHeight(147.f);
+	TestTrue(TEXT("At the cutoff sprint remains active"), Movement->UpdateSprintInput(Forward, Forward, false));
+	TestEqual(TEXT("Three-quarter standing sprint"), Movement->GetMaxSpeed(), 375.f);
+	const FVector2D WeakInput(0., 0.69);
+	const FVector2D EligibleInput(0., 0.7);
+	TestFalse(TEXT("Desired sprint speed below the adjusted walk cap cancels sprint"),
+		Movement->UpdateSprintInput(Forward, WeakInput, false));
+	TestTrue(TEXT("The adjusted walk cap allows sprint at equal desired speed"),
+		Movement->UpdateSprintInput(Forward, EligibleInput, true));
+	SetHeight(146.9f);
+	TestFalse(TEXT("Dropping below the cutoff disables sprint"), Movement->UpdateSprintInput(Forward, Forward, false));
+	TestFalse(TEXT("A new press is rejected below the cutoff"), Movement->UpdateSprintInput(Forward, Forward, true));
+	TestTrue(TEXT("The new cap follows the walk curve immediately"),
+		FMath::IsNearlyEqual(Movement->GetMaxSpeed(), 262.25f, 0.001f));
+	SetHeight(132.f);
+	TestEqual(TEXT("Half standing walk"), Movement->GetMaxSpeed(), 225.f);
+	SetHeight(102.f);
+	TestEqual(TEXT("Full crouch"), Movement->GetMaxSpeed(), 150.f);
+	Movement->MaxWalkSpeedCrouched = 120.f;
+	TestEqual(TEXT("Full crouch uses a per-character override"), Movement->GetMaxSpeed(), 120.f);
+	SetHeight(162.f);
+	TestFalse(TEXT("Standing up does not relatch sprint"), Movement->UpdateSprintInput(Forward, Forward, false));
+	TestTrue(TEXT("A fresh press starts sprint again"), Movement->UpdateSprintInput(Forward, Forward, true));
+
+	SetHeight(132.f);
+	Movement->Velocity = FVector(450., 0., 0.);
+	Scene.Tick(1.f / 120.f);
+	TestTrue(FString::Printf(TEXT("An over-cap movement step brakes normally (speed %.2f, cap %.2f)"),
+		Movement->Velocity.X, Movement->GetMaxSpeed()),
+		Movement->Velocity.X < 450. && Movement->Velocity.X > Movement->GetMaxSpeed());
+	Scene.Player->bTrackingValid = false;
+	SetHeight(170.f);
+	TestEqual(TEXT("Tracking loss holds the last crouch cap"), Movement->GetMaxSpeed(), 210.f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoomScaleBlueprintTest, "VRShooter.Movement.RoomScale.Blueprint",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -1112,6 +1821,94 @@ bool FVRTrackingOwnerTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Response generation survives transport"), Incoming.Generation, Response.Generation);
 	Scene.Movement->ClientHandleMoveResponse(Incoming);
 	TestEqual(TEXT("Current-generation ack removes its move"), Prediction->SavedMoves.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoomScaleIdlePresentationTest, "VRShooter.Movement.RoomScale.IdlePresentation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoomScaleIdlePresentationTest::RunTest(const FString& Parameters)
+{
+	FRoomScaleWorld Scene;
+	if (!Scene.SetUpTrackedWrists(*this))
+		return false;
+
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	constexpr float Step = 1.f / 90.f;
+	const auto TickView = [&]
+	{
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, Step);
+		FMinimalViewInfo View;
+		Scene.Camera->GetCameraView(Step, View);
+		return View.Location.Z;
+	};
+
+	for (const double Height : {170., 120.})
+	{
+		Scene.Player->TrackingPose.SetLocation(FVector(0., 0., Height));
+		for (int32 Frame = 0; Frame < 180; ++Frame)
+			TickView();
+		double MinZ = TNumericLimits<double>::Max();
+		double MaxZ = TNumericLimits<double>::Lowest();
+		double MaxPhysicalSpeed = 0.;
+		double MaxAnimationSpeed = 0.;
+		for (int32 Frame = 0; Frame < 270; ++Frame)
+		{
+			const double Time = Frame * Step;
+			Scene.Player->TrackingPose.SetLocation(FVector(0.2 * FMath::Sin(2. * UE_DOUBLE_PI * 11. * Time),
+				0.2 * FMath::Sin(2. * UE_DOUBLE_PI * 13. * Time), Height));
+			const double Z = TickView();
+			MinZ = FMath::Min(MinZ, Z);
+			MaxZ = FMath::Max(MaxZ, Z);
+			MaxPhysicalSpeed = FMath::Max(MaxPhysicalSpeed, Scene.Movement->GetRoomScaleVelocity().Size2D());
+			MaxAnimationSpeed = FMath::Max(MaxAnimationSpeed, double(Scene.Locomotion->GetSpeed()));
+		}
+		AddInfo(FString::Printf(TEXT("Fixed-height tracking noise at %.0f cm: physical speed %.3f cm/s, animation speed %.3f cm/s, camera Z range %.5f cm"),
+			Height, MaxPhysicalSpeed, MaxAnimationSpeed, MaxZ - MinZ));
+		TestTrue(TEXT("The real capsule still responds to room-scale samples"), MaxPhysicalSpeed > 10.);
+		TestTrue(TEXT("Horizontal noise leaves local animation idle"), MaxAnimationSpeed < 0.01);
+		TestTrue(TEXT("The camera stays within a 2 mm vertical range"), MaxZ - MinZ <= 0.2);
+	}
+
+	double ForwardSpeed = 0.;
+	for (int32 Frame = 0; Frame < 54; ++Frame)
+	{
+		Scene.Player->TrackingPose.AddToTranslation(FVector(8. * Step, 0., 0.));
+		TickView();
+		ForwardSpeed = FMath::Max(ForwardSpeed, Scene.Player->GetLocomotionVelocity().X);
+	}
+	TestTrue(TEXT("A slow directional physical step reaches local animation"), ForwardSpeed > 6.);
+	Scene.Player->bTrackingValid = false;
+	TickView();
+	TestTrue(TEXT("Tracking loss resets local presentation velocity"), Scene.Player->GetLocomotionVelocity().IsNearlyZero());
+	Scene.Player->bTrackingValid = true;
+	Scene.Player->TrackingPose.AddToTranslation(FVector(0.2, 0., 0.));
+	TickView();
+	TestTrue(TEXT("Resumed tracking does not reuse accumulated movement"), Scene.Player->GetLocomotionVelocity().IsNearlyZero());
+
+	Scene.Movement->SetRoomScaleEnabled(false);
+	const double CrouchedZ = TickView();
+	Scene.Movement->SetRoomScaleEnabled(true);
+	Scene.Player->TrackingPose.SetLocation(FVector(Scene.Player->TrackingPose.GetLocation().X, 0., 170.));
+	double StandingZ = CrouchedZ;
+	for (int32 Frame = 0; Frame < 135; ++Frame)
+		StandingZ = TickView();
+	TestTrue(TEXT("Tracked crouch and standing still affect camera height"), StandingZ > CrouchedZ + 20.);
+
+	const FVector Start = Scene.Player->GetActorLocation();
+	Scene.AddBox(FVector(Start.X + 145., Start.Y, 6.), FVector(80., 200., 6.));
+	double HighestCapsule = Start.Z;
+	double HighestCamera = StandingZ;
+	for (int32 Frame = 0; Frame < 90; ++Frame)
+	{
+		Scene.Player->AddMovementInput(FVector::ForwardVector);
+		HighestCamera = FMath::Max(HighestCamera, TickView());
+		HighestCapsule = FMath::Max(HighestCapsule, Scene.Player->GetActorLocation().Z);
+	}
+	TestTrue(TEXT("Stick input drives locomotion"), Scene.Locomotion->GetSpeed() > 30.f);
+	TestTrue(TEXT("Collision moves the capsule onto the step"), HighestCapsule > Start.Z + 10.);
+	TestTrue(TEXT("The body camera rises as the player traverses the step"), HighestCamera > StandingZ + 5.);
 	return true;
 }
 

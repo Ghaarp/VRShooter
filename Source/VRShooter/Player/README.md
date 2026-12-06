@@ -1,6 +1,6 @@
 # Desktop observer and player selection
 
-Updated: 2026-11-12.
+Updated: 2026-12-04.
 
 ## Current desktop player
 
@@ -13,15 +13,20 @@ VR Blueprint do not automatically update the desktop Blueprint.
 The existing GM_VR retains BP_FlatScreenPlayer as its Default Pawn Class fallback
 and selects a configured VR/Flat Blueprint per connection. It retains
 BP_VRController, which still installs IMC_VR for local players.
-No input mapping asset was changed. Assign desktop movement/jump keys to the
-existing IA_Walk / IA_Jump in IMC_VR. MouseX / MouseY are bound directly in the
+The desktop pawn uses IA_Walk and IA_Jump in IMC_VR. The WASD sprint input uses
+IA_KeyboardWalk and IA_KeyboardSprint in the same context. Press Left Shift
+while moving forward or sideways to sprint. The sprint persists after release
+until desired speed falls below the walking limit or the input enters the rear
+sector. Both pawn types use the limits in Project Settings > Game > Locomotion.
+MouseX / MouseY are bound directly in the
 desktop pawn for yaw / inverted pitch; MouseSensitivity is editable. IA_Turn's
 VR snap-turn handler and grab actions are not bound by the desktop pawn.
 
 A collision-testing SpringArm holds the camera 300 cm behind an anchor 60 cm
 above the capsule center. Control rotation drives the camera; capsule yaw follows
 the controller, while capsule pitch/roll stay upright. Standard ACharacter/CMC
-replication handles desktop movement and rotation. No XR tracking, room-scale
+replication handles desktop movement and rotation, including the sprint flag
+carried by the shared player movement component. No XR tracking, room-scale
 movement, controller simulation or VR pose replicator is installed on this pawn.
 
 The native Hands IK helper is inactive. `IsTrackedIKEnabled()` gates the rig's

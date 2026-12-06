@@ -60,8 +60,8 @@ public:
 	virtual void AddMovementInput(FVector Input) override { Super::AddMovementInput(Input); };
 	virtual UCharacterMovementComponent* GetCharacterMovementComponent() const override;
 	virtual UCapsuleComponent* GetCapsuleComponent() const override { return Super::GetCapsuleComponent(); };
-	virtual float GetMaxWalkingSpeed() const override { return MaxWalkingSpeed; };
-	virtual float GetMaxRunningSpeed() const override { return MaxRunningSpeed; };
+	virtual float GetMaxWalkingSpeed() const override;
+	virtual float GetMaxRunningSpeed() const override;
 	virtual FVector GetVelocity() const override { return Super::GetVelocity(); };
 	virtual FVector GetActorLocation() const override { return Super::GetActorLocation(); };
 	virtual float GetScaleRatio() const override { return PlayerScaleRatio; };
@@ -140,6 +140,7 @@ protected:
 
 	// Functions ----------------------------------------
 	void CreateInteractionComponents();
+	virtual bool UsesResolvedWalkInput() const { return IsInVRMode(); }
 
 	template <typename TSlot>
 	void CreateItemSlot(TObjectPtr<TSlot>& Slot,
