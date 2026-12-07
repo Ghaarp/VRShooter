@@ -5,6 +5,21 @@
 #include "CoreMinimal.h"
 #include "FullBodyCRStructs.generated.h"
 
+struct FLegIKGeometry
+{
+	FVector Hip = FVector::ZeroVector;
+	FVector AnkleToSole = FVector::ZeroVector;
+	double UpperLength = 0.;
+	double LowerLength = 0.;
+};
+
+struct FFootSupportTargets
+{
+	TOptional<FVector> LeftAnkle;
+	TOptional<FVector> RightAnkle;
+	bool bLeftPrimary = false;
+};
+
 USTRUCT(BlueprintType)
 struct FSocketParams
 {
@@ -23,6 +38,12 @@ public:
 	UPROPERTY()
 	FTransform CalfWorldTransform;
 
+	TOptional<FLegIKGeometry> Geometry;
+};
+
+struct FViewSupportPose
+{
+	FSocketParams Feet[2];
 };
 
 USTRUCT(BlueprintType)
@@ -52,7 +73,10 @@ public:
 	float BodyBalance = 0.f;
 
 	bool bConstrainViewHeight = false;
+	bool bResetLegInterpolation = false;
 	TOptional<double> SupportReferenceZ;
+	TOptional<FViewSupportPose> ViewSupportPose;
+	TOptional<double> AnimatedRootZ;
 
 	// Hands IK
 	UPROPERTY()
@@ -84,8 +108,8 @@ public:
 	FTransform RootTransform;
 
 	double TerrainViewOffset = 0.;
-	bool bLeftPlanted = false;
-	bool bRightPlanted = false;
+	FFootSupportTargets Support;
+	TOptional<double> GroundedReachFraction;
 };
 
 USTRUCT()

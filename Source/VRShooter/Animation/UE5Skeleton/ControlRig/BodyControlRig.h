@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ControlRig.h"
+#include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
 #include "Units/RigUnit.h"
 #include "BodyControlRig.generated.h"
 
@@ -20,12 +21,37 @@ struct VRSHOOTER_API FRigUnit_CenterVRBody : public FRigUnitMutable
 	bool bCentered = false;
 };
 
+USTRUCT(meta = (DisplayName = "Limit Grounded Leg Effector", Category = "VRShooter"))
+struct VRSHOOTER_API FRigUnit_LimitGroundedLegEffector : public FRigUnitMutable
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	virtual void Execute() override;
+
+	UPROPERTY(meta = (Input))
+	FRigElementKey Thigh;
+
+	UPROPERTY(meta = (Input))
+	FRigElementKey Calf;
+
+	UPROPERTY(meta = (Input))
+	FRigElementKey Foot;
+
+	UPROPERTY(meta = (Input))
+	FTransform Effector;
+
+	UPROPERTY(meta = (Output))
+	FTransform LimitedEffector;
+};
+
 UCLASS(Blueprintable)
 class VRSHOOTER_API UBodyControlRig : public UControlRig
 {
 	GENERATED_BODY()
 
 public:
+	virtual void Initialize(bool bInitRigUnits = true) override;
 	virtual bool Execute(const FName& InEventName) override;
 	virtual TArray<FRigVMExternalVariable> GetExternalVariablesImpl(bool bFallbackToBlueprint) const override;
 	uint64 GetLastSolveFrame() const { return LastSolveFrame; }
@@ -79,6 +105,7 @@ protected:
 
 private:
 	friend struct FRigUnit_CenterVRBody;
+	friend struct FRigUnit_LimitGroundedLegEffector;
 
 	struct FCentering
 	{
@@ -90,8 +117,6 @@ private:
 		FVector2D RightFoot = FVector2D::ZeroVector;
 		TOptional<double> TrackingViewHeight;
 		double TerrainViewOffset = 0.;
-		bool bLeftPlanted = false;
-		bool bRightPlanted = false;
 		bool bHasFootTargets = false;
 		bool bApplied = false;
 	};
@@ -115,15 +140,24 @@ private:
 	FName RightCalfBone = TEXT("calf_r");
 
 	UPROPERTY(EditDefaultsOnly, Category = "Bones")
+	FName LeftSoleBone = TEXT("ball_l");
+
+	UPROPERTY(EditDefaultsOnly, Category = "Bones")
+	FName RightSoleBone = TEXT("ball_r");
+
+	UPROPERTY(EditDefaultsOnly, Category = "Bones")
 	FName PelvisBone = TEXT("pelvis");
 
 	FIKParams PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance) const;
 	void PrepareCenteredSweeps(FIKParams& Params, const USkeletalMeshComponent& Mesh, const FName& InEventName);
+	void PrepareViewSupportPose(FIKParams& Params, const URigHierarchy& Hierarchy) const;
 	TOptional<FVector> GetCenteringViewLocation() const;
 	bool ApplyCentering();
 	void ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewHeight, int32 LeftControl, int32 RightControl);
 	void SetLegTargets(const FLegsIKData& Legs);
 	FCentering Centering;
+	TOptional<double> GroundedReachFraction;
+	bool bResetLegInterpolation = true;
 	uint64 LastSolveFrame = MAX_uint64;
 	uint64 LastCenteredSolveFrame = MAX_uint64;
 #if WITH_DEV_AUTOMATION_TESTS

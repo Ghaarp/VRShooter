@@ -2,6 +2,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/RoomScaleTestTypes.h"
+#include "Tests/BodySupportFixture.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/IK/BodyIKHelper.h"
 #include "Player/Component/IK/VRBodyMeshComponent.h"
@@ -24,12 +25,15 @@
 
 namespace
 {
+constexpr double GroundZ = -100.;
+
 struct FBodyMeshPIEState
 {
 	FAutomationTestBase* Test;
 	TOptional<FScopedPIESettings> PlaySettings;
 	double Deadline = FPlatformTime::Seconds() + 90.;
 	double Started = 0.;
+	double StepInstalledAt = 0.;
 	bool bSawSmoothing = false;
 	int32 SmoothedAnchorSamples = 0;
 	double MaxSmoothedAnchorError = 0.;
@@ -82,6 +86,14 @@ public:
 		AVRPlayer* Observer = FindPeer(Clients[1]);
 		if (!Server || !Observer)
 			return false;
+		if (State->StepInstalledAt > 0.)
+		{
+			if (Owner->GetWorld()->GetTimeSeconds() - State->StepInstalledAt < 1.5)
+				return false;
+			for (const AVRPlayer* Peer : {Server, Observer})
+				BodySupportFixture::CheckFeet(*State->Test, *Peer, *Peer->FindComponentByClass<UBodyIKHelper>(), GroundZ);
+			return true;
+		}
 		for (const AVRPlayer* Peer : {Server, Observer})
 		{
 			const auto* IK = Peer->FindComponentByClass<UBodyIKHelper>();
@@ -187,7 +199,11 @@ public:
 				}
 			}
 		}
-		return true;
+		for (AVRPlayer* Peer : {Owner, Server, Observer})
+			BodySupportFixture::AddStep(*Peer, *Peer->FindComponentByClass<UBodyIKHelper>(), GroundZ, false);
+		Server->ForceNetUpdate();
+		State->StepInstalledAt = Owner->GetWorld()->GetTimeSeconds();
+		return false;
 	}
 private:
 	TSharedRef<FBodyMeshPIEState> State;
@@ -207,7 +223,7 @@ bool QueueBodyMeshPIE(FAutomationTestBase* Test, bool bDedicated)
 	Floor->SetRootComponent(Box);
 	Box->SetBoxExtent(FVector(5000., 5000., 50.));
 	Box->SetCollisionProfileName(TEXT("BlockAll"));
-	Box->SetWorldLocation(FVector(0., 0., -150.));
+	Box->SetWorldLocation(FVector(0., 0., GroundZ - 50.));
 	Box->SetMobility(EComponentMobility::Static);
 	Box->RegisterComponent();
 	for (int32 Index = 0; Index < 3; ++Index)

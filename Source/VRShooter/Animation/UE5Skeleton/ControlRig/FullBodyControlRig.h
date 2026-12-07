@@ -81,6 +81,12 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Bones")
 	FName RightCalfBone = "calf_r";
+
+	UPROPERTY(EditDefaultsOnly, Category = "Bones")
+	FName LeftSoleBone = TEXT("ball_l");
+
+	UPROPERTY(EditDefaultsOnly, Category = "Bones")
+	FName RightSoleBone = TEXT("ball_r");
 	
 	UPROPERTY(EditDefaultsOnly, Category = "Bones")
 	FName PelvisBone = "pelvis";

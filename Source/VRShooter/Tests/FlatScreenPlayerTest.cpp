@@ -140,7 +140,7 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Inherited locomotion reports forward movement"), Locomotion->GetForwardSpeed() > 0.99f);
 
 	World->Tick(LEVELTICK_All, 1.f / 60.f);
-	const auto* IK = Player->FindComponentByClass<UBodyIKHelper>();
+	auto* IK = Player->FindComponentByClass<UBodyIKHelper>();
 	if (TestTrue(TEXT("Desktop evaluates the shared Legs IK"), IK && IK->GetLegSolveCount() > 0))
 		for (bool bLeft : {true, false})
 		{
@@ -173,6 +173,54 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Authored tracked IK settings are restored after solve"), Hands->GetPropertyValue_InContainer(Rig));
 		Rig->OnPreForwardsSolve_AnyThread().Clear();
 	}
+
+	if (IK)
+	{
+		TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+		auto Tick = [World]
+		{
+			++GFrameCounter;
+			World->Tick(LEVELTICK_All, 1.f / 60.f);
+		};
+		const auto* PelvisOffset = FindFProperty<FFloatProperty>(UBodyIKHelper::StaticClass(), TEXT("DefaultPelvisOffset"));
+		if (TestNotNull(TEXT("The desktop rig has an authored pelvis offset"), PelvisOffset))
+		{
+			const float AuthoredOffset = PelvisOffset->GetPropertyValue_InContainer(IK);
+			PelvisOffset->SetPropertyValue_InContainer(IK, -2.f);
+			double MinRoot = TNumericLimits<double>::Max();
+			double MaxRoot = TNumericLimits<double>::Lowest();
+			for (int32 Frame = 0; Frame < 180; ++Frame)
+			{
+				Player->AddMovementInput(-Player->GetActorForwardVector());
+				Tick();
+				if (Frame >= 60)
+				{
+					const double RootZ = Player->GetMesh()->GetSocketLocation(TEXT("root")).Z - Player->GetActorLocation().Z;
+					MinRoot = FMath::Min(MinRoot, RootZ);
+					MaxRoot = FMath::Max(MaxRoot, RootZ);
+				}
+			}
+			TestTrue(TEXT("The desktop pawn walked backward"),
+				FVector::DotProduct(Player->GetVelocity(), Player->GetActorForwardVector()) < -100.);
+			TestTrue(TEXT("Body IK keeps the root steady on level ground throughout backward gait"), MaxRoot - MinRoot <= 0.1);
+			PelvisOffset->SetPropertyValue_InContainer(IK, AuthoredOffset);
+		}
+
+		Player->GetCharacterMovement()->StopMovementImmediately();
+		for (int32 Frame = 0; Frame < 20; ++Frame)
+			Tick();
+
+		TestTrue(TEXT("Desktop feet query the floor before jumping"),
+			IK->GetLastSweep(true).Hit.IsValidBlockingHit() && IK->GetLastSweep(false).Hit.IsValidBlockingHit());
+		const double RootZ = Player->GetMesh()->GetSocketLocation(TEXT("root")).Z;
+		Player->Jump();
+		Tick();
+		TestTrue(TEXT("Desktop jump enters falling"), Player->GetCharacterMovement()->IsFalling());
+		TestTrue(TEXT("Rig root rises on the first airborne frame"), Player->GetMesh()->GetSocketLocation(TEXT("root")).Z > RootZ);
+		TestFalse(TEXT("Airborne IK stops using the floor below the feet"),
+			IK->GetLastSweep(true).Hit.IsValidBlockingHit() || IK->GetLastSweep(false).Hit.IsValidBlockingHit());
+	}
+
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 	return true;

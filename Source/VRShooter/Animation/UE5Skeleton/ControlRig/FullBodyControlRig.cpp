@@ -2,6 +2,7 @@
 
 
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
 #include "Animation/UE5Skeleton/ControlRig/Interface/BodyIKCalculator.h"
 #include "Animation/UE5Skeleton/ControlRig/Interface/HandsIKCalculator.h"
 #include "Engine/World.h"
@@ -180,10 +181,11 @@ FIKParams UFullBodyControlRig::PrepareIKParams()
 			*WorldSpace = ComponentSpace * Params.MeshTransform;
 	};
 
-	ReadBone(LeftFootBone, Params.LeftFoot.FootLocalTransform, &Params.LeftFoot.FootWorldTransform);
-	ReadBone(LeftCalfBone, Params.LeftFoot.CalfLocalTransform, &Params.LeftFoot.CalfWorldTransform);
-	ReadBone(RightFootBone, Params.RightFoot.FootLocalTransform, &Params.RightFoot.FootWorldTransform);
-	ReadBone(RightCalfBone, Params.RightFoot.CalfLocalTransform, &Params.RightFoot.CalfWorldTransform);
+	BodyRigSupport::ReadLeg(*Hierarchy, Params.MeshTransform, LeftFootBone, LeftCalfBone, LeftSoleBone, Params.LeftFoot);
+	BodyRigSupport::ReadLeg(*Hierarchy, Params.MeshTransform, RightFootBone, RightCalfBone, RightSoleBone, Params.RightFoot);
+	FTransform Root;
+	if (BodyRigSupport::TryReadBone(*Hierarchy, TEXT("root"), Root))
+		Params.AnimatedRootZ = Params.MeshTransform.TransformPosition(Root.GetLocation()).Z;
 	ReadBone(PelvisBone, Params.PelvisLocal, &Params.PelvisWorld);
 	ReadBone(LeftUpperArm, Params.LeftClavicleTransform);
 	ReadBone(RightUpperArm, Params.RightClavicleTransform);
