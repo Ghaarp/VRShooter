@@ -59,10 +59,10 @@ void FSavedMove_RoomScale::PrepMoveFor(ACharacter* Character)
 bool FSavedMove_RoomScale::CanCombineWith(const FSavedMovePtr& NewMove, ACharacter* Character, float MaxDelta) const
 {
 	const auto* Other = static_cast<const FSavedMove_RoomScale*>(NewMove.Get());
-	const auto* Movement = CastChecked<URoomScaleMovementComponent>(Character->GetCharacterMovement());
 	if (RoomScale.Generation != Other->RoomScale.Generation
 		|| RoomScale.bEnabled != Other->RoomScale.bEnabled
-		|| Movement->CalculateStandingFraction(RoomScale.Height) != Movement->CalculateStandingFraction(Other->RoomScale.Height)
+		|| RoomScale.Height != Other->RoomScale.Height
+		|| RoomScale.bHeightTracked != Other->RoomScale.bHeightTracked
 		|| !RoomScale.Delta.IsNearlyZero()
 		|| !Other->RoomScale.Delta.IsNearlyZero()
 		|| !FMath::IsNearlyEqual(RoomScale.Yaw, Other->RoomScale.Yaw))
@@ -90,9 +90,10 @@ bool FRoomScaleNetworkMoveData::Serialize(UCharacterMovementComponent& Movement,
 	UPackageMap* PackageMap, ENetworkMoveType MoveType)
 {
 	const bool bBaseSuccess = Super::Serialize(Movement, Ar, PackageMap, MoveType);
-	uint8 Enabled = RoomScale.bEnabled;
-	Ar.SerializeBits(&Enabled, 1);
-	RoomScale.bEnabled = Enabled != 0;
+	uint8 Enabled = uint8(RoomScale.bEnabled) | (uint8(RoomScale.bHeightTracked) << 1);
+	Ar.SerializeBits(&Enabled, 2);
+	RoomScale.bEnabled = (Enabled & 1) != 0;
+	RoomScale.bHeightTracked = (Enabled & 2) != 0;
 	Ar << RoomScale.Generation;
 	Ar << RoomScale.Height;
 	FVector_NetQuantize100 Accumulated(RoomScale.AccumulatedDelta);
@@ -124,13 +125,17 @@ void FRoomScaleMoveResponseDataContainer::ServerFillResponseData(const UCharacte
 	const FClientAdjustment& Adjustment)
 {
 	Super::ServerFillResponseData(Movement, Adjustment);
-	Generation = CastChecked<URoomScaleMovementComponent>(&Movement)->GetTrackingGeneration();
+	const auto* RoomScale = CastChecked<URoomScaleMovementComponent>(&Movement);
+	Generation = RoomScale->GetTrackingGeneration();
+	CapsuleHalfHeight = RoomScale->CorrectionHalfHeight;
 }
 
 bool FRoomScaleMoveResponseDataContainer::Serialize(UCharacterMovementComponent& Movement, FArchive& Ar, UPackageMap* PackageMap)
 {
 	const bool bBaseSuccess = Super::Serialize(Movement, Ar, PackageMap);
 	Ar << Generation;
+	if (IsCorrection())
+		Ar << CapsuleHalfHeight;
 	return bBaseSuccess && !Ar.IsError();
 }
 
@@ -147,7 +152,7 @@ void URoomScaleMovementComponent::GetLifetimeReplicatedProps(TArray<FLifetimePro
 	DOREPLIFETIME(URoomScaleMovementComponent, TrackingState);
 }
 
-void URoomScaleMovementComponent::ResetTrackingStream()
+void URoomScaleMovementComponent::ResetTrackingStream(bool bResetHMDCache)
 {
 	RoomScaleMove = FRoomScaleMove();
 	AccumulatedDelta = FVector::ZeroVector;
@@ -157,24 +162,52 @@ void URoomScaleMovementComponent::ResetTrackingStream()
 	PendingTurn = 0.f;
 	LocalGeneration = TrackingState.Generation;
 	ResetPredictionData_Client();
-	if (AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner))
-		Player->ResetHMDTrackingCache(TrackingState.Height);
+	if (bResetHMDCache)
+		if (AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner))
+			Player->ResetHMDTrackingCache(TrackingState.Height);
 }
 
 void URoomScaleMovementComponent::BeginTrackingStream()
 {
 	if (!CharacterOwner || !CharacterOwner->HasAuthority())
 		return;
+	AdvanceTrackingGeneration(true);
+}
+
+void URoomScaleMovementComponent::AdvanceTrackingGeneration(bool bResetHMDCache)
+{
 	if (++TrackingState.Generation == 0)
 		++TrackingState.Generation;
 	ResetPredictionData_Server();
-	ResetTrackingStream();
+	ResetTrackingStream(bResetHMDCache);
+}
+
+void URoomScaleMovementComponent::SetStandingCalibration(float Ratio, float Height, bool bResized)
+{
+	TrackingState.StandingScaleRatio = Ratio;
+	TrackingState.CapsuleHalfHeight = CharacterOwner->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight();
+	TrackingState.Height = Height;
+	if (bResized && CharacterOwner->HasActorBegunPlay())
+		AdvanceTrackingGeneration(false);
+	CharacterOwner->ForceNetUpdate();
 }
 
 void URoomScaleMovementComponent::OnRep_TrackingState()
 {
+	bool bResized = false;
+	if (AVRPlayer* Player = Cast<AVRPlayer>(CharacterOwner))
+		if (TrackingState.StandingScaleRatio > 0.f && Player->GetScaleRatio() != TrackingState.StandingScaleRatio)
+		{
+			// Simulated proxies receive the resized capsule center through character movement.
+			const bool bPreserveBase = Player->HasActorBegunPlay() && Player->GetLocalRole() == ROLE_AutonomousProxy && LocalGeneration != 0;
+			bResized = Player->ApplyStandingScale(TrackingState.StandingScaleRatio, bPreserveBase, false);
+		}
+	if (auto* Player = Cast<AVRPlayer>(CharacterOwner))
+		if (Player->AuthoredCapsuleRadius > 0.f && Player->GetLocalRole() == ROLE_SimulatedProxy
+			&& TrackingState.CapsuleHalfHeight > 0.f && Player->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() != TrackingState.CapsuleHalfHeight)
+			Player->ApplyCapsuleHeight(TrackingState.CapsuleHalfHeight, false);
 	if (LocalGeneration != TrackingState.Generation)
-		ResetTrackingStream();
+		ResetTrackingStream(!bResized);
 }
 
 void URoomScaleMovementComponent::AddRoomScaleTurn(float Degrees)
@@ -241,6 +274,7 @@ void URoomScaleMovementComponent::PrepareRoomScaleMove()
 	FTransform Tracking;
 	// Sampling also applies recentering and returns the held transform on tracking loss.
 	const bool bTracked = Player->SampleHMDTransform(Tracking);
+	RoomScaleMove.bHeightTracked = bTracked && Player->GetXRRecenterComponent()->IsHMDPositionTracked();
 	const uint64 SpaceRevision = Player->GetXRRecenterComponent()->GetRenderState()->Revision.Load();
 	USceneComponent* Origin = Player->GetVROrigin();
 	const bool bCanMove = bRoomScaleEnabled && bTracked && Origin;
@@ -285,11 +319,9 @@ void URoomScaleMovementComponent::BeginPlay()
 	FTransform SocketLocal = FTransform::Identity;
 	const int32 ViewBone = MeshAsset ? Mesh->ResolveViewSocket(Player->GetVRViewSocketName(), SocketLocal) : INDEX_NONE;
 
-	if (ViewBone != INDEX_NONE && StandingIdlePose && CrouchingIdlePose
+	if (ViewBone != INDEX_NONE && StandingIdlePose
 		&& StandingIdlePose->GetSkeleton() == MeshAsset->GetSkeleton()
-		&& CrouchingIdlePose->GetSkeleton() == MeshAsset->GetSkeleton()
-		&& !StandingIdlePose->IsValidAdditive()
-		&& !CrouchingIdlePose->IsValidAdditive())
+		&& !StandingIdlePose->IsValidAdditive())
 	{
 		const FMemMark Mark(FMemStack::Get());
 		TArray<FBoneIndexType> RequiredBones;
@@ -314,13 +346,22 @@ void URoomScaleMovementComponent::BeginPlay()
 			FCSPose<FCompactPose> ComponentPose;
 			ComponentPose.InitPose(Pose);
 			const FTransform& Head = ComponentPose.GetComponentSpaceTransform(FCompactPoseBoneIndex(ViewBone));
-			return (SocketLocal * Head * MeshToCapsule).GetLocation().Z + Capsule->GetUnscaledCapsuleHalfHeight();
+			return Capsule->GetShapeScale()
+				* ((SocketLocal * Head * MeshToCapsule).GetLocation().Z + Capsule->GetUnscaledCapsuleHalfHeight());
 		};
-		const FVector2D Heights(Measure(*CrouchingIdlePose), Measure(*StandingIdlePose));
-		if (!Heights.ContainsNaN() && Heights.X > 0. && Heights.Y - Heights.X > UE_SMALL_NUMBER)
+		const double Standing = Measure(*StandingIdlePose);
+		if (FMath::IsFinite(Standing) && Standing > UE_SMALL_NUMBER)
 		{
-			IdleViewHeights = Heights;
-			return;
+			IdleViewHeights = FVector2D(Standing, Standing);
+			if (CrouchingIdlePose && CrouchingIdlePose->GetSkeleton() == MeshAsset->GetSkeleton() && !CrouchingIdlePose->IsValidAdditive())
+			{
+				const double Crouching = Measure(*CrouchingIdlePose);
+				if (FMath::IsFinite(Crouching) && Crouching > 0. && Standing - Crouching > UE_SMALL_NUMBER)
+				{
+					IdleViewHeights.X = Crouching;
+					return;
+				}
+			}
 		}
 	}
 
@@ -329,9 +370,11 @@ void URoomScaleMovementComponent::BeginPlay()
 
 float URoomScaleMovementComponent::CalculateStandingFraction(float Height) const
 {
-	const double Range = IdleViewHeights.Y - IdleViewHeights.X;
+	const auto* Player = Cast<AVRPlayer>(CharacterOwner);
+	const double Scale = Player ? Player->GetScaleRatio() : 1.;
+	const double Range = (IdleViewHeights.Y - IdleViewHeights.X) * Scale;
 	return FMath::IsFinite(Height) && Range > UE_SMALL_NUMBER
-		? FMath::Clamp((Height - IdleViewHeights.X) / Range, 0., 1.)
+		? FMath::Clamp((Height - IdleViewHeights.X * Scale) / Range, 0., 1.)
 		: 1.f;
 }
 
@@ -385,6 +428,26 @@ void URoomScaleMovementComponent::ServerMove_PerformMovement(const FCharacterNet
 	if (Input.Generation != TrackingState.Generation || !FMath::IsFinite(Input.Height))
 		return;
 	Super::ServerMove_PerformMovement(MoveData);
+}
+
+void URoomScaleMovementComponent::ServerMoveHandleClientError(float TimeStamp, float DeltaTime, const FVector& Accel,
+	const FVector& RelativeLocation, UPrimitiveComponent* Base, FName Bone, uint8 Mode)
+{
+	Super::ServerMoveHandleClientError(TimeStamp, DeltaTime, Accel, RelativeLocation, Base, Bone, Mode);
+	const FClientAdjustment& Pending = GetPredictionData_Server_Character()->PendingAdjustment;
+	if (!Pending.bAckGoodMove && Pending.TimeStamp == TimeStamp)
+		CorrectionHalfHeight = CharacterOwner->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight();
+}
+
+void URoomScaleMovementComponent::OnClientCorrectionReceived(FNetworkPredictionData_Client_Character& Data, float TimeStamp,
+	FVector Location, FVector NewVelocity, UPrimitiveComponent* Base, FName Bone, bool bHasBase, bool bRelative, uint8 Mode, FVector Gravity)
+{
+	Super::OnClientCorrectionReceived(Data, TimeStamp, Location, NewVelocity, Base, Bone, bHasBase, bRelative, Mode, Gravity);
+	const float Height = MoveResponseContainer.CapsuleHalfHeight;
+	auto* Player = CastChecked<AVRPlayer>(CharacterOwner);
+	if (Player->AuthoredCapsuleRadius > 0.f && Height >= Player->AuthoredCapsuleRadius
+		&& Height != Player->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight())
+		Player->ApplyCapsuleHeight(Height, false);
 }
 
 void URoomScaleMovementComponent::ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse)
@@ -497,7 +560,19 @@ void URoomScaleMovementComponent::PerformMovement(float DeltaTime)
 	const bool bReplayingMove = CharacterOwner && CharacterOwner->bClientUpdating;
 	const TGuardValue<bool> UseSavedHeight(bUseMoveHeight, bUseMoveHeight || bCaptureMove || bReplayingMove);
 	if (HasValidData() && !UpdatedComponent->IsSimulatingPhysics())
+	{
+		auto* Player = CastChecked<AVRPlayer>(CharacterOwner);
+		if (RoomScaleMove.bHeightTracked && IdleViewHeights.Y > 0. && Player->AuthoredCapsuleRadius > 0.f)
+		{
+			const float Target = Player->GetPostureHalfHeight(RoomScaleMove.Height, IdleViewHeights.Y);
+			const float Height = Player->GetClearHalfHeight(Target);
+			if (!FMath::IsNearlyEqual(Height, Player->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()))
+				Player->ApplyCapsuleHeight(Height, true);
+			if (Player->HasAuthority())
+				TrackingState.CapsuleHalfHeight = Height;
+		}
 		ApplyRoomScaleMove(DeltaTime);
+	}
 	// Server ForcePositionUpdate must not consume the last tracking displacement again.
 	RoomScaleMove.Delta = FVector::ZeroVector;
 	Super::PerformMovement(DeltaTime);

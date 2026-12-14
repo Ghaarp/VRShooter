@@ -7,6 +7,7 @@
 #include "Player/Component/VRController/VRViewCameraComponent.h"
 #include "Camera/CameraTypes.h"
 #include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Editor.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -245,7 +246,8 @@ public:
 				&& AnimatedHeight > 115.1f && AnimatedHeight < 129.9f;
 			if (Elapsed < 2.)
 				return false;
-			Test->TestTrue(TEXT("Owner camera is stopped by the capsule wall sweep"), OwnerView.Location.X > 225. && OwnerView.Location.X < 236.);
+			const double ContactX = 290. - Owner->GetCapsuleComponent()->GetScaledCapsuleRadius();
+			Test->TestTrue(TEXT("Owner camera is stopped by the capsule wall sweep"), OwnerView.Location.X > ContactX - 10. && OwnerView.Location.X < ContactX + 1.);
 			Test->TestTrue(TEXT("Blocked movement converges on the server"), FVector::Dist(Owner->GetActorLocation(), Server->GetActorLocation()) < 5.);
 			Test->TestTrue(TEXT("Blocked movement converges on the observer"), FVector::Dist(Observer->GetActorLocation(), Server->GetActorLocation()) < 8.);
 			State->Start = Owner->GetActorLocation();

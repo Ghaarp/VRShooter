@@ -19,6 +19,8 @@
 #include "XRMotionControllerBase.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/WorldSettings.h"
+#include "Engine/ScopedMovementUpdate.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
@@ -30,6 +32,7 @@
 #include "InteractiveSystem/UI/InventoryInteractionUIComponent.h"
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
 #include "InteractiveSystem/Physics/ChaosCollisionIgnoreSubsystem.h"
+#include "InteractiveSystem/Physics/ItemCollisionIgnores.h"
 
 DEFINE_LOG_CATEGORY(LogVRHandFrames);
 
@@ -48,6 +51,7 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 	VROrigin->SetupAttachment(GetRootComponent());
 	// OpenXR Stage poses are floor-relative and independent of the animated body.
 	VROrigin->SetRelativeLocation(FVector(0., 0., -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
+	GetMesh()->SetRelativeLocation(VROrigin->GetRelativeLocation());
 	if (CameraComponent)
 		CameraComponent->SetupAttachment(VROrigin);
 	//CameraRoot->SetupAttachment(PublicPlayerMesh, FName("VRCameraRoot"));
@@ -339,8 +343,15 @@ void AVRPlayer::PossessedBy(AController* NewController)
 
 void AVRPlayer::BeginPlay()
 {
+	GetCapsuleComponent()->GetUnscaledCapsuleSize(AuthoredCapsuleRadius, AuthoredCapsuleHalfHeight);
+	AuthoredMeshTransform = GetMesh()->GetRelativeTransform();
+	GetCapsuleComponent()->SetMoveIgnoreMask(GetCapsuleComponent()->GetMoveIgnoreMask() | InteractiveBodyQueryMask);
 	Super::BeginPlay();
-	
+
+	if (HasAuthority())
+		CommitStandingHeight(StandingEyeHeightCm * (GetWorld()->GetWorldSettings()->WorldToMeters / 100.f));
+	else
+		CastChecked<URoomScaleMovementComponent>(GetCharacterMovement())->OnRep_TrackingState();
 	InitializeLocalTracking();
 
 	LeftHand.SetupPhysicsSettings();
@@ -351,6 +362,125 @@ void AVRPlayer::BeginPlay()
 	RightSpineInteractionUI->InitializeSlot(RightSpineSlot, CameraComponent);
 	LeftBeltInteractionUI->InitializeSlot(LeftBeltSlot, CameraComponent);
 	RightBeltInteractionUI->InitializeSlot(RightBeltSlot, CameraComponent);
+}
+
+void AVRPlayer::CalibrateFromTrackingHeight(float Height)
+{
+	if (!IsLocallyControlled() || !HasActorBegunPlay())
+		return;
+	if (HasAuthority())
+		CommitStandingHeight(Height);
+	else
+		ServerCalibrateStandingHeight(Height);
+}
+
+void AVRPlayer::ServerCalibrateStandingHeight_Implementation(float Height)
+{
+	if (IsPlayerControlled() && HasActorBegunPlay())
+		CommitStandingHeight(Height);
+}
+
+void AVRPlayer::CommitStandingHeight(float Height)
+{
+	auto* Movement = CastChecked<URoomScaleMovementComponent>(GetCharacterMovement());
+	const double AuthoredHeight = Movement->GetAuthoredStandingViewHeight();
+	if (!FMath::IsFinite(Height) || Height <= UE_SMALL_NUMBER || AuthoredHeight <= UE_SMALL_NUMBER)
+		return;
+
+	const float Ratio = Height / AuthoredHeight;
+	const float PreviousRatio = PlayerScaleRatio;
+	if (!ApplyStandingScale(Ratio, true, true))
+		return;
+
+	Movement->SetStandingCalibration(PlayerScaleRatio, Height, PlayerScaleRatio != PreviousRatio);
+	if (!HasActorBegunPlay())
+		ResetHMDTrackingCache(Height);
+}
+
+double AVRPlayer::GetViewCeilingZ() const
+{
+	const auto* Capsule = GetCapsuleComponent();
+	// Both server calibration and the owning client's replicated scale share these standing dimensions.
+	const double StandingEye = CastChecked<URoomScaleMovementComponent>(GetCharacterMovement())->GetAuthoredStandingViewHeight() * PlayerScaleRatio;
+	const double StandingHalf = FMath::Max(AuthoredCapsuleRadius, AuthoredCapsuleHalfHeight * PlayerScaleRatio);
+	const double Clearance = StandingEye > 0. && StandingHalf > 0.
+		? FMath::Max(0., 2. * StandingHalf * Capsule->GetShapeScale() - StandingEye) : 0.;
+	return Capsule->GetComponentLocation().Z + Capsule->GetScaledCapsuleHalfHeight() - Clearance;
+}
+
+bool AVRPlayer::ApplyStandingScale(float Ratio, bool bPreserveCapsuleBase, bool bCheckCollision)
+{
+	auto* Capsule = GetCapsuleComponent();
+	const float Radius = AuthoredCapsuleRadius;
+	const float HalfHeight = FMath::Max(Radius, AuthoredCapsuleHalfHeight * Ratio);
+	const float ShapeScale = Capsule->GetShapeScale();
+	if (!FMath::IsFinite(Ratio) || Ratio <= UE_SMALL_NUMBER
+		|| !FMath::IsFinite(Radius) || Radius * ShapeScale <= UE_KINDA_SMALL_NUMBER
+		|| !FMath::IsFinite(HalfHeight) || HalfHeight * ShapeScale >= HALF_WORLD_MAX)
+		return false;
+	if (FMath::IsNearlyEqual(PlayerScaleRatio, Ratio))
+		return true;
+
+	if (bCheckCollision && GetClearHalfHeight(HalfHeight) < HalfHeight)
+		return false;
+	PlayerScaleRatio = Ratio;
+	ApplyCapsuleHeight(HalfHeight, bPreserveCapsuleBase);
+	return true;
+}
+
+float AVRPlayer::GetPostureHalfHeight(float EyeHeight, double StandingEyeHeight) const
+{
+	const float Standing = FMath::Max(AuthoredCapsuleRadius, AuthoredCapsuleHalfHeight * PlayerScaleRatio);
+	const double EyeDelta = EyeHeight - StandingEyeHeight * PlayerScaleRatio;
+	return FMath::Clamp(Standing + EyeDelta / (2. * GetCapsuleComponent()->GetShapeScale()), double(AuthoredCapsuleRadius), double(Standing));
+}
+
+float AVRPlayer::GetClearHalfHeight(float Target) const
+{
+	auto* Capsule = GetCapsuleComponent();
+	const float Current = Capsule->GetUnscaledCapsuleHalfHeight();
+	if (Target <= Current || !Capsule->IsQueryCollisionEnabled())
+		return Target;
+	// Growing a floor-anchored capsule sweeps its upper hemisphere vertically.
+	const float Scale = Capsule->GetShapeScale();
+	const float Radius = Capsule->GetScaledCapsuleRadius();
+	const FVector Start = Capsule->GetComponentLocation() + FVector::UpVector * (Current * Scale - Radius);
+	const FVector End = Start + FVector::UpVector * (2. * (Target - Current) * Scale);
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(ResizeVRCapsule), false, this);
+	FCollisionResponseParams Response;
+	Capsule->InitSweepCollisionParams(Query, Response);
+	FHitResult Hit;
+	if (GetWorld()->SweepSingleByChannel(Hit, Start, End, Capsule->GetComponentQuat(), Capsule->GetCollisionObjectType(),
+		FCollisionShape::MakeSphere(Radius), Query, Response))
+		return FMath::Lerp(Current, Target, Hit.Time);
+	return Target;
+}
+
+void AVRPlayer::ApplyCapsuleHeight(float HalfHeight, bool bPreserveCapsuleBase)
+{
+	auto* Capsule = GetCapsuleComponent();
+	const double BaseShift = HalfHeight * Capsule->GetShapeScale() - Capsule->GetScaledCapsuleHalfHeight();
+	const FVector Center = Capsule->GetComponentLocation() + FVector::UpVector * BaseShift;
+	const FScopedMovementUpdate ScopedMovement(Capsule, EScopedUpdate::DeferredUpdates);
+	Capsule->SetCapsuleSize(AuthoredCapsuleRadius, HalfHeight, false);
+	if (bPreserveCapsuleBase)
+	{
+		SetActorLocation(Center, false, nullptr, ETeleportType::TeleportPhysics);
+		// Relative setters compare against the child world transform, which is stale inside the scope.
+		Capsule->UpdateChildTransforms(EUpdateTransformFlags::None, ETeleportType::TeleportPhysics);
+	}
+
+	// Keep the room-scale tracking anchor at the capsule base while changing collision height.
+	VROrigin->AddRelativeLocation(Capsule->GetComponentTransform().InverseTransformVector(FVector::DownVector * BaseShift));
+	FTransform MeshTransform = AuthoredMeshTransform;
+	MeshTransform.ScaleTranslation(PlayerScaleRatio);
+	const double OffsetFromStanding = (AuthoredCapsuleHalfHeight * PlayerScaleRatio - HalfHeight) * Capsule->GetShapeScale();
+	MeshTransform.AddToTranslation(Capsule->GetComponentTransform().InverseTransformVector(FVector::UpVector * OffsetFromStanding));
+	MeshTransform.SetScale3D(AuthoredMeshTransform.GetScale3D() * PlayerScaleRatio);
+	GetMesh()->SetRelativeTransform(MeshTransform);
+	CacheInitialMeshOffset(MeshTransform.GetLocation(), MeshTransform.Rotator());
+	GetCharacterMovement()->bForceNextFloorCheck = true;
+	Capsule->UpdateOverlaps();
 }
 
 void AVRPlayer::EndPlay(const EEndPlayReason::Type EndPlayReason)

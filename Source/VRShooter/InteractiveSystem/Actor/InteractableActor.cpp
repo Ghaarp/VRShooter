@@ -3,6 +3,8 @@
 
 #include "InteractiveSystem/Actor/InteractableActor.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "PhysicsEngine/BodyInstance.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
@@ -12,6 +14,30 @@
 #include "InteractiveSystem/Interface/InteractableMasterPoint.h"
 #include "InteractiveSystem/Interface/InteractableSlavePoint.h"
 #include "Net/UnrealNetwork.h"
+
+namespace
+{
+void RefreshCapsuleQueryMask(AActor& Item)
+{
+	const auto Refresh = [](FBodyInstance* Body)
+	{
+		if (!Body)
+			return;
+		const FMaskFilter Mask = Body->GetMaskFilter();
+		Body->SetMaskFilter(Body->IsInstanceSimulatingPhysics() ? Mask | InteractiveBodyQueryMask : Mask & ~InteractiveBodyQueryMask);
+	};
+	for (UPrimitiveComponent* Component : TInlineComponentArray<UPrimitiveComponent*>(&Item))
+	{
+		if (auto* Mesh = Cast<USkeletalMeshComponent>(Component))
+		{
+			for (FBodyInstance* Body : Mesh->Bodies)
+				Refresh(Body);
+		}
+		else
+			Refresh(Component->GetBodyInstance(NAME_None, false));
+	}
+}
+}
 
 FAttachmentSession::FAttachmentSession(IInteractableSlavePoint* InSlavePoint, IInteractableMasterPoint* InMasterPoint, const FTransform& ActorTransform)
 	: bIsAttaching(true)
@@ -39,6 +65,7 @@ AInteractableActor::AInteractableActor()
 void AInteractableActor::BeginPlay()
 {
 	Super::BeginPlay();
+	RefreshCapsuleQueryMask(*this);
 	// InteractionState owns attachment and local physics; a second root attachment
 	// replication path could detach a newer binding when properties arrive out of order.
 	if (GetRootComponent())
@@ -71,6 +98,7 @@ void AInteractableActor::Tick(float DeltaTime)
 			Point->ValidateConnection();
 	AttachmentTick(DeltaTime);
 	PlayerCollisionIgnores.RestoreSeparated(*this);
+	RefreshCapsuleQueryMask(*this);
 }
 
 bool AInteractableActor::IsAttached() const

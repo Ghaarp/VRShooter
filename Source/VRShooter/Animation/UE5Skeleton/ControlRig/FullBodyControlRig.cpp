@@ -5,10 +5,14 @@
 #include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
 #include "Animation/UE5Skeleton/ControlRig/Interface/BodyIKCalculator.h"
 #include "Animation/UE5Skeleton/ControlRig/Interface/HandsIKCalculator.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Animation/UE5Skeleton/Locomotion/FootSupportBalance.h"
 #include "Engine/World.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Player/Component/IK/Interface/HandsIKCompatible.h"
 #include "Player/VRPlayer.h"
+#include "Player/Component/IK/FlatBodyMeshComponent.h"
+#include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
 #include "ControlRigObjectBinding.h"
 
@@ -25,10 +29,18 @@ bool UFullBodyControlRig::Execute(const FName& InEventName)
 	TGuardValue<bool> SpineGuard(bUseSpineIK, bUseSpineIK && bEnableTrackedIK);
 	TGuardValue<bool> HeadGuard(bUseHeadIK, bUseHeadIK && bEnableTrackedIK);
 
+	const auto* Flat = Cast<UFlatBodyMeshComponent>(ParentSkeletalMeshComponent);
+	const auto* VR = Cast<UVRBodyMeshComponent>(ParentSkeletalMeshComponent);
+	const bool bMeshOwnsBody = (Flat && Flat->UsesMeshBodyRig()) || (VR && VR->UsesMeshBodyRig());
+	TGuardValue<bool> LegsGuard(bUseLegsIK, bUseLegsIK
+		&& !bMeshOwnsBody
+		&& InEventName == FRigUnit_BeginExecution::EventName
+		&& IsInGameThread());
 	if (ParentSkeletalMeshComponent && AnimInstance)
 	{
 		FIKParams IKParams = PrepareIKParams();
-		CalculateLegsIK(IKParams);
+		if (bUseLegsIK)
+			CalculateLegsIK(IKParams);
 		if (bEnableTrackedIK)
 			CalculateHandsAndSpineIK(IKParams);
 	}
@@ -154,6 +166,13 @@ TArray<FRigVMExternalVariable> UFullBodyControlRig::GetExternalVariablesImpl(boo
 	return ExternalVariables;
 }
 
+void UFullBodyControlRig::Initialize(bool bInitRigUnits)
+{
+	LegReferences[0] = {};
+	LegReferences[1] = {};
+	Super::Initialize(bInitRigUnits);
+}
+
 FIKParams UFullBodyControlRig::PrepareIKParams()
 {
 	FIKParams Params;
@@ -162,7 +181,6 @@ FIKParams UFullBodyControlRig::PrepareIKParams()
 		return Params;
 
 	Params.MeshTransform = ParentSkeletalMeshComponent->GetComponentTransform();
-	Params.BodyBalance = AnimInstance->GetCurveValue(BodyBalanceCurveName);
 
 	const URigHierarchy* Hierarchy = GetHierarchy();
 	if (!Hierarchy)
@@ -181,11 +199,25 @@ FIKParams UFullBodyControlRig::PrepareIKParams()
 			*WorldSpace = ComponentSpace * Params.MeshTransform;
 	};
 
-	BodyRigSupport::ReadLeg(*Hierarchy, Params.MeshTransform, LeftFootBone, LeftCalfBone, LeftSoleBone, Params.LeftFoot);
-	BodyRigSupport::ReadLeg(*Hierarchy, Params.MeshTransform, RightFootBone, RightCalfBone, RightSoleBone, Params.RightFoot);
-	FTransform Root;
-	if (BodyRigSupport::TryReadBone(*Hierarchy, TEXT("root"), Root))
-		Params.AnimatedRootZ = Params.MeshTransform.TransformPosition(Root.GetLocation()).Z;
+	if (bUseLegsIK)
+	{
+		Params.BodyBalance = FootSupport::ReadBalance([this](FName Name, float& Value)
+		{
+			return AnimInstance->GetCurveValue(Name, Value);
+		}, BodyBalanceCurveName);
+		if (const auto* Locomotion = Cast<ULocomotionAnimation>(AnimInstance))
+			Params.Stride = Locomotion->GetStride();
+		// Initialization clears the leg references. Only the next owning forward pass consumes the reset.
+		Params.bResetLegInterpolation = LegReferences[0].Hierarchy != Hierarchy
+			|| LegReferences[0].MeshAsset != ParentSkeletalMeshComponent->GetSkeletalMeshAsset();
+		BodyRigSupport::ReadLeg(*Hierarchy, *ParentSkeletalMeshComponent, Params.MeshTransform, LeftFootBone, LeftCalfBone,
+			LeftSoleBone, LegReferences[0], Params.LeftFoot);
+		BodyRigSupport::ReadLeg(*Hierarchy, *ParentSkeletalMeshComponent, Params.MeshTransform, RightFootBone, RightCalfBone,
+			RightSoleBone, LegReferences[1], Params.RightFoot);
+		FTransform Root;
+		if (BodyRigSupport::TryReadBone(*Hierarchy, TEXT("root"), Root))
+			Params.AnimatedRootZ = Params.MeshTransform.TransformPosition(Root.GetLocation()).Z;
+	}
 	ReadBone(PelvisBone, Params.PelvisLocal, &Params.PelvisWorld);
 	ReadBone(LeftUpperArm, Params.LeftClavicleTransform);
 	ReadBone(RightUpperArm, Params.RightClavicleTransform);

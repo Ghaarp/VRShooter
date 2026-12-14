@@ -10,6 +10,7 @@
 class ILocomotionCompatible;
 
 class APawn;
+class ACharacter;
 class UInputComponent;
 class UCameraComponent;
 class USceneComponent;
@@ -33,6 +34,8 @@ public:
 	const UInputAction* GetWalkAction() const { return WalkAction; }
 	void Walk(const FVector2D& MovementVector);
 	void RefreshAnimationState();
+	void ResetTravelSlope();
+	static bool IsGroundedForAnimation(const ACharacter& Player, const UCharacterMovementComponent& Movement);
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	// ILocomotionAnimCompatible interface ----------------------------------------
@@ -42,6 +45,7 @@ public:
 	virtual float GetMaxWalkingSpeed() const override;
 	virtual float GetMaxRunningSpeed() const override;
 	virtual float GetSpeed() const override { return SpeedValue; };
+	virtual FTravelSlope GetTravelSlope() const override { return TravelSlope; }
 	virtual float GetVerticalSpeed() const override { return VerticalSpeedValue; };
 	virtual float GetForwardSpeed() const override { return ForwardSpeedValue; };
 	virtual float GetRightSpeed() const override { return RightSpeedValue; };
@@ -97,6 +101,10 @@ protected:
 	// Animation ----------------------------------------
 	// Prepared on the game thread before pose evaluation for animation workers.
 	float CameraPitchValue = 0.f;
+	FTravelSlope TravelSlope;
+	uint64 SlopeFrame = MAX_uint64;
+	FVector SlopePivot = FVector::ZeroVector;
+	FVector FloorNormal = FVector::ZeroVector;
 
 	UPROPERTY()
 	float ForwardSpeedValue = 0.f;
@@ -141,5 +149,6 @@ protected:
 	void UpdateHeight();
 	void UpdateJumpState();
 	void UpdateSpeedComponents();
+	void UpdateTravelSlope(const FVector& Direction);
 	void UpdateLandingPredictionValue();
 };

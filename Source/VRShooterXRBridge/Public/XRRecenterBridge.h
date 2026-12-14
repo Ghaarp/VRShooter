@@ -9,6 +9,9 @@ struct FXRRecenterSnapshot
 	uint64 Revision = 0;
 	uint64 Discontinuity = 0;
 	uint64 Session = 0;
+	int64 DisplayTime = 0;
+	int64 CalibrationChangeTime = 0;
+	int64 CalibrationFrameTime = 0;
 	bool bActive = false;
 };
 

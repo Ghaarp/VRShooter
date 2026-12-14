@@ -13,6 +13,9 @@ void FXRRecenterTimeline::Reset(bool bActive)
 	Snapshot.TrackingToStable = FTransform::Identity;
 	++Snapshot.Revision;
 	++Snapshot.Session;
+	Snapshot.DisplayTime = 0;
+	Snapshot.CalibrationChangeTime = 0;
+	Snapshot.CalibrationFrameTime = 0;
 	Snapshot.bActive = bActive;
 	ActiveType = 0;
 	LastAppliedTime = 0;
@@ -31,10 +34,20 @@ void FXRRecenterTimeline::Advance(int64 DisplayTime, int32 ReferenceSpaceType, c
 	if (DisplayTime <= 0)
 		return;
 	ActiveType = ReferenceSpaceType;
+	Snapshot.DisplayTime = DisplayTime;
+	const bool bFloorTracking = ActiveType == XR_REFERENCE_SPACE_TYPE_STAGE || ActiveType == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR;
 	while (!Changes.IsEmpty() && Changes[0].Time <= DisplayTime)
 	{
 		const FChange Change = Changes[0];
 		Changes.RemoveAt(0);
+		// LOCAL can move independently while the game continues to track in a floor space.
+		if (bFloorTracking && Change.bValid
+			&& (Change.Type == ActiveType || Change.Type == XR_REFERENCE_SPACE_TYPE_LOCAL)
+			&& Change.Time > Snapshot.CalibrationChangeTime)
+		{
+			Snapshot.CalibrationChangeTime = Change.Time;
+			Snapshot.CalibrationFrameTime = DisplayTime;
+		}
 		if (Change.Type != ActiveType)
 			continue;
 		++Snapshot.Revision;

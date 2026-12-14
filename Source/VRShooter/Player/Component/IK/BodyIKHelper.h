@@ -70,7 +70,7 @@ public:
 };
 
 
-UCLASS( ClassGroup=(Custom), meta=(BlueprintSpawnableComponent) )
+UCLASS(ClassGroup=(Custom), Config=Game, DefaultConfig, meta=(BlueprintSpawnableComponent))
 class VRSHOOTER_API UBodyIKHelper : public UActorComponent, public IBodyIKCalculator
 {
 	GENERATED_BODY()
@@ -87,8 +87,9 @@ public:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	const FBodyIKSweepSample& GetLastSweep(bool bLeft) const { return LastSweeps[bLeft ? 0 : 1]; }
-	const FBodyIKSweepSample& GetLastTerrainProbe(bool bLeft) const { return LastTerrainProbes[bLeft ? 0 : 1]; }
 	int32 GetLegSolveCount() const { return LegSolveCount; }
+	float GetLastBodyBalance() const { return LastBodyBalance; }
+	float GetLastScaledDefaultPelvisOffset() const { return ScaledDefaultPelvisOffset; }
 #endif
 
 protected:
@@ -111,12 +112,30 @@ protected:
 	FQuat InterpolatedSpineRotation = FQuat::Identity;
 
 	//IK Settings
+	UPROPERTY(Config, EditDefaultsOnly, Category="Support", meta=(ClampMin="0", Units="s"))
+	float FootSupportConfirmationTime;
+
+	UPROPERTY(Config, EditDefaultsOnly, Category="Support", meta=(ClampMin="0", Units="cm/s"))
+	float FootSupportStationarySpeed;
+
+	UPROPERTY(Config, EditDefaultsOnly, Category="Support", meta=(ClampMin="0", Units="cm"))
+	float FootSupportSurfaceTolerance;
+
+	UPROPERTY(Config, EditDefaultsOnly, Category="Interpolation", meta=(ClampMin="1", Units="cm/s"))
+	float DesktopSupportHeightSpeed;
+
+	UPROPERTY(Config, EditDefaultsOnly, Category="Limits", meta=(ClampMin="1", ClampMax="100", DisplayName="Maximum Leg IK Reach (%)"))
+	float MaximumLegIKReachPercent;
+
+	UPROPERTY(Config, EditDefaultsOnly, Category="Limits", meta=(ClampMin="0", Units="cm"))
+	float MaximumAnimatedFootHeight;
+
 	//Trace
 	UPROPERTY(EditDefaultsOnly, Category = "Settings")
 	float DefaultPelvisOffset = -2.f;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Settings")
-	float MaxFootOffset = 80.f;
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Settings", meta = (ClampMin = "0", ClampMax = "100", DisplayName = "Max Foot Offset (%)"))
+	float MaxFootOffset;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Settings")
 	float MinimalFootHeight = 8.f;
@@ -158,6 +177,7 @@ protected:
 
 	//Leg IK Calculations
 	TArray<FIKData*> LegsIKData;
+	float ScaledDefaultPelvisOffset = 0.f;
 
 	UPROPERTY()
 	FIKData Pelvis;
@@ -170,7 +190,7 @@ protected:
 
 	void SetupSocket(FIKData& IKData, FSocketParams& Params);
 	bool TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation,
-		const UCharacterMovementComponent* SupportMovement, const TOptional<FLegIKGeometry>& Geometry, bool bTerrainProbe = false);
+		const UCharacterMovementComponent* SupportMovement, const FSocketParams& Foot);
 	float ConvertToLocalOffset(float Offset, FVector MeshLocation);
 	float ConvertToGlobalOffset(float Offset, FVector MeshLocation);
 	float CalculateTracedOffset(const FIKData& IKData, double AnimatedHeight);
@@ -185,7 +205,6 @@ protected:
 	TOptional<double> UpdateSupport(const FIKParams& Params, bool bGrounded, const TOptional<double>& DesktopGaitFloorZ, FLegsIKData& Result);
 	double SolveDesktopGaitSupport(const FIKParams& Params, const TOptional<FVector>& LeftTarget,
 		const TOptional<FVector>& RightTarget, double FloorZ, FFootSupportTargets& Support);
-	void UpdateViewSupport(const FIKParams& Params, const UCharacterMovementComponent* Movement, bool bStationary, FLegsIKData& Result);
 
 	enum class ESupportFoot : uint8 { None, Left, Right };
 	ESupportFoot PrimarySupport = ESupportFoot::None;
@@ -193,11 +212,6 @@ protected:
 	double PendingSupportSince = 0.;
 	TOptional<FVector2D> StandingSurfaces;
 	double StandingSince = 0.;
-	double TerrainViewOffset = 0.;
-	double TargetTerrainOffset = 0.;
-	TOptional<FVector2D> ViewStandingSurfaces;
-	double ViewStandingSince = 0.;
-	TOptional<double> PreviousSupportReferenceZ;
 
 	struct FDesktopFootState
 	{
@@ -218,8 +232,8 @@ protected:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	FBodyIKSweepSample LastSweeps[2];
-	FBodyIKSweepSample LastTerrainProbes[2];
 	int32 LegSolveCount = 0;
+	float LastBodyBalance = 0.f;
 #endif
 
 public:	

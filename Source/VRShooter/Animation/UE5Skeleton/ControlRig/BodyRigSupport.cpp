@@ -1,8 +1,12 @@
 #include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
 
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "ControlRigObjectBinding.h"
+#include "Units/Execution/RigUnit_BeginExecution.h"
+#include "Units/Execution/RigUnit_PrepareForExecution.h"
 
 USkeletalMeshComponent* BodyRigSupport::FindMesh(const UControlRig& Rig, USceneComponent* OuterSceneComponent)
 {
@@ -12,6 +16,64 @@ USkeletalMeshComponent* BodyRigSupport::FindMesh(const UControlRig& Rig, USceneC
 		return Mesh;
 	const auto Binding = Rig.GetObjectBinding();
 	return Binding ? Cast<USkeletalMeshComponent>(Binding->GetBoundObject()) : nullptr;
+}
+
+void BodyRigSupport::InitializePoseRig(UControlRig& Rig, USkeletalMeshComponent& Component, USkeletalMesh& MeshAsset)
+{
+	auto Binding = MakeShared<FControlRigObjectBinding>();
+	Binding->BindToObject(&Component);
+	Rig.SetObjectBinding(Binding);
+	Rig.Initialize();
+	Rig.SetBoneInitialTransformsFromSkeletalMesh(&MeshAsset);
+	Rig.SetEventQueue({FRigUnit_BeginExecution::EventName});
+}
+
+void BodyRigSupport::EvaluatePoseRig(UControlRig& Rig, float DeltaTime, const FReferenceSkeleton& Skeleton,
+	TConstArrayView<FTransform> Pose, FFrameRigBones& RigBones)
+{
+	if (Rig.IsConstructionRequired())
+		Rig.Execute(FRigUnit_PrepareForExecution::EventName);
+
+	URigHierarchy* Hierarchy = Rig.GetHierarchy();
+	if (!Hierarchy || Pose.Num() != Skeleton.GetNum())
+		return;
+
+	RigBones.SetNumUninitialized(Pose.Num());
+	for (int32 Bone = 0; Bone < Pose.Num(); ++Bone)
+	{
+		RigBones[Bone] = Hierarchy->GetIndex(FRigElementKey(Skeleton.GetBoneName(Bone), ERigElementType::Bone));
+		if (RigBones[Bone] != INDEX_NONE)
+			Hierarchy->SetGlobalTransform(RigBones[Bone], Pose[Bone]);
+	}
+
+	Rig.SetDeltaTime(DeltaTime);
+	Rig.Evaluate_AnyThread();
+}
+
+bool BodyRigSupport::SolveMeshBody(USkeletalMeshComponent& Component, TSubclassOf<UBodyControlRig> RigClass,
+	TObjectPtr<UBodyControlRig>& Rig, TWeakObjectPtr<USkeletalMesh>& RigMesh, TArrayView<FTransform> Pose, float DeltaTime)
+{
+	USkeletalMesh* MeshAsset = Component.GetSkeletalMeshAsset();
+	if (!RigClass || !MeshAsset)
+		return false;
+
+	if (!Rig || Rig->GetClass() != RigClass.Get() || RigMesh.Get() != MeshAsset)
+	{
+		Rig = NewObject<UBodyControlRig>(&Component, RigClass);
+		RigMesh = MeshAsset;
+		InitializePoseRig(*Rig, Component, *MeshAsset);
+	}
+
+	FFrameRigBones RigBones;
+	EvaluatePoseRig(*Rig, DeltaTime, MeshAsset->GetRefSkeleton(), Pose, RigBones);
+	if (RigBones.IsEmpty() || Rig->GetLastSolveFrame() != GFrameCounter)
+		return false;
+
+	const auto* Hierarchy = Rig->GetHierarchy();
+	for (int32 Bone = 0; Bone < Pose.Num(); ++Bone)
+		if (RigBones[Bone] != INDEX_NONE)
+			Pose[Bone] = Hierarchy->GetGlobalTransform(RigBones[Bone]);
+	return true;
 }
 
 bool BodyRigSupport::TryReadBone(const URigHierarchy& Hierarchy, FName BoneName, FTransform& Transform, bool bInitial)
@@ -25,9 +87,17 @@ bool BodyRigSupport::TryReadBone(const URigHierarchy& Hierarchy, FName BoneName,
 	return true;
 }
 
-void BodyRigSupport::ReadLeg(const URigHierarchy& Hierarchy, const FTransform& Mesh, FName Foot, FName Calf, FName Sole,
-	FSocketParams& Leg, bool bInitial)
+void BodyRigSupport::ReadLeg(const URigHierarchy& Hierarchy, const USkeletalMeshComponent& Component, const FTransform& Mesh,
+	FName Foot, FName Calf, FName Sole, FBodyRigLegReference& Reference, FSocketParams& Leg, bool bInitial)
 {
+	Leg.Geometry.Reset();
+	USkeletalMesh* Asset = Component.GetSkeletalMeshAsset();
+	if (!Asset)
+	{
+		Reference = {};
+		return;
+	}
+
 	const bool bHasFoot = TryReadBone(Hierarchy, Foot, Leg.FootLocalTransform, bInitial);
 	const bool bHasCalf = TryReadBone(Hierarchy, Calf, Leg.CalfLocalTransform, bInitial);
 	if (bHasFoot)
@@ -37,27 +107,40 @@ void BodyRigSupport::ReadLeg(const URigHierarchy& Hierarchy, const FTransform& M
 	if (!bHasFoot || !bHasCalf)
 		return;
 
-	const auto HipKey = Hierarchy.GetFirstParent(FRigElementKey(Calf, ERigElementType::Bone));
+	const uint32 Topology = Hierarchy.GetTopologyVersion();
+	if (Reference.Hierarchy != &Hierarchy || Reference.MeshAsset != Asset || Reference.TopologyVersion != Topology
+		|| Reference.Foot != Foot || Reference.Calf != Calf)
+	{
+		const auto HipKey = Hierarchy.GetFirstParent(FRigElementKey(Calf, ERigElementType::Bone));
+		FTransform InitialHip;
+		FTransform InitialKnee;
+		FTransform InitialAnkle;
+		if (!TryReadBone(Hierarchy, HipKey.Name, InitialHip, true) || !TryReadBone(Hierarchy, Calf, InitialKnee, true)
+			|| !TryReadBone(Hierarchy, Foot, InitialAnkle, true))
+			return;
+		const FVector Upper = InitialKnee.GetLocation() - InitialHip.GetLocation();
+		const FVector Lower = InitialAnkle.GetLocation() - InitialKnee.GetLocation();
+		// The component template retains the authored mesh scale independently of the player's runtime scale.
+		const auto* Template = CastChecked<USkeletalMeshComponent>(Component.GetArchetype());
+		const FVector NominalScale = Template->GetRelativeScale3D();
+		Reference = {Asset, &Hierarchy, Topology, Foot, Calf, HipKey, Upper, Lower,
+			FTransform::GetSafeScaleReciprocal(InitialHip.GetScale3D()), FTransform::GetSafeScaleReciprocal(InitialKnee.GetScale3D()),
+			(Upper * NominalScale).Size() + (Lower * NominalScale).Size()};
+	}
+
 	FTransform Hip;
 	FTransform SoleTransform;
-	if (!TryReadBone(Hierarchy, HipKey.Name, Hip, bInitial) || !TryReadBone(Hierarchy, Sole, SoleTransform, bInitial))
+	if (!TryReadBone(Hierarchy, Reference.Hip.Name, Hip, bInitial) || !TryReadBone(Hierarchy, Sole, SoleTransform, bInitial))
 		return;
 
 	FLegIKGeometry Geometry;
 	Geometry.Hip = Mesh.TransformPosition(Hip.GetLocation());
 	const FVector Ankle = Leg.FootWorldTransform.GetLocation();
 	Geometry.AnkleToSole = Mesh.TransformPosition(SoleTransform.GetLocation()) - Ankle;
-	const FTransform InitialHip = Hierarchy.GetInitialGlobalTransform(HipKey);
-	const FTransform InitialKnee = Hierarchy.GetInitialGlobalTransform(FRigElementKey(Calf, ERigElementType::Bone));
-	const FTransform InitialAnkle = Hierarchy.GetInitialGlobalTransform(FRigElementKey(Foot, ERigElementType::Bone));
 	// Basic IK uses bind-pose segment lengths adjusted by the current bone scale.
-	const auto SegmentLength = [&Mesh](const FTransform& Start, const FTransform& End, const FTransform& Current)
-	{
-		const FVector Ratio = Current.GetScale3D() * FTransform::GetSafeScaleReciprocal(Start.GetScale3D());
-		return Mesh.TransformVector((End.GetLocation() - Start.GetLocation()) * Ratio).Size();
-	};
-	Geometry.UpperLength = SegmentLength(InitialHip, InitialKnee, Hip);
-	Geometry.LowerLength = SegmentLength(InitialKnee, InitialAnkle, Leg.CalfLocalTransform);
+	Geometry.UpperLength = Mesh.TransformVector(Reference.Upper * Reference.InverseHipScale * Hip.GetScale3D()).Size();
+	Geometry.LowerLength = Mesh.TransformVector(Reference.Lower * Reference.InverseKneeScale * Leg.CalfLocalTransform.GetScale3D()).Size();
+	Geometry.NominalTraceLength = Reference.NominalLength;
 	if (Geometry.UpperLength > UE_SMALL_NUMBER
 		&& Geometry.LowerLength > UE_SMALL_NUMBER
 		&& FMath::IsFinite(Geometry.UpperLength)

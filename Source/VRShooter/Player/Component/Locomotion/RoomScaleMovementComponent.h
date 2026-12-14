@@ -14,6 +14,7 @@ struct FRoomScaleMove
 	FVector AccumulatedDelta = FVector::ZeroVector;
 	float Yaw = 0.f;
 	bool bEnabled = false;
+	bool bHeightTracked = false;
 	uint32 Generation = 0;
 	float Height = 170.f;
 };
@@ -26,6 +27,10 @@ struct FRoomScaleTrackingState
 	uint32 Generation = 0;
 	UPROPERTY()
 	float Height = 170.f;
+	UPROPERTY()
+	float StandingScaleRatio = 0.f;
+	UPROPERTY()
+	float CapsuleHalfHeight = 0.f;
 };
 
 class FSavedMove_RoomScale : public FSavedMove_Player
@@ -60,6 +65,7 @@ struct FRoomScaleMoveResponseDataContainer : public FCharacterMoveResponseDataCo
 {
 	using Super = FCharacterMoveResponseDataContainer;
 	uint32 Generation = 0;
+	float CapsuleHalfHeight = 0.f;
 	virtual void ServerFillResponseData(const UCharacterMovementComponent& Movement, const FClientAdjustment& Adjustment) override;
 	virtual bool Serialize(UCharacterMovementComponent& Movement, FArchive& Ar, UPackageMap* PackageMap) override;
 };
@@ -75,6 +81,7 @@ public:
 	void SetRoomScaleEnabled(bool bEnabled);
 	void BeginTrackingStream();
 	float GetTrackingHeight() const { return TrackingState.Height; }
+	double GetAuthoredStandingViewHeight() const { return IdleViewHeights.Y; }
 	virtual float GetStandingFraction() const override;
 	float CalculateStandingFraction(float Height) const;
 	uint32 GetTrackingGeneration() const { return TrackingState.Generation; }
@@ -94,13 +101,20 @@ protected:
 	virtual void BeginPlay() override;
 	virtual void PerformMovement(float DeltaTime) override;
 	virtual bool ClientUpdatePositionAfterServerUpdate() override;
+	virtual void ServerMoveHandleClientError(float TimeStamp, float DeltaTime, const FVector& Accel, const FVector& RelativeLocation,
+		UPrimitiveComponent* Base, FName Bone, uint8 Mode) override;
+	virtual void OnClientCorrectionReceived(FNetworkPredictionData_Client_Character& Data, float TimeStamp, FVector Location,
+		FVector NewVelocity, UPrimitiveComponent* Base, FName Bone, bool bHasBase, bool bRelative, uint8 Mode, FVector Gravity) override;
 	void PrepareRoomScaleMove();
 	void ApplyRoomScaleMove(float DeltaTime);
 
 	FRoomScaleMove RoomScaleMove;
 
 private:
+	friend class AVRPlayer;
 	friend class FSavedMove_RoomScale;
+	friend struct FRoomScaleMoveResponseDataContainer;
+	float CorrectionHalfHeight = 0.f;
 	friend struct FRoomScaleMovementTestAccess;
 
 	// Absolute neutral poses sampled at their first frame before procedural IK.
@@ -128,5 +142,7 @@ private:
 	FRoomScaleTrackingState TrackingState;
 	UFUNCTION()
 	void OnRep_TrackingState();
-	void ResetTrackingStream();
+	void SetStandingCalibration(float Ratio, float Height, bool bResized);
+	void AdvanceTrackingGeneration(bool bResetHMDCache);
+	void ResetTrackingStream(bool bResetHMDCache);
 };

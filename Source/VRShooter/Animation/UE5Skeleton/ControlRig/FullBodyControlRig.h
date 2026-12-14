@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "ControlRig.h"
 #include "FullBodyCRStructs.h"
+#include "BodyRigSupport.h"
 #include "FullBodyControlRig.generated.h"
 
 class AActor;
@@ -27,6 +28,7 @@ class VRSHOOTER_API UFullBodyControlRig : public UControlRig
 
 public:
 
+	virtual void Initialize(bool bInitRigUnits = true) override;
 	virtual bool Execute(const FName& InEventName) override;
 	virtual TArray<FRigVMExternalVariable> GetExternalVariablesImpl(bool bFallbackToBlueprint) const override;
 
@@ -112,6 +114,7 @@ protected:
 	TScriptInterface<IBodyIKCalculator> BodyCalculator;
 
 	virtual void CalculateLegsIK(FIKParams IKParams);
+	FBodyRigLegReference LegReferences[2];
 	FIKParams PrepareIKParams();
 
 				// HANDS AND SPINE IK ----------------------------------

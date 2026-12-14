@@ -1,14 +1,40 @@
 # Desktop observer and player selection
 
-Updated: 2026-12-04.
+Updated 2026-12-14.
 
 ## Current desktop player
 
 `AFlatScreenPlayer` derives directly from `ABasicPlayer`. Its configured asset is
-`/Game/Player/BP_FlatScreenPlayer`. It uses the same Manny mesh, ABP_Locomotion,
-locomotion actions, landing curve and Body IK settings as BP_VRPlayer.
-These are copied defaults, not inheritance from BP_VRPlayer; future edits to the
-VR Blueprint do not automatically update the desktop Blueprint.
+`/Game/Player/BP_FlatScreenPlayer`. It shares the Manny mesh, locomotion actions
+and landing curve with BP_VRPlayer. The desktop pawn uses ABP_LocomotionReworked
+and the VR pawn uses ABP_Locomotion.
+
+Select **Legs IK** in either player Blueprint to tune that pawn independently.
+**Limits** controls maximum foot height difference and leg reach. **Support**
+controls the stationary speed and surface and sole tolerances. **Footprint**
+controls the box and sweep distances. **Interpolation** sets foot and pelvis
+speeds. **Pose** sets the pelvis offset. The two Blueprints inherit the
+`LegsIKComponent` defaults in `Config/DefaultGame.ini` until overridden.
+The legacy `BodyIKHelper` has its own settings. The visual height limit does
+not change the movement component's step height.
+
+With two valid boxes in motion, the signed `FootSupportBalance` curve mixes
+both world heights throughout swing. Only the heavier planted leg constrains
+the pelvis. Its reach correction fades to zero at equal shares using smoothstep
+on the absolute balance. Local VR applies the same weight to additional pelvis
+travel for eye alignment. Both legs retain the final reach limit. At rest the
+lower box sets the height and both planted legs constrain the pose when feasible.
+
+In either locomotion AnimBP, open **Class Defaults → Play Rate Settings**.
+`C_WalkingStrideBySpeed` and `C_RunningStrideBySpeed` supply the base stride.
+`/Game/PlayerAnimation/Curves/C_StrideScaleBySlope` then multiplies it by
+1.00 at 0°, 0.95 at 15°, 0.80 at 30° and 0.70 from 45° onward. The angle
+follows actual horizontal travel over the face under the mesh pivot. Uphill
+and downhill share the same response. Contour travel targets 1.
+**Slope Half Life** smooths only this factor in seconds (0.06 by default,
+zero for immediate response). Stop, fall, teleport or loss of the walkable
+surface resets it. Standing and Crouch share the final stride and playback
+rate. The pose offset uses the same stride. Gameplay speed stays unchanged.
 
 The existing GM_VR retains BP_FlatScreenPlayer as its Default Pawn Class fallback
 and selects a configured VR/Flat Blueprint per connection. It retains

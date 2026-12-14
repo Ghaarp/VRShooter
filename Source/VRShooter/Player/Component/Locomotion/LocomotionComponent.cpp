@@ -134,7 +134,10 @@ void ULocomotionComponent::UpdateJumpState()
 void ULocomotionComponent::UpdateSpeedComponents()
 {
 	if (!OwnerMovement || !CameraComponent || !Owner)
+	{
+		ResetTravelSlope();
 		return;
+	}
 
 	float MaxSpeed = OwnerMovement->GetMaxSpeed();
 
@@ -164,7 +167,65 @@ void ULocomotionComponent::UpdateSpeedComponents()
 	RightSpeedValue = (float)CameraRightVectorNormalized.Dot(VelocityNormalized);
 	MovementAngleValue = FMath::RadiansToDegrees(FMath::Atan2(-RightSpeedValue, ForwardSpeedValue));
 	SpeedValue = Velocity.Size();
+	UpdateTravelSlope(VelocityNormalized);
+}
 
+bool ULocomotionComponent::IsGroundedForAnimation(const ACharacter& Player, const UCharacterMovementComponent& Movement)
+{
+	if (Player.GetLocalRole() != ROLE_SimulatedProxy)
+		return Movement.IsMovingOnGround();
+
+	TEnumAsByte<EMovementMode> Mode, GroundMode;
+	uint8 CustomMode;
+	Movement.UnpackNetworkMovementMode(Player.GetReplicatedMovementMode(), Mode, CustomMode, GroundMode);
+	return Mode == MOVE_Walking || Mode == MOVE_NavWalking;
+}
+
+void ULocomotionComponent::ResetTravelSlope()
+{
+	// Animation can skip the frame in which movement stopped or teleported.
+	if (TravelSlope.Degrees.IsSet())
+		++TravelSlope.ResetSerial;
+	TravelSlope.Degrees.Reset();
+	SlopeFrame = MAX_uint64;
+}
+
+void ULocomotionComponent::UpdateTravelSlope(const FVector& Direction)
+{
+	check(IsInGameThread());
+	const ACharacter* Player = OwnerMovement->GetCharacterOwner();
+	const auto* Mesh = Player ? Player->GetMesh() : nullptr;
+	if (!Mesh
+		|| !CapsuleComponent
+		|| Direction.IsZero()
+		|| Direction.ContainsNaN()
+		|| !IsGroundedForAnimation(*Player, *OwnerMovement))
+	{
+		ResetTravelSlope();
+		return;
+	}
+
+	// A server move and the component tick can refresh the same pivot in one frame.
+	const FVector Pivot = Mesh->GetComponentLocation();
+	if (SlopeFrame != GFrameCounter || !Pivot.Equals(SlopePivot))
+	{
+		const FVector Vertical = FVector::UpVector * CapsuleComponent->GetScaledCapsuleHalfHeight();
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(LocomotionSlope), false, Player);
+		FCollisionResponseParams Response;
+		CapsuleComponent->InitSweepCollisionParams(Query, Response);
+		FHitResult Hit;
+		GetWorld()->LineTraceSingleByChannel(Hit, Pivot + Vertical, Pivot - Vertical,
+			CapsuleComponent->GetCollisionObjectType(), Query, Response);
+		const bool bWalkable = OwnerMovement->IsWalkable(Hit) && Hit.ImpactNormal.Z > UE_SMALL_NUMBER;
+		if (!bWalkable)
+			ResetTravelSlope();
+		SlopeFrame = GFrameCounter;
+		SlopePivot = Pivot;
+		FloorNormal = bWalkable ? FVector(Hit.ImpactNormal) : FVector::ZeroVector;
+	}
+
+	if (FloorNormal.Z > UE_SMALL_NUMBER)
+		TravelSlope.Degrees = FMath::RadiansToDegrees(FMath::Atan2(FMath::Abs(FloorNormal | Direction), FloorNormal.Z));
 }
 
 void ULocomotionComponent::UpdateLandingPredictionValue()

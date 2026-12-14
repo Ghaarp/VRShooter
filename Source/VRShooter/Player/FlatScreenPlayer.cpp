@@ -5,6 +5,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
+#include "Player/Component/IK/FlatBodyMeshComponent.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/Locomotion/PlayerMovementComponent.h"
@@ -13,7 +14,9 @@
 #include "UObject/ConstructorHelpers.h"
 
 AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer)
-	: ABasicPlayer(ObjectInitializer.SetDefaultSubobjectClass<UPlayerMovementComponent>(ACharacter::CharacterMovementComponentName))
+	: ABasicPlayer(ObjectInitializer
+		.SetDefaultSubobjectClass<UPlayerMovementComponent>(ACharacter::CharacterMovementComponentName)
+		.SetDefaultSubobjectClass<UFlatBodyMeshComponent>(ACharacter::MeshComponentName))
 {
 	static ConstructorHelpers::FObjectFinder<UInputAction> KeyboardWalk(TEXT("/Game/Input/IA_KeyboardWalk.IA_KeyboardWalk"));
 	static ConstructorHelpers::FObjectFinder<UInputAction> KeyboardSprint(TEXT("/Game/Input/IA_KeyboardSprint.IA_KeyboardSprint"));

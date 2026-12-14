@@ -1,16 +1,13 @@
 #include "Player/Component/IK/VRBodyMeshComponent.h"
 
 #include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
 #include "Animation/UE5Skeleton/ControlRig/HandsControlRig.h"
-#include "ControlRigObjectBinding.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/SkeletalMesh.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
 #include "Player/Component/VRController/VRViewCameraComponent.h"
 #include "Player/VRPlayer.h"
-#include "Units/Execution/RigUnit_BeginExecution.h"
-#include "Units/Execution/RigUnit_PrepareForExecution.h"
 
 void UVRBodyMeshComponent::BeginPlay()
 {
@@ -49,16 +46,25 @@ void UVRBodyMeshComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	auto* Player = CastChecked<AVRPlayer>(GetOwner());
 	if (PendingHandsFrame == GFrameCounter)
 	{
-		if (UsesMeshBodyRig())
-			SolveBody(DeltaTime);
+		const bool bSolved = !UsesMeshBodyRig() || SolveBody(DeltaTime);
 
 		const auto ViewLocation = GetBufferedViewLocation(Player->GetVRViewSocketName());
-		const bool bHasViewHeight = ViewLocation.IsSet() && FMath::IsFinite(ViewLocation->Z);
-		if (bHasViewHeight)
-			CastChecked<UVRViewCameraComponent>(Player->GetCamera())->SetBodyViewHeight(ViewLocation->Z);
+		TOptional<double> ViewHeight;
+		if (bSolved && ViewLocation.IsSet() && FMath::IsFinite(ViewLocation->Z))
+		{
+			if (UsesMeshBodyRig() && Player->IsLocallyControlled())
+				ViewHeight = MeshBodyRig->GetBoundedViewHeight();
+			else
+				ViewHeight = ViewLocation->Z;
+		}
+		auto* Camera = CastChecked<UVRViewCameraComponent>(Player->GetCamera());
+		if (ViewHeight.IsSet())
+			Camera->SetBodyViewHeight(*ViewHeight);
+		else
+			Camera->InvalidateBodyView();
 
 #if WITH_DEV_AUTOMATION_TESTS
-		BodyPoseFrame = bHasViewHeight ? GFrameCounter : MAX_uint64;
+		BodyPoseFrame = ViewHeight.IsSet() ? GFrameCounter : MAX_uint64;
 		const UBodyControlRig* Rig = BodyRig.Get();
 		UncenteredBodyViewLocation = Rig && Rig->CenteredCurrentPose()
 			? Rig->GetUncenteredViewLocation() : ViewLocation.Get(FVector::ZeroVector);
@@ -135,17 +141,14 @@ bool UVRBodyMeshComponent::GetBodyCenteringInputs(FVector2D& Anchor, FName& View
 	return !Anchor.ContainsNaN() && !ViewBone.IsNone();
 }
 
-TOptional<double> UVRBodyMeshComponent::GetTrackingViewHeight(TOptional<double>& SupportReferenceZ) const
+TOptional<double> UVRBodyMeshComponent::CaptureTrackingViewHeight() const
 {
 	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
-	const UCapsuleComponent* Capsule = Player->GetCapsuleComponent();
-	const double CapsuleFloor = Capsule->GetComponentLocation().Z - Capsule->GetScaledCapsuleHalfHeight();
-	const auto* Movement = Player->GetCharacterMovement();
-	if (Movement->IsMovingOnGround() && Movement->CurrentFloor.IsWalkableFloor())
-		SupportReferenceZ = CapsuleFloor - Movement->CurrentFloor.GetDistanceToFloor();
-
-	const double Height = CapsuleFloor + Player->GetHeightValue().Height * Player->GetVROrigin()->GetComponentScale().Z;
-	return FMath::IsFinite(Height) ? TOptional<double>(Height) : TOptional<double>();
+	const auto Height = CastChecked<UVRViewCameraComponent>(Player->GetCamera())->CaptureBodyTrackingHeight();
+	if (!Height.IsSet())
+		return {};
+	const double WorldZ = *Height * Player->GetVROrigin()->GetComponentScale().Z;
+	return FMath::IsFinite(WorldZ) ? TOptional<double>(WorldZ) : TOptional<double>();
 }
 
 TOptional<FVector> UVRBodyMeshComponent::GetBufferedViewLocation(FName ViewSocket) const
@@ -207,63 +210,19 @@ void UVRBodyMeshComponent::FinishSplitPose(float DeltaTime)
 	RefreshFollowerComponents();
 }
 
-void UVRBodyMeshComponent::InitializePoseRig(UControlRig& Rig, USkeletalMesh& MeshAsset)
+bool UVRBodyMeshComponent::SolveBody(float DeltaTime)
 {
-	auto Binding = MakeShared<FControlRigObjectBinding>();
-	Binding->BindToObject(this);
-	Rig.SetObjectBinding(Binding);
-	Rig.Initialize();
-	Rig.SetBoneInitialTransformsFromSkeletalMesh(&MeshAsset);
-	Rig.SetEventQueue({FRigUnit_BeginExecution::EventName});
-}
-
-void UVRBodyMeshComponent::EvaluatePoseRig(UControlRig& Rig, float DeltaTime, const FReferenceSkeleton& Skeleton,
-	FFrameRigBones& RigBones)
-{
-	if (Rig.IsConstructionRequired())
-		Rig.Execute(FRigUnit_PrepareForExecution::EventName);
-
-	URigHierarchy* Hierarchy = Rig.GetHierarchy();
-	const auto& Pose = GetEditableComponentSpaceTransforms();
-	if (!Hierarchy || Pose.Num() != Skeleton.GetNum())
-		return;
-
-	RigBones.SetNumUninitialized(Pose.Num());
-	for (int32 Bone = 0; Bone < Pose.Num(); ++Bone)
-	{
-		RigBones[Bone] = Hierarchy->GetIndex(FRigElementKey(Skeleton.GetBoneName(Bone), ERigElementType::Bone));
-		if (RigBones[Bone] != INDEX_NONE)
-			Hierarchy->SetGlobalTransform(RigBones[Bone], Pose[Bone]);
-	}
-
-	Rig.SetDeltaTime(DeltaTime);
-	Rig.Evaluate_AnyThread();
-}
-
-void UVRBodyMeshComponent::SolveBody(float DeltaTime)
-{
-	USkeletalMesh* MeshAsset = GetSkeletalMeshAsset();
-	if (!MeshAsset)
-		return;
-
-	if (!MeshBodyRig || MeshBodyRig->GetClass() != BodyRigClass.Get() || BodyRigMesh.Get() != MeshAsset)
-	{
-		MeshBodyRig = NewObject<UBodyControlRig>(this, BodyRigClass);
-		BodyRigMesh = MeshAsset;
-		InitializePoseRig(*MeshBodyRig, *MeshAsset);
-	}
-
-	FFrameRigBones RigBones;
-	EvaluatePoseRig(*MeshBodyRig, DeltaTime, MeshAsset->GetRefSkeleton(), RigBones);
-	if (RigBones.IsEmpty() || MeshBodyRig->GetLastSolveFrame() != GFrameCounter)
-		return;
-
-	auto& Pose = GetEditableComponentSpaceTransforms();
-	const auto* Hierarchy = MeshBodyRig->GetHierarchy();
-	for (int32 Bone = 0; Bone < Pose.Num(); ++Bone)
-		if (RigBones[Bone] != INDEX_NONE)
-			Pose[Bone] = Hierarchy->GetGlobalTransform(RigBones[Bone]);
+#if WITH_DEV_AUTOMATION_TESTS
+	IncomingRootWorldZ.Reset();
+	const auto Root = GetBufferedViewLocation(TEXT("root"));
+	if (Root.IsSet())
+		IncomingRootWorldZ = Root->Z;
+#endif
+	if (!BodyRigSupport::SolveMeshBody(*this, BodyRigClass, MeshBodyRig, BodyRigMesh,
+		GetEditableComponentSpaceTransforms(), DeltaTime))
+		return false;
 	BodyRig = MeshBodyRig;
+	return true;
 }
 
 void UVRBodyMeshComponent::SolveHands(float DeltaTime)
@@ -276,16 +235,16 @@ void UVRBodyMeshComponent::SolveHands(float DeltaTime)
 	{
 		HandsRig = NewObject<UHandsControlRig>(this, HandsRigClass);
 		HandsRigMesh = MeshAsset;
-		InitializePoseRig(*HandsRig, *MeshAsset);
+		BodyRigSupport::InitializePoseRig(*HandsRig, *this, *MeshAsset);
 	}
 
 	const FReferenceSkeleton& Skeleton = MeshAsset->GetRefSkeleton();
-	FFrameRigBones RigBones;
-	EvaluatePoseRig(*HandsRig, DeltaTime, Skeleton, RigBones);
+	BodyRigSupport::FFrameRigBones RigBones;
+	auto& Pose = GetEditableComponentSpaceTransforms();
+	BodyRigSupport::EvaluatePoseRig(*HandsRig, DeltaTime, Skeleton, Pose, RigBones);
 	if (RigBones.IsEmpty() || HandsRig->GetLastSolveFrame() != GFrameCounter)
 		return;
 
-	auto& Pose = GetEditableComponentSpaceTransforms();
 	const auto* Hierarchy = HandsRig->GetHierarchy();
 	const int32 LeftShoulder = Skeleton.FindBoneIndex(TEXT("clavicle_l"));
 	const int32 RightShoulder = Skeleton.FindBoneIndex(TEXT("clavicle_r"));

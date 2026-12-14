@@ -5,12 +5,21 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "Misc/AutomationTest.h"
-#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/LegsIKComponent.h"
+#include "UObject/UnrealType.h"
 
 namespace BodySupportFixture
 {
 	inline constexpr double StepHeight = 45.;
 	inline constexpr double SoleTolerance = 0.5;
+
+	inline bool UsesTemplateRates(const AActor& Player)
+	{
+		const auto* IK = Player.FindComponentByClass<ULegsIKComponent>();
+		const auto* Defaults = Player.GetClass()->GetDefaultObject<AActor>()->FindComponentByClass<ULegsIKComponent>();
+		return IK && Defaults && IK->FeetInterpolationSpeed == Defaults->FeetInterpolationSpeed
+			&& IK->PelvisInterpolationSpeed == Defaults->PelvisInterpolationSpeed;
+	}
 
 	inline UBoxComponent* AddBox(ACharacter& Player, FVector Center, FVector Extent, const FRotator& Rotation, ECollisionChannel IgnoredChannel)
 	{
@@ -27,7 +36,7 @@ namespace BodySupportFixture
 		return Box;
 	}
 
-	inline UBoxComponent* AddStep(ACharacter& Player, const FBodyIKSweepSample& Left, const FBodyIKSweepSample& Right,
+	inline UBoxComponent* AddStep(ACharacter& Player, const FLegSweep& Left, const FLegSweep& Right,
 		double FloorZ, bool bCoverLowerFoot)
 	{
 		const FVector Direction = (Right.Start - Left.Start).GetSafeNormal2D();
@@ -48,12 +57,12 @@ namespace BodySupportFixture
 			: nullptr;
 	}
 
-	inline UBoxComponent* AddStep(ACharacter& Player, const UBodyIKHelper& IK, double FloorZ, bool bCoverLowerFoot)
+	inline UBoxComponent* AddStep(ACharacter& Player, const ULegsIKComponent& IK, double FloorZ, bool bCoverLowerFoot)
 	{
 		return AddStep(Player, IK.GetLastSweep(true), IK.GetLastSweep(false), FloorZ, bCoverLowerFoot);
 	}
 
-	inline void CheckFeet(FAutomationTestBase& Test, const ACharacter& Player, const UBodyIKHelper& IK, double FloorZ)
+	inline void CheckFeet(FAutomationTestBase& Test, const ACharacter& Player, const ULegsIKComponent& IK, double FloorZ)
 	{
 		for (bool bLeft : {true, false})
 		{
@@ -62,9 +71,9 @@ namespace BodySupportFixture
 			const auto& Sample = IK.GetLastSweep(bLeft);
 			const double SoleZ = Player.GetMesh()->GetSocketLocation(Sole).Z;
 			const FString Side = FString::Printf(TEXT("%s role %d"), *Sole.ToString(), int32(Player.GetLocalRole()));
-			const bool bHit = Sample.Hit.IsValidBlockingHit() && FMath::IsNearlyEqual(Sample.Hit.ImpactPoint.Z, SurfaceZ, SoleTolerance);
+			const bool bHit = Sample.Bottom.IsSet() && FMath::IsNearlyEqual(*Sample.Bottom, SurfaceZ, SoleTolerance);
 			Test.TestTrue(FString::Printf(TEXT("%s swept its support surface (hit=%d, Z=%.3f, end=%.3f, expected=%.3f cm)"),
-				*Side, Sample.Hit.IsValidBlockingHit(), Sample.Hit.ImpactPoint.Z, Sample.End.Z, SurfaceZ), bHit);
+				*Side, Sample.Hit.IsValidBlockingHit(), Sample.Bottom.Get(-1.), Sample.End.Z, SurfaceZ), bHit);
 			Test.TestTrue(Side + TEXT(" retained its ankle contact target through the pelvis solve"),
 				Sample.SupportAnkle.IsSet() && FMath::IsNearlyEqual(
 					Sample.SupportAnkle->Z, Player.GetMesh()->GetSocketLocation(bLeft ? TEXT("foot_l") : TEXT("foot_r")).Z, SoleTolerance));

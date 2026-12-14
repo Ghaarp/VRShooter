@@ -2,6 +2,7 @@
 
 
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Animation/UE5Skeleton/Locomotion/FootSupportBalance.h"
 #include "Curves/CurveFloat.h"
 #include "GameFramework/Actor.h"
 #include "Animation/UE5Skeleton/Locomotion/Interface/LocomotionAnimCompatible.h"
@@ -12,6 +13,7 @@ void ULocomotionAnimation::NativeInitializeAnimation()
 {
 	Super::NativeInitializeAnimation();
 
+	SlopeScale = 1.f;
 	UpdateOwner();
 	
 }
@@ -39,7 +41,7 @@ void ULocomotionAnimation::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 	UpdateAimPitch();
 	UpdateSpeedComponents(DeltaSeconds);
 	UpdateMovementDirection();
-	UpdateGait();
+	UpdateGait(DeltaSeconds);
 	UpdateInAirParameters();
 	UpdateStance();
 }
@@ -128,8 +130,12 @@ void ULocomotionAnimation::UpdateMovementDirection()
 	//UE_LOG(LogTemp, Warning, TEXT("Movement angle: %f, Direction: %d"), MovementAngle, (int)MovementDirection);
 }
 
-void ULocomotionAnimation::UpdateGait()
+void ULocomotionAnimation::UpdateGait(float DeltaSeconds)
 {
+	const FTravelSlope Slope = CachedOwnerLocomotionComponent->GetTravelSlope();
+	const float PreviousScale = Slope.ResetSerial == SlopeResetSerial ? SlopeScale : 1.f;
+	SlopeResetSerial = Slope.ResetSerial;
+	SlopeScale = 1.f;
 	Stride = 0.f;
 	Walkrun = 0.f;
 	PlayRate = 0.f;
@@ -157,11 +163,36 @@ void ULocomotionAnimation::UpdateGait()
 	const float CurveStride = StrideCurve ? StrideCurve->GetFloatValue(CurveInput) : CurveInput;
 	Stride = FMath::Clamp(FMath::IsFinite(CurveStride) ? CurveStride : CurveInput, CurveInput, 1.f);
 	PlayRate = Stride > 0.f ? SpeedRatio / Stride : 0.f;
+
+	if (!SlopeStrideCurve || !Slope.Degrees.IsSet() || !FMath::IsFinite(*Slope.Degrees))
+		return;
+
+	const float Factor = FMath::IsNearlyZero(*Slope.Degrees) ? 1.f : SlopeStrideCurve->GetFloatValue(*Slope.Degrees);
+	if (!FMath::IsFinite(Factor) || Factor <= 0.f || Stride * Factor <= UE_SMALL_NUMBER)
+		return;
+
+	// Only grade has history. Reapplying the speed lower bound here would erase shortening at full walk.
+	const float Alpha = SlopeHalfLife > 0.f && FMath::IsFinite(SlopeHalfLife)
+		? 1.f - FMath::Exp2(-FMath::Max(DeltaSeconds, 0.f) / SlopeHalfLife) : 1.f;
+	const float Scale = FMath::Lerp(PreviousScale, FMath::Min(Factor, 1.f), Alpha);
+	const float EffectiveStride = Stride * Scale;
+	if (EffectiveStride <= UE_SMALL_NUMBER)
+		return;
+	const float EffectiveRate = SpeedRatio / EffectiveStride;
+	if (!FMath::IsFinite(EffectiveRate))
+		return;
+
+	SlopeScale = Scale;
+	Stride = EffectiveStride;
+	PlayRate = EffectiveRate;
 }
 
 void ULocomotionAnimation::UpdateInAirParameters()
 {
-	BodyPositionSaved = GetCurveValue(FName(TEXT("BodyPosition")));
+	BodyPositionSaved = FootSupport::ReadBalance([this](FName Name, float& Value)
+	{
+		return GetCurveValue(Name, Value);
+	});
 	bIsFalling = CachedOwnerLocomotionComponent->GetIsFalling();
 
 	if (bIsFalling)

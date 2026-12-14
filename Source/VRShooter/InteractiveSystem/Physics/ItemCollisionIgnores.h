@@ -5,6 +5,9 @@
 class AActor;
 class UPrimitiveComponent;
 
+// Reserved scene-query mask bit for simulated interactive bodies.
+inline constexpr FMaskFilter InteractiveBodyQueryMask = 1;
+
 struct FItemCollisionIgnores
 {
 	void Update(AActor& Item, TConstArrayView<UPrimitiveComponent*> Capsules,

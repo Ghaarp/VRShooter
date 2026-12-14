@@ -4,7 +4,7 @@
 #include "Tests/RoomScaleTestTypes.h"
 #include "Tests/BodySupportFixture.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
-#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/LegsIKComponent.h"
 #include "Player/Component/IK/VRBodyMeshComponent.h"
 #include "Player/Component/VRController/VRPoseReplicatorComponent.h"
 #include "Camera/CameraComponent.h"
@@ -90,18 +90,34 @@ public:
 		{
 			if (Owner->GetWorld()->GetTimeSeconds() - State->StepInstalledAt < 1.5)
 				return false;
+			const auto* ServerIK = Server->FindComponentByClass<ULegsIKComponent>();
+			if (!State->Test->TestNotNull(TEXT("Server calculator"), ServerIK))
+				return true;
 			for (const AVRPlayer* Peer : {Server, Observer})
-				BodySupportFixture::CheckFeet(*State->Test, *Peer, *Peer->FindComponentByClass<UBodyIKHelper>(), GroundZ);
+			{
+				const auto* IK = Peer->FindComponentByClass<ULegsIKComponent>();
+				if (!State->Test->TestNotNull(TEXT("Peer has a leg calculator"), IK))
+					return true;
+				BodySupportFixture::CheckFeet(*State->Test, *Peer, *IK, GroundZ);
+				if (Peer == Observer)
+				{
+					State->Test->TestTrue(TEXT("Authority and proxy agree on settled support"),
+						FMath::IsNearlyEqual(ServerIK->GetLastViewSupportZ(), IK->GetLastViewSupportZ(), 0.02));
+					for (bool bLeft : {true, false})
+						State->Test->TestTrue(TEXT("Matched foot targets agree before alignment"),
+							FMath::IsNearlyEqual(ServerIK->GetLastSweep(bLeft).RequestedZ, IK->GetLastSweep(bLeft).RequestedZ, 0.02));
+				}
+			}
 			return true;
 		}
 		for (const AVRPlayer* Peer : {Server, Observer})
 		{
-			const auto* IK = Peer->FindComponentByClass<UBodyIKHelper>();
+			const auto* IK = Peer->FindComponentByClass<ULegsIKComponent>();
 			if (IK && IK->GetLegSolveCount() > 0)
 			{
 				for (bool bLeft : {true, false})
 				{
-					const FBodyIKSweepSample& Sample = IK->GetLastSweep(bLeft);
+					const FLegSweep& Sample = IK->GetLastSweep(bLeft);
 					State->MaxRemoteSweepShift = FMath::Max(State->MaxRemoteSweepShift,
 						FVector::Dist2D(Sample.AnimatedAnkle, Sample.AnkleTarget));
 				}
@@ -179,6 +195,7 @@ public:
 		State->Test->TestTrue(TEXT("Native body movement converges"), FVector::Dist(Owner->GetActorLocation(), Observer->GetActorLocation()) < 8.);
 		for (AVRPlayer* Peer : {Owner, Server, Observer})
 		{
+			State->Test->TestTrue(TEXT("VR peer uses its pawn template rates"), BodySupportFixture::UsesTemplateRates(*Peer));
 			TInlineComponentArray<USkeletalMeshComponent*> Meshes(Peer);
 			State->Test->TestEqual(TEXT("Only one skeletal body component exists"), Meshes.Num(), 1);
 			State->Test->TestTrue(TEXT("Body alias is the CMC mesh"), Peer->GetFullBodyMesh() == Peer->GetMesh());
@@ -200,7 +217,12 @@ public:
 			}
 		}
 		for (AVRPlayer* Peer : {Owner, Server, Observer})
-			BodySupportFixture::AddStep(*Peer, *Peer->FindComponentByClass<UBodyIKHelper>(), GroundZ, false);
+		{
+			const auto* IK = Peer->FindComponentByClass<ULegsIKComponent>();
+			if (!State->Test->TestNotNull(TEXT("Peer has a leg calculator"), IK))
+				return true;
+			BodySupportFixture::AddStep(*Peer, *IK, GroundZ, false);
+		}
 		Server->ForceNetUpdate();
 		State->StepInstalledAt = Owner->GetWorld()->GetTimeSeconds();
 		return false;

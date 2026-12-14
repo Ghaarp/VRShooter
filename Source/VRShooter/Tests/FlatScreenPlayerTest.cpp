@@ -1,13 +1,18 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Tests/BodySupportFixture.h"
 #include "Player/FlatScreenPlayer.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/IK/HandsIKHelper.h"
-#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/LegsIKComponent.h"
+#include "Animation/UE5Skeleton/Locomotion/FootSupportBalance.h"
+#include "Player/Component/IK/FlatBodyMeshComponent.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Animation/AnimSequence.h"
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -58,7 +63,7 @@ bool FLocomotionVRModeTest::RunTest(const FString& Parameters)
 
 		TestFalse(TEXT("Player has yet to begin play"), Player->HasActorBegunPlay());
 		const UAnimInstance* Animation = Player->GetMesh()->GetAnimInstance();
-		if (TestNotNull(TEXT("Spawn initialized an AnimInstance"), Animation) && TestTrue(TEXT("Player uses the shared AnimBP"), Animation->IsA(AnimClass)))
+		if (TestNotNull(TEXT("Spawn initialized an AnimInstance"), Animation) && TestTrue(TEXT("Both graphs use the locomotion instance"), Animation->IsA<ULocomotionAnimation>()))
 			TestEqual(TEXT("Unpossessed player's mode is set at initialization"), Mode->GetPropertyValue_InContainer(Animation), bExpected);
 	};
 	CheckMode(FlatClass, FVector::ZeroVector, false);
@@ -88,8 +93,41 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	const auto* FlatDefaults = FlatClass->GetDefaultObject<AFlatScreenPlayer>();
 	const auto* VRDefaults = VRClass->GetDefaultObject<AVRPlayer>();
 	TestTrue(TEXT("Desktop inherits BasicPlayer directly"), AFlatScreenPlayer::StaticClass()->GetSuperClass() == ABasicPlayer::StaticClass());
+	const auto* BodyProperty = FindFProperty<FObjectPropertyBase>(ABasicPlayer::StaticClass(), TEXT("BodyIKHelper"));
+	if (!TestNotNull(TEXT("Reflected body property is available"), BodyProperty))
+		return false;
+	for (FName Name : {GET_MEMBER_NAME_CHECKED(ULegsIKComponent, FeetInterpolationSpeed),
+		GET_MEMBER_NAME_CHECKED(ULegsIKComponent, PelvisInterpolationSpeed)})
+	{
+		const auto* Field = FindFProperty<FFloatProperty>(ULegsIKComponent::StaticClass(), Name);
+		TestTrue(TEXT("Interpolation speeds are editable on component templates"), Field
+			&& Field->HasAllPropertyFlags(CPF_Edit | CPF_DisableEditOnInstance)
+			&& Field->GetMetaData(TEXT("Category")) == TEXT("Interpolation"));
+	}
+	const auto CheckLegs = [&](const ABasicPlayer* Pawn)
+	{
+		if (!TestNotNull(TEXT("Body IK pawn"), Pawn))
+			return;
+		const auto Calculators = Pawn->GetComponentsByInterface(UBodyIKCalculator::StaticClass());
+		TestTrue(TEXT("BodyIKHelper references the only calculator"), Calculators.Num() == 1
+			&& Calculators[0]->IsA<ULegsIKComponent>()
+			&& BodyProperty->GetObjectPropertyValue_InContainer(Pawn) == Calculators[0]);
+		if (!Pawn->IsTemplate())
+		{
+			TestTrue(TEXT("Spawned player uses its saved interpolation rates"), BodySupportFixture::UsesTemplateRates(*Pawn));
+			TestTrue(TEXT("Spawned player uses its saved graph"),
+				Pawn->GetMesh()->GetAnimClass() == Pawn->GetClass()->GetDefaultObject<ABasicPlayer>()->GetMesh()->GetAnimClass());
+		}
+	};
+	CheckLegs(FlatDefaults);
+	CheckLegs(VRDefaults);
 	TestTrue(TEXT("Shared locomotion mesh"), FlatDefaults->GetMesh()->GetSkeletalMeshAsset() == VRDefaults->GetMesh()->GetSkeletalMeshAsset());
-	TestTrue(TEXT("Shared animation Blueprint"), FlatDefaults->GetMesh()->GetAnimClass() == VRDefaults->GetMesh()->GetAnimClass());
+	TestTrue(TEXT("Desktop uses the reworked graph"), FlatDefaults->GetMesh()->GetAnimClass() ==
+		LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_LocomotionReworked.ABP_LocomotionReworked_C")));
+	TestTrue(TEXT("VR keeps the original graph"), VRDefaults->GetMesh()->GetAnimClass() ==
+		LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_Locomotion.ABP_Locomotion_C")));
+	const auto* FlatMeshDefaults = Cast<UFlatBodyMeshComponent>(FlatDefaults->GetMesh());
+	TestTrue(TEXT("The saved desktop Mesh owns Body IK"), FlatMeshDefaults && FlatMeshDefaults->UsesMeshBodyRig());
 	for (const FName Name : {FName("WalkAction"), FName("JumpAction"), FName("LandPredictionCurve")})
 	{
 		const FObjectPropertyBase* Property = FindFProperty<FObjectPropertyBase>(ULocomotionComponent::StaticClass(), Name);
@@ -117,6 +155,8 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	Box->SetWorldLocation(FVector(0., 0., -50.));
 	Box->RegisterComponent();
 	AFlatScreenPlayer* Player = World->SpawnActor<AFlatScreenPlayer>(FlatClass, FVector(0., 0., 98.), FRotator::ZeroRotator);
+	CheckLegs(Player);
+	CheckLegs(World->SpawnActor<AVRPlayer>(VRClass, FVector(1400., 1400., 98.), FRotator::ZeroRotator));
 	APlayerController* Controller = World->SpawnActor<APlayerController>();
 	Controller->SetAsLocalPlayerController();
 	Controller->Possess(Player);
@@ -140,11 +180,12 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Inherited locomotion reports forward movement"), Locomotion->GetForwardSpeed() > 0.99f);
 
 	World->Tick(LEVELTICK_All, 1.f / 60.f);
-	auto* IK = Player->FindComponentByClass<UBodyIKHelper>();
+	auto* IK = Player->FindComponentByClass<ULegsIKComponent>();
+	auto* Mesh = CastChecked<UFlatBodyMeshComponent>(Player->GetMesh());
 	if (TestTrue(TEXT("Desktop evaluates the shared Legs IK"), IK && IK->GetLegSolveCount() > 0))
 		for (bool bLeft : {true, false})
 		{
-			const FBodyIKSweepSample& Sample = IK->GetLastSweep(bLeft);
+			const FLegSweep& Sample = IK->GetLastSweep(bLeft);
 			TestTrue(TEXT("Desktop sweeps use their uncentered animated ankles"),
 				FVector::Dist2D(Sample.AnimatedAnkle, Sample.AnkleTarget) < 0.1);
 		}
@@ -165,7 +206,7 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 				TestFalse(*FString::Printf(TEXT("Tracked IK gate %s is off during solve"), *Name.ToString()), Property->GetPropertyValue_InContainer(ExecutingRig));
 			}
 			const FBoolProperty* Legs = FindFProperty<FBoolProperty>(UFullBodyControlRig::StaticClass(), TEXT("bUseLegsIK"));
-			TestTrue(TEXT("Leg IK remains enabled during solve"), Legs->GetPropertyValue_InContainer(ExecutingRig));
+			TestFalse(TEXT("The embedded rig leaves legs to the mesh"), Legs->GetPropertyValue_InContainer(ExecutingRig));
 		});
 		Rig->Evaluate_AnyThread();
 		TestTrue(TEXT("Real rig evaluated its forward solve"), bObservedSolve);
@@ -182,20 +223,45 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 			++GFrameCounter;
 			World->Tick(LEVELTICK_All, 1.f / 60.f);
 		};
-		const auto* PelvisOffset = FindFProperty<FFloatProperty>(UBodyIKHelper::StaticClass(), TEXT("DefaultPelvisOffset"));
+		const auto* PelvisOffset = FindFProperty<FFloatProperty>(ULegsIKComponent::StaticClass(), TEXT("DefaultPelvisOffset"));
+		const auto CheckFreshBodyPose = [&]
+		{
+			const auto* Body = Mesh->GetMeshBodyRig();
+			if (!Body || Body->GetLastSolveFrame() != GFrameCounter)
+				return false;
+			const FTransform RigRoot = Body->GetHierarchy()->GetGlobalTransform(FRigElementKey(TEXT("root"), ERigElementType::Bone));
+			return Mesh->GetSocketTransform(TEXT("root"), RTS_Component).Equals(RigRoot, 0.01);
+		};
 		if (TestNotNull(TEXT("The desktop rig has an authored pelvis offset"), PelvisOffset))
 		{
 			const float AuthoredOffset = PelvisOffset->GetPropertyValue_InContainer(IK);
 			PelvisOffset->SetPropertyValue_InContainer(IK, -2.f);
 			double MinRoot = TNumericLimits<double>::Max();
 			double MaxRoot = TNumericLimits<double>::Lowest();
+			bool bFreshPoseEachFrame = true;
+			bool bCurveMatchesEachFrame = true;
+			bool bSawNonzeroCurve = false;
+			bool bStrideMatchesEachFrame = true;
+			bool bSawMovingStride = false;
 			for (int32 Frame = 0; Frame < 180; ++Frame)
 			{
+				const int32 PreviousSolves = IK->GetLegSolveCount();
 				Player->AddMovementInput(-Player->GetActorForwardVector());
 				Tick();
 				if (Frame >= 60)
 				{
-					const double RootZ = Player->GetMesh()->GetSocketLocation(TEXT("root")).Z - Player->GetActorLocation().Z;
+					bFreshPoseEachFrame &= IK->GetLegSolveCount() == PreviousSolves + 1 && CheckFreshBodyPose();
+					const float BodyPosition = FootSupport::ReadBalance([Mesh](FName Name, float& Value)
+					{
+						return Mesh->GetCurveValue(Name, 0.f, Value);
+					});
+					bCurveMatchesEachFrame &= FMath::IsNearlyEqual(IK->GetLastBodyBalance(), BodyPosition);
+					bSawNonzeroCurve |= !FMath::IsNearlyZero(BodyPosition);
+					const auto* Anim = Cast<ULocomotionAnimation>(Mesh->GetAnimInstance());
+					bStrideMatchesEachFrame &= Anim && FMath::IsNearlyEqual(
+						IK->GetLastScaledDefaultPelvisOffset(), -2.f * Player->GetScaleRatio() * Anim->GetStride());
+					bSawMovingStride |= Anim && Anim->GetStride() > 0.f;
+					const double RootZ = Mesh->GetSocketLocation(TEXT("root")).Z - Player->GetActorLocation().Z;
 					MinRoot = FMath::Min(MinRoot, RootZ);
 					MaxRoot = FMath::Max(MaxRoot, RootZ);
 				}
@@ -203,12 +269,23 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("The desktop pawn walked backward"),
 				FVector::DotProduct(Player->GetVelocity(), Player->GetActorForwardVector()) < -100.);
 			TestTrue(TEXT("Body IK keeps the root steady on level ground throughout backward gait"), MaxRoot - MinRoot <= 0.1);
+			TestTrue(TEXT("Desktop publishes the mesh Body socket after exactly one solve per gait frame"), bFreshPoseEachFrame);
+			TestTrue(TEXT("Legs IK uses the current pose's varying support curve"), bCurveMatchesEachFrame && bSawNonzeroCurve);
+			TestTrue(TEXT("Desktop Body IK uses the current locomotion stride"), bStrideMatchesEachFrame && bSawMovingStride);
+			for (const UControlRig* Rig : UControlRig::FindControlRigs(Mesh, UBodyControlRig::StaticClass()))
+				if (Rig != Mesh->GetMeshBodyRig() && Rig->GetOuter() == Mesh)
+				{
+					AddInfo(TEXT("Locomotion contains an embedded Body Rig."));
+					TestEqual(TEXT("The embedded Body rig never applies its solve"),
+						CastChecked<UBodyControlRig>(Rig)->GetLastSolveFrame(), MAX_uint64);
+				}
 			PelvisOffset->SetPropertyValue_InContainer(IK, AuthoredOffset);
 		}
 
 		Player->GetCharacterMovement()->StopMovementImmediately();
 		for (int32 Frame = 0; Frame < 20; ++Frame)
 			Tick();
+		TestEqual(TEXT("Stopping clears the default pelvis contribution"), IK->GetLastScaledDefaultPelvisOffset(), 0.f);
 
 		TestTrue(TEXT("Desktop feet query the floor before jumping"),
 			IK->GetLastSweep(true).Hit.IsValidBlockingHit() && IK->GetLastSweep(false).Hit.IsValidBlockingHit());
@@ -219,6 +296,16 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Rig root rises on the first airborne frame"), Player->GetMesh()->GetSocketLocation(TEXT("root")).Z > RootZ);
 		TestFalse(TEXT("Airborne IK stops using the floor below the feet"),
 			IK->GetLastSweep(true).Hit.IsValidBlockingHit() || IK->GetLastSweep(false).Hit.IsValidBlockingHit());
+
+		auto* Walk = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/PlayerAnimation/Locomotion/Loop/ALS_N_Walk_B.ALS_N_Walk_B"));
+		if (TestNotNull(TEXT("A standalone base animation loads"), Walk))
+		{
+			Mesh->PlayAnimation(Walk, true);
+			const int32 PreviousSolves = IK->GetLegSolveCount();
+			Tick();
+			TestTrue(TEXT("Replacing the AnimBP with a pose-only clip still publishes a single Body solve"),
+				IK->GetLegSolveCount() == PreviousSolves + 1 && CheckFreshBodyPose());
+		}
 	}
 
 	World->DestroyWorld(false);

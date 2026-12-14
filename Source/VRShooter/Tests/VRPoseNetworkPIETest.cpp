@@ -2,8 +2,10 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/VRPoseTestTypes.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Editor.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -86,6 +88,16 @@ struct FVRPosePIEState
 	TOptional<FScopedPIESettings> PlaySettings;
 	bool bDedicated = false;
 	bool bSystemRecenter = false;
+	bool bCalibrateHeight = false;
+	bool bTestSteps = false;
+	TArray<TWeakObjectPtr<AActor>> Steps;
+	int32 ScaleIndex = 0;
+	double LaneStart = 0.;
+	double ExpectedRatio = 0.;
+	double OwnerBaseZ = 0.;
+	float StandingHalfHeight = 0.f;
+	double PassageEndX = 0.;
+	FTransform OwnerHead;
 	int32 Stage = 0;
 	double Deadline = FPlatformTime::Seconds() + 90.;
 	double StageStart = 0.;
@@ -170,6 +182,10 @@ public:
 			return false;
 		auto* OwnerMovement = CastChecked<URoomScaleMovementComponent>(Owner->GetCharacterMovement());
 		auto* ServerMovement = CastChecked<URoomScaleMovementComponent>(Server->GetCharacterMovement());
+		if (State->bTestSteps)
+			return CheckStepTraversal(*Owner, *Server, *Observer);
+		if (State->bCalibrateHeight)
+			return CheckHeightCalibration(*Owner, *Server, *Observer, Clients.Num() > 2 ? FindPeer(Owner, Clients.Last()) : nullptr);
 		if (State->Stage == 0)
 		{
 			Test->TestEqual(TEXT("Requested server type is active"), ServerWorld->GetNetMode(), State->bDedicated ? NM_DedicatedServer : NM_ListenServer);
@@ -341,6 +357,229 @@ public:
 		return false;
 	}
 private:
+	bool CheckStepTraversal(AVRPoseTestPlayer& Owner, AVRPoseTestPlayer& Server, AVRPoseTestPlayer& Observer)
+	{
+		auto* Movement = CastChecked<URoomScaleMovementComponent>(Owner.GetCharacterMovement());
+		const double Standing = Movement->GetAuthoredStandingViewHeight();
+		if (Standing <= 0. || !Movement->IsMovingOnGround())
+			return false;
+		AVRPoseTestPlayer* Host = nullptr;
+		if (!State->bDedicated)
+		{
+			for (TActorIterator<AVRPoseTestPlayer> It(Server.GetWorld()); It; ++It)
+				if (It->IsLocallyControlled())
+					Host = *It;
+			if (!Host)
+				return false;
+			CastChecked<UXRRecenterTestComponent>(Host->GetXRRecenterComponent())->bTestHMDPositionTracked = true;
+		}
+		const double Targets[] = {174. / Standing, 0.75, 1., 1.5, 0.75};
+		const double Target = Targets[State->ScaleIndex];
+		const double Now = Owner.GetWorld()->GetTimeSeconds();
+		if (State->Stage == 0)
+		{
+			if (Now < State->StageStart || !Server.GetCharacterMovement()->IsMovingOnGround())
+				return false;
+			if (!State->SystemRecenter)
+			{
+				State->SystemRecenter = MakeUnique<FSystemRecenterHarness>();
+				if (!Test->TestTrue(TEXT("Step test starts without a headset"), State->SystemRecenter->Initialize()))
+					return true;
+				auto* XR = CastChecked<UXRRecenterTestComponent>(Owner.GetXRRecenterComponent());
+				XR->bUseSystemBridge = XR->bTestHMDPositionTracked = true;
+			}
+			Owner.TrackingPose.SetLocation(FVector::UpVector * (Standing * Target));
+			if (State->ScaleIndex > 0)
+			{
+				const XrTime When = 100 * State->ScaleIndex;
+				State->SystemRecenter->Queue(FTransform::Identity, When);
+				State->SystemRecenter->Advance(When);
+			}
+			State->Stage = 1;
+			return false;
+		}
+		if (State->Stage == 1)
+		{
+			for (const auto* Peer : {&Owner, &Server, &Observer})
+				if (!FMath::IsNearlyEqual(Peer->GetScaleRatio(), Target, 0.001))
+					return false;
+			const FVector Start = Server.GetActorLocation();
+			State->LaneStart = Start.X;
+			for (auto* Peer : {&Owner, &Server, &Observer})
+			{
+				Test->TestEqual(TEXT("All roles keep the 45 cm step"), Peer->GetCharacterMovement()->MaxStepHeight, 45.f);
+				for (double Height : {40., 90.})
+				{
+					const double X = Start.X + (Height == 40. ? 180. : 380.);
+					AActor* Step = Peer->GetWorld()->SpawnActor<AActor>();
+					auto* Box = NewObject<UBoxComponent>(Step);
+					Step->AddInstanceComponent(Box);
+					Step->SetRootComponent(Box);
+					Box->SetBoxExtent(FVector(100., 100., Height / 2.));
+					Box->SetCollisionProfileName(TEXT("BlockAll"));
+					Box->SetWorldLocation(FVector(X, Start.Y, -100. + Height / 2.));
+					Box->SetMobility(EComponentMobility::Static);
+					Box->RegisterComponent();
+					State->Steps.Add(Step);
+				}
+			}
+			State->StageStart = Now;
+			State->Stage = 2;
+		}
+		if (Now - State->StageStart < 1.8)
+		{
+			Owner.AddMovementInput(FVector::ForwardVector);
+			return false;
+		}
+		if (Now - State->StageStart < 2.2)
+			return false;
+		for (const auto* Peer : {&Owner, &Server})
+		{
+			const double Distance = Peer->GetActorLocation().X - State->LaneStart;
+			const double Base = Peer->GetActorLocation().Z - Peer->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			Test->TestTrue(FString::Printf(TEXT("Scale %.3f role %d passes 40 and stops at 50 (X %.2f, base %.2f)"),
+				Target, int32(Peer->GetLocalRole()), Distance, Base), Distance > 230. && Distance < 280. && FMath::IsNearlyEqual(Base, -58., 2.));
+		}
+		for (const auto* Peer : {&Owner, &Server, &Observer, Host})
+		{
+			if (!Peer)
+				continue;
+			const auto* Rig = Peer->GetVRBodyMesh()->GetMeshBodyRig();
+			if (!Test->TestNotNull(TEXT("Network peer evaluates Body"), Rig))
+				return true;
+			const bool bLocalView = Peer == &Owner || Peer == Host;
+			Test->TestEqual(TEXT("Only owner and VR listen host align to tracking"), Rig->GetBoundedViewHeight().IsSet(), bLocalView);
+			if (bLocalView && Rig->GetBoundedViewHeight().IsSet())
+			{
+				const double Eye = *Rig->GetBoundedViewHeight();
+				const double Socket = Peer->GetMesh()->GetSocketLocation(Peer->GetVRViewSocketName()).Z;
+				Test->TestTrue(TEXT("Local VR socket respects bounded height"), Eye <= Peer->GetViewCeilingZ() + 0.02
+					&& FMath::IsNearlyEqual(Eye, Socket, 0.02));
+			}
+		}
+		Test->TestTrue(TEXT("Server and owner settle together"), Owner.GetActorLocation().Equals(Server.GetActorLocation(), 1.));
+		for (const auto& Step : State->Steps)
+			if (Step.IsValid())
+				Step->Destroy();
+		State->Steps.Reset();
+		State->StageStart = Now + 0.6;
+		State->Stage = 0;
+		return ++State->ScaleIndex == UE_ARRAY_COUNT(Targets);
+	}
+
+	bool CheckHeightCalibration(AVRPoseTestPlayer& Owner, AVRPoseTestPlayer& Server, AVRPoseTestPlayer& Observer,
+		const AVRPoseTestPlayer* LatePeer)
+	{
+		auto* Movement = CastChecked<URoomScaleMovementComponent>(Owner.GetCharacterMovement());
+		const double Standing = Movement->GetAuthoredStandingViewHeight();
+		if (Standing <= 0.)
+		{
+			Test->AddError(TEXT("Height PIE fixture has no authored Standing measurement"));
+			return true;
+		}
+		const auto CapsuleBase = [](const AVRPoseTestPlayer& Player)
+		{
+			return Player.GetActorLocation().Z - Player.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		};
+		const auto WorldHead = [&] { return Owner.GetHMDTransform() * Owner.GetVROrigin()->GetComponentTransform(); };
+		const auto HasRatio = [](const AVRPoseTestPlayer& Player, double Ratio)
+		{
+			return FMath::IsNearlyEqual(Player.GetScaleRatio(), Ratio, 0.001);
+		};
+		if (State->Stage == 0)
+		{
+			if (!HasRatio(Owner, 174. / Standing) || !HasRatio(Observer, 174. / Standing))
+				return false;
+			Owner.TrackingPose.SetLocation(FVector(0., 0., 186.));
+			State->SystemRecenter = MakeUnique<FSystemRecenterHarness>();
+			if (!State->SystemRecenter->Initialize())
+			{
+				Test->AddError(TEXT("Height PIE fixture requires the OpenXR bridge with no attached XR system"));
+				return true;
+			}
+			auto* Recenter = CastChecked<UXRRecenterTestComponent>(Owner.GetXRRecenterComponent());
+			Recenter->bUseSystemBridge = true;
+			Recenter->bTestHMDPositionTracked = true;
+			State->OwnerHead = WorldHead();
+			State->OwnerBaseZ = CapsuleBase(Owner);
+			State->ExpectedRatio = 186. / Standing;
+			State->Generation = Movement->GetTrackingGeneration();
+			const FTransform Change(FRotator(0., 30., 0.), FVector(10., -15., 4.));
+			Owner.TrackingPose = Owner.TrackingPose * Change.Inverse();
+			State->SystemRecenter->Queue(Change, 100);
+			State->SystemRecenter->Advance(100);
+			State->Stage = 1;
+			return false;
+		}
+		if (!HasRatio(Owner, State->ExpectedRatio) || !HasRatio(Server, State->ExpectedRatio) || !HasRatio(Observer, State->ExpectedRatio))
+			return false;
+		const auto* Capsule = Server.GetCapsuleComponent();
+		if (State->Stage == 2)
+		{
+			for (const AVRPoseTestPlayer* Peer : {&Owner, &Server, &Observer})
+				if (!FMath::IsNearlyEqual(Peer->GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), State->StandingHalfHeight - 15.f, 0.2f))
+					return false;
+			const FVector Start = Server.GetActorLocation();
+			for (AVRPoseTestPlayer* Peer : {&Server, &Owner, &Observer})
+			{
+				AActor* Beam = Peer->GetWorld()->SpawnActor<AActor>();
+				auto* Box = NewObject<UBoxComponent>(Beam);
+				Beam->AddInstanceComponent(Box);
+				Beam->SetRootComponent(Box);
+				Box->SetBoxExtent(FVector(8., 80., 2.));
+				Box->SetCollisionProfileName(TEXT("BlockAll"));
+				Box->SetWorldLocation(FVector(Start.X + 65., Start.Y, CapsuleBase(Server) + 2. * State->StandingHalfHeight - 12.));
+				Box->RegisterComponent();
+			}
+			const FVector Delta(130., 0., 0.);
+			Owner.TrackingPose.AddToTranslation(Owner.GetVROrigin()->GetComponentTransform().InverseTransformVector(Delta));
+			State->PassageEndX = Start.X + Delta.X;
+			State->Stage = 3;
+			return false;
+		}
+		if (State->Stage == 3)
+		{
+			for (const AVRPoseTestPlayer* Peer : {&Server, &Owner, &Observer})
+				if (!FMath::IsNearlyEqual(Peer->GetActorLocation().X, State->PassageEndX, 2.))
+					return false;
+			GEditor->RequestLateJoin();
+			State->Stage = 4;
+			return false;
+		}
+		if (State->Stage == 4)
+		{
+			if (!LatePeer || !HasRatio(*LatePeer, State->ExpectedRatio))
+				return false;
+			Test->TestTrue(TEXT("A late observer receives the calibrated capsule and mesh"),
+				FMath::IsNearlyEqual(LatePeer->GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), Capsule->GetScaledCapsuleHalfHeight(), 0.2f)
+				&& LatePeer->GetMesh()->GetRelativeScale3D().Equals(Server.GetMesh()->GetRelativeScale3D(), 0.001));
+			Test->TestTrue(TEXT("Late replication places the scaled capsule at the authoritative floor height"),
+				FMath::IsNearlyEqual(CapsuleBase(*LatePeer), CapsuleBase(Server), 0.2));
+			return true;
+		}
+		for (const AVRPoseTestPlayer* Peer : {&Owner, &Observer})
+		{
+			Test->TestTrue(TEXT("Capsule and mesh scales match the server's accepted calibration"),
+				FMath::IsNearlyEqual(Peer->GetCapsuleComponent()->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleRadius(), 0.2f)
+				&& FMath::IsNearlyEqual(Peer->GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), Capsule->GetScaledCapsuleHalfHeight(), 0.2f)
+				&& Peer->GetMesh()->GetRelativeScale3D().Equals(Server.GetMesh()->GetRelativeScale3D(), 0.001));
+		}
+		Test->TestEqual(TEXT("Resize starts one new movement generation"), Movement->GetTrackingGeneration(), State->Generation + 1);
+		Test->TestTrue(TEXT("The owner retains its capsule base"), FMath::IsNearlyEqual(CapsuleBase(Owner), State->OwnerBaseZ, 0.2));
+		const FTransform Head = WorldHead();
+		Test->TestTrue(TEXT("Recalibration preserves the horizontal anchor and heading"),
+			FVector::Dist2D(Head.GetLocation(), State->OwnerHead.GetLocation()) < 0.2
+			&& Head.GetRotation().Equals(State->OwnerHead.GetRotation(), 0.001));
+		const double ExpectedEye = -100. + Standing * State->ExpectedRatio;
+		Test->TestEqual(TEXT("Standing eye includes the walkable floor once"), Head.GetLocation().Z, ExpectedEye, 0.2);
+		Test->TestEqual(TEXT("Owner uses the replicated standing eye clearance"),
+			Owner.GetViewCeilingZ(), CapsuleBase(Owner) + Standing * State->ExpectedRatio, 0.2);
+		State->StandingHalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+		Owner.TrackingPose.AddToTranslation(FVector::DownVector * 30.);
+		State->Stage = 2;
+		return false;
+	}
+
 	void ApplyRecenter(AVRPoseTestPlayer* Owner, const FTransform& Step)
 	{
 		auto* Recenter = CastChecked<UXRRecenterTestComponent>(Owner->GetXRRecenterComponent());
@@ -392,10 +631,10 @@ private:
 	TSharedRef<FVRPosePIEState> State;
 };
 
-bool QueueVRPosePIE(FAutomationTestBase* Test, bool bDedicated, bool bSystemRecenter = false)
+bool QueueVRPosePIE(FAutomationTestBase* Test, bool bDedicated, bool bSystemRecenter = false, bool bCalibrateHeight = false, bool bTestSteps = false)
 {
 	UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
-	World->GetWorldSettings()->DefaultGameMode = AVRPoseTestGameMode::StaticClass();
+	World->GetWorldSettings()->DefaultGameMode = bCalibrateHeight ? AVRHeightTestGameMode::StaticClass() : AVRPoseTestGameMode::StaticClass();
 	AActor* Floor = World->SpawnActor<AActor>();
 	UBoxComponent* Box = NewObject<UBoxComponent>(Floor);
 	Floor->AddInstanceComponent(Box);
@@ -405,11 +644,13 @@ bool QueueVRPosePIE(FAutomationTestBase* Test, bool bDedicated, bool bSystemRece
 	Box->SetWorldLocation(FVector(0., 0., -150.));
 	Box->SetMobility(EComponentMobility::Static);
 	Box->RegisterComponent();
-	for (int32 Index = 0; Index < 3; ++Index)
+	for (int32 Index = 0; Index < (bCalibrateHeight ? 4 : 3); ++Index)
 		World->SpawnActor<APlayerStart>(FVector(0., Index * 600., 0.), FRotator::ZeroRotator);
 	const TSharedRef<FVRPosePIEState> State = MakeShared<FVRPosePIEState>();
 	State->bDedicated = bDedicated;
 	State->bSystemRecenter = bSystemRecenter;
+	State->bCalibrateHeight = bCalibrateHeight;
+	State->bTestSteps = bTestSteps;
 	State->PlaySettings.Emplace(bDedicated ? PIE_Client : PIE_ListenServer, bDedicated ? 2 : 3, bDedicated);
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckVRPosePIE>(Test, State));
@@ -438,5 +679,25 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRPoseSystemRecenterDedicatedPIETest, "VRShoot
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FVRPoseSystemRecenterDedicatedPIETest::RunTest(const FString& Parameters) { return QueueVRPosePIE(this, true, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLegStepListenTest, "VRShooter.XR.Height.StepListenPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLegStepListenTest::RunTest(const FString&) { return QueueVRPosePIE(this, false, false, true, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLegStepDedicatedTest, "VRShooter.XR.Height.StepDedicatedPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FLegStepDedicatedTest::RunTest(const FString&) { return QueueVRPosePIE(this, true, false, true, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRHeightListenPIETest, "VRShooter.XR.Height.ListenPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FVRHeightListenPIETest::RunTest(const FString& Parameters) { return QueueVRPosePIE(this, false, false, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVRHeightDedicatedPIETest, "VRShooter.XR.Height.DedicatedPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FVRHeightDedicatedPIETest::RunTest(const FString& Parameters) { return QueueVRPosePIE(this, true, false, true); }
 
 #endif

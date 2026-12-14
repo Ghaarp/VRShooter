@@ -2,6 +2,7 @@
 
 #include "ControlRig.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
 #include "Units/RigUnit.h"
 #include "BodyControlRig.generated.h"
 
@@ -55,6 +56,7 @@ public:
 	virtual bool Execute(const FName& InEventName) override;
 	virtual TArray<FRigVMExternalVariable> GetExternalVariablesImpl(bool bFallbackToBlueprint) const override;
 	uint64 GetLastSolveFrame() const { return LastSolveFrame; }
+	TOptional<double> GetBoundedViewHeight() const { return Centering.BoundedViewHeight; }
 	bool CenteredCurrentPose() const { return LastCenteredSolveFrame == GFrameCounter; }
 #if WITH_DEV_AUTOMATION_TESTS
 	const FVector& GetUncenteredViewLocation() const { return UncenteredViewLocation; }
@@ -116,7 +118,10 @@ private:
 		FVector2D LeftFoot = FVector2D::ZeroVector;
 		FVector2D RightFoot = FVector2D::ZeroVector;
 		TOptional<double> TrackingViewHeight;
-		double TerrainViewOffset = 0.;
+		TOptional<double> BoundedViewHeight;
+		TOptional<double> SupportZ;
+		TOptional<FPelvisTravel> PelvisTravel;
+		double CeilingZ = 0.;
 		bool bHasFootTargets = false;
 		bool bApplied = false;
 	};
@@ -148,9 +153,9 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Bones")
 	FName PelvisBone = TEXT("pelvis");
 
-	FIKParams PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance) const;
+	FBodyRigLegReference LegReferences[2];
+	FIKParams PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance);
 	void PrepareCenteredSweeps(FIKParams& Params, const USkeletalMeshComponent& Mesh, const FName& InEventName);
-	void PrepareViewSupportPose(FIKParams& Params, const URigHierarchy& Hierarchy) const;
 	TOptional<FVector> GetCenteringViewLocation() const;
 	bool ApplyCentering();
 	void ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewHeight, int32 LeftControl, int32 RightControl);

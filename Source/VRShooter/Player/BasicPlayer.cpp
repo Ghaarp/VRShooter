@@ -1,10 +1,11 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Player/BasicPlayer.h"
+#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 #include "Common/Structs.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Player/Component/Locomotion/PlayerMovementComponent.h"
-#include "Player/Component/IK/BodyIKHelper.h"
+#include "Player/Component/IK/LegsIKComponent.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 
 #include "Components/CapsuleComponent.h"
@@ -33,14 +34,13 @@ ABasicPlayer::ABasicPlayer(const FObjectInitializer& ObjectInitializer) : AChara
 	LocomotionComponent = CreateDefaultSubobject<ULocomotionComponent>(TEXT("Locomotion component"));
 	LocomotionComponent->SetAutoActivate(true);
 
-	// Keep the serialized subobject names used by existing player Blueprints.
-	BodyIKHelper = CreateDefaultSubobject<UBodyIKHelper>(TEXT("Lower body IK calculator"));
+	BodyIKHelper = CreateDefaultSubobject<ULegsIKComponent>(TEXT("Legs IK"));
 	BodyIKHelper->SetAutoActivate(true);
 
 	HandsIKHelper = CreateDefaultSubobject<UHandsIKHelper>(TEXT("Upper body IK calculator"));
 	HandsIKHelper->SetAutoActivate(true);
 
-    ABasicPlayer::GetCapsuleComponent()->InitCapsuleSize(55.f, 96.0f);
+	GetCapsuleComponent()->InitCapsuleSize(GetDefault<UVRLocomotionSettings>()->DefaultCapsuleRadius, 96.f);
 	
 	UCharacterMovementComponent* Movement = GetCharacterMovement();
 	LocomotionComponent->AddTickPrerequisiteComponent(Movement);
@@ -139,6 +139,15 @@ void ABasicPlayer::CreateInteractionComponents()
 }
 
 // Called every frame
+void ABasicPlayer::TeleportSucceeded(bool bIsATest)
+{
+	Super::TeleportSucceeded(bIsATest);
+	if (!bIsATest && BodyIKHelper)
+		BodyIKHelper->ResetLegInterpolation();
+	if (!bIsATest && LocomotionComponent)
+		LocomotionComponent->ResetTravelSlope();
+}
+
 void ABasicPlayer::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);

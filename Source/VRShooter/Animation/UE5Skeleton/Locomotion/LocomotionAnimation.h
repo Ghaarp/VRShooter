@@ -43,6 +43,7 @@ public:
 	virtual void NativeInitializeAnimation() override;
 	virtual void NativeUpdateAnimation(float DeltaSeconds) override;
 	virtual void NativeThreadSafeUpdateAnimation(float DeltaSeconds) override;
+	float GetStride() const { return Stride; }
 
 protected:
 
@@ -66,6 +67,17 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
 	TObjectPtr<UCurveFloat> RunningStrideCurve;
+
+	/** Unsigned travel slope in degrees to a multiplier of the bounded speed stride. */
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
+	TObjectPtr<UCurveFloat> SlopeStrideCurve;
+
+	/** Seconds to close half the gap to the requested multiplier. Zero applies it immediately. */
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="s"))
+	float SlopeHalfLife;
+
+	float SlopeScale = 1.f;
+	uint32 SlopeResetSerial = 0;
 
 	// ABP
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")
@@ -143,7 +155,7 @@ protected:
 	void UpdateAimPitch();
 	void UpdateSpeedComponents(float DeltaSeconds);
 	void UpdateMovementDirection();
-	void UpdateGait();
+	void UpdateGait(float DeltaSeconds);
 	void UpdateInAirParameters();
 	void UpdateStance();
 

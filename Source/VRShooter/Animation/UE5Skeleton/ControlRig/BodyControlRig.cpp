@@ -1,12 +1,16 @@
 #include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Animation/UE5Skeleton/Locomotion/FootSupportBalance.h"
 
 #include "Animation/AnimInstance.h"
 #include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
 #include "Animation/UE5Skeleton/ControlRig/Interface/BodyIKCalculator.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "Player/Component/IK/FlatBodyMeshComponent.h"
 #include "Player/Component/IK/Interface/HandsIKCompatible.h"
 #include "Player/Component/IK/VRBodyMeshComponent.h"
+#include "Player/VRPlayer.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
 
 TOptional<FVector> UBodyControlRig::GetCenteringViewLocation() const
@@ -85,7 +89,7 @@ bool UBodyControlRig::ApplyCentering()
 	};
 	PlaceFoot(Left, Centering.LeftFoot);
 	PlaceFoot(Right, Centering.RightFoot);
-	if (Centering.TrackingViewHeight.IsSet())
+	if (Centering.TrackingViewHeight.IsSet() && Centering.SupportZ.IsSet())
 		ConstrainViewHeight(*Hierarchy, View->Z, Left, Right);
 	Centering.bApplied = true;
 	return true;
@@ -99,12 +103,30 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 
 	const FTransform LeftTarget = Hierarchy.GetGlobalTransformByIndex(LeftControl);
 	const FTransform RightTarget = Hierarchy.GetGlobalTransformByIndex(RightControl);
-	// Terrain fixes the view height first. The animated socket only supplies the pose correction.
-	const double DeltaZ = *Centering.TrackingViewHeight + Centering.TerrainViewOffset - ViewHeight;
+	const double TargetZ = *Centering.SupportZ + *Centering.TrackingViewHeight;
+	if (!FMath::IsFinite(TargetZ))
+		return;
+	Centering.BoundedViewHeight = FMath::Min(TargetZ, Centering.CeilingZ);
+	const double DeltaZ = *Centering.BoundedViewHeight - ViewHeight;
 
 	FTransform Pelvis = Hierarchy.GetGlobalTransformByIndex(PelvisIndex);
-	Pelvis.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector(0., 0., DeltaZ)));
+	// Consume the available leg travel first. Move the torso alone for the remainder.
+	const double Travel = Centering.PelvisTravel.IsSet()
+		? Centering.PelvisTravel->Constrain(DeltaZ) : DeltaZ;
+	Pelvis.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector::UpVector * Travel));
 	Hierarchy.SetGlobalTransform(PelvisIndex, Pelvis);
+	if (!FMath::IsNearlyEqual(Travel, DeltaZ))
+	{
+		int32 Torso = Hierarchy.GetIndex(FRigElementKey(Centering.ViewBone, ERigElementType::Bone));
+		while (Torso != INDEX_NONE && Hierarchy.GetFirstParent(Torso) != PelvisIndex)
+			Torso = Hierarchy.GetFirstParent(Torso);
+		if (Torso != INDEX_NONE)
+		{
+			FTransform Transform = Hierarchy.GetGlobalTransformByIndex(Torso);
+			Transform.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector::UpVector * (DeltaZ - Travel)));
+			Hierarchy.SetGlobalTransform(Torso, Transform);
+		}
+	}
 	Hierarchy.SetGlobalTransform(LeftControl, LeftTarget);
 	Hierarchy.SetGlobalTransform(RightControl, RightTarget);
 }
@@ -112,6 +134,8 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 void UBodyControlRig::Initialize(bool bInitRigUnits)
 {
 	bResetLegInterpolation = true;
+	LegReferences[0] = {};
+	LegReferences[1] = {};
 	Super::Initialize(bInitRigUnits);
 }
 
@@ -121,8 +145,10 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 	const UAnimInstance* AnimInstance = Mesh ? Mesh->GetAnimInstance() : nullptr;
 	const AActor* Owner = Mesh ? Mesh->GetOwner() : nullptr;
 	const auto* VRMesh = Cast<UVRBodyMeshComponent>(Mesh);
-	const bool bMeshOwned = VRMesh && VRMesh->GetMeshBodyRig() == this;
-	if (InEventName == FRigUnit_BeginExecution::EventName && VRMesh && VRMesh->UsesMeshBodyRig() && !bMeshOwned)
+	const auto* FlatMesh = Cast<UFlatBodyMeshComponent>(Mesh);
+	const bool bMeshOwned = (VRMesh && VRMesh->GetMeshBodyRig() == this) || (FlatMesh && FlatMesh->GetMeshBodyRig() == this);
+	const bool bMeshRunsBody = (VRMesh && VRMesh->UsesMeshBodyRig()) || (FlatMesh && FlatMesh->UsesMeshBodyRig());
+	if (InEventName == FRigUnit_BeginExecution::EventName && bMeshRunsBody && !bMeshOwned)
 		return true;
 	if (const UWorld* World = GetWorld())
 		bIsInEditor = World->WorldType == EWorldType::EditorPreview;
@@ -133,6 +159,7 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 	TGuardValue<bool> HeadGuard(bUseHeadIK, bUseHeadIK && bEnableSpineAndHead);
 
 	const bool bBodySolve = InEventName == FRigUnit_BeginExecution::EventName && (AnimInstance || bMeshOwned);
+	TGuardValue<bool> LegsGuard(bUseLegsIK, bUseLegsIK && bBodySolve && IsInGameThread());
 	bRunLegsBeforeSpine = true;
 	Centering = {};
 	GroundedReachFraction.Reset();
@@ -144,18 +171,20 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 				SpineRotation = Calculator->CalculateSpineIK(Mesh->GetComponentTransform());
 			if (bUseLegsIK)
 			{
-				float BodyBalance = 0.f;
-				if (bMeshOwned)
-					Mesh->GetCurveValue(BodyBalanceCurveName, 0.f, BodyBalance);
-				else
-					BodyBalance = AnimInstance->GetCurveValue(BodyBalanceCurveName);
+				const float BodyBalance = FootSupport::ReadBalance([&](FName Name, float& Value)
+				{
+					return bMeshOwned ? Mesh->GetCurveValue(Name, 0.f, Value) : AnimInstance->GetCurveValue(Name, Value);
+				}, BodyBalanceCurveName);
 				FIKParams Params = PrepareLegsIKParams(*Mesh, BodyBalance);
+				if (const auto* Locomotion = Cast<ULocomotionAnimation>(AnimInstance))
+					Params.Stride = Locomotion->GetStride();
 				Params.bResetLegInterpolation = bResetLegInterpolation;
 				bResetLegInterpolation = false;
 				if (bUseCenteredLegSweeps)
 					PrepareCenteredSweeps(Params, *Mesh, InEventName);
 				const FLegsIKData Legs = Calculator->CalculateLegsIK(Params);
-				Centering.TerrainViewOffset = Legs.TerrainViewOffset;
+				Centering.SupportZ = Legs.ViewSupportZ;
+				Centering.PelvisTravel = Legs.PelvisTravel;
 				GroundedReachFraction = Legs.GroundedReachFraction;
 				SetLegTargets(Legs);
 			}
@@ -215,27 +244,11 @@ void UBodyControlRig::PrepareCenteredSweeps(FIKParams& Params, const USkeletalMe
 	Centering.bHasFootTargets = true;
 	if (BodyMesh->GetMeshBodyRig() == this)
 	{
-		Centering.TrackingViewHeight = BodyMesh->GetTrackingViewHeight(Params.SupportReferenceZ);
-		Params.bConstrainViewHeight = Centering.TrackingViewHeight.IsSet();
-		if (Params.bConstrainViewHeight && Params.SupportReferenceZ.IsSet())
-			PrepareViewSupportPose(Params, *Hierarchy);
+		Centering.TrackingViewHeight = BodyMesh->CaptureTrackingViewHeight();
+		Centering.CeilingZ = CastChecked<AVRPlayer>(Mesh.GetOwner())->GetViewCeilingZ();
+		Params.bUseFlatBodyPolicy = true;
+		bRunLegsBeforeSpine = true;
 	}
-}
-
-void UBodyControlRig::PrepareViewSupportPose(FIKParams& Params, const URigHierarchy& Hierarchy) const
-{
-	FTransform ReferenceViewBone;
-	if (!BodyRigSupport::TryReadBone(Hierarchy, Centering.ViewBone, ReferenceViewBone, true))
-		return;
-
-	const FVector ReferenceView = (Centering.ViewSocket * ReferenceViewBone * Params.MeshTransform).GetLocation();
-	const FVector ReferenceAnchor(Centering.Anchor, *Centering.TrackingViewHeight);
-	FTransform ReferenceMesh = Params.MeshTransform;
-	ReferenceMesh.AddToTranslation(ReferenceAnchor - ReferenceView);
-
-	auto& SupportPose = Params.ViewSupportPose.Emplace();
-	BodyRigSupport::ReadLeg(Hierarchy, ReferenceMesh, LeftFootBone, LeftCalfBone, LeftSoleBone, SupportPose.Feet[0], true);
-	BodyRigSupport::ReadLeg(Hierarchy, ReferenceMesh, RightFootBone, RightCalfBone, RightSoleBone, SupportPose.Feet[1], true);
 }
 
 void UBodyControlRig::SetLegTargets(const FLegsIKData& Legs)
@@ -247,7 +260,7 @@ void UBodyControlRig::SetLegTargets(const FLegsIKData& Legs)
 	RootTransform = Legs.RootTransform;
 }
 
-FIKParams UBodyControlRig::PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance) const
+FIKParams UBodyControlRig::PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance)
 {
 	FIKParams Params;
 	Params.MeshTransform = Mesh.GetComponentTransform();
@@ -262,8 +275,8 @@ FIKParams UBodyControlRig::PrepareLegsIKParams(const USkeletalMeshComponent& Mes
 			WorldSpace = ComponentSpace * Params.MeshTransform;
 	};
 
-	BodyRigSupport::ReadLeg(*Hierarchy, Params.MeshTransform, LeftFootBone, LeftCalfBone, LeftSoleBone, Params.LeftFoot);
-	BodyRigSupport::ReadLeg(*Hierarchy, Params.MeshTransform, RightFootBone, RightCalfBone, RightSoleBone, Params.RightFoot);
+	BodyRigSupport::ReadLeg(*Hierarchy, Mesh, Params.MeshTransform, LeftFootBone, LeftCalfBone, LeftSoleBone, LegReferences[0], Params.LeftFoot);
+	BodyRigSupport::ReadLeg(*Hierarchy, Mesh, Params.MeshTransform, RightFootBone, RightCalfBone, RightSoleBone, LegReferences[1], Params.RightFoot);
 	FTransform Root;
 	if (BodyRigSupport::TryReadBone(*Hierarchy, TEXT("root"), Root))
 		Params.AnimatedRootZ = Params.MeshTransform.TransformPosition(Root.GetLocation()).Z;

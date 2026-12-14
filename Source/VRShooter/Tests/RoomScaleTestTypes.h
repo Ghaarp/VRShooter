@@ -18,10 +18,12 @@ class UXRRecenterTestComponent : public UXRRecenterComponent
 public:
 	FXRRecenterSnapshot Snapshot;
 	bool bUseSystemBridge = false;
+	bool bTestHMDPositionTracked = false;
 	virtual FXRRecenterSnapshot GetTrackingSnapshot() const override
 	{
 		return bUseSystemBridge ? Super::GetTrackingSnapshot() : Snapshot;
 	}
+	virtual bool IsHMDPositionTracked() const override { return bTestHMDPositionTracked; }
 };
 
 UCLASS(Transient, NotBlueprintable)
@@ -62,7 +64,9 @@ public:
 	FQuat ViewRotation = FQuat::Identity;
 	bool bTrackingValid = true;
 	bool bUseMeshSocket = false;
+	bool bTestHeightCalibration = false;
 	mutable int32 TrackingReads = 0;
+	TFunction<FTransform()> SampleTrackingPose;
 
 	void ConfigureFromSavedVRPlayer(bool bUseBodyRig)
 	{
@@ -90,7 +94,7 @@ public:
 	virtual bool TryGetHMDTransform(FTransform& Transform) const override
 	{
 		++TrackingReads;
-		Transform = TrackingPose;
+		Transform = SampleTrackingPose ? SampleTrackingPose() : TrackingPose;
 		return bTrackingValid;
 	}
 
@@ -111,8 +115,11 @@ protected:
 	virtual void BeginPlay() override
 	{
 		if (GetNetMode() != NM_Standalone)
-			ConfigureFromSavedVRPlayer(false);
-		ABasicPlayer::BeginPlay();
+			ConfigureFromSavedVRPlayer(bTestHeightCalibration);
+		if (bTestHeightCalibration)
+			AVRPlayer::BeginPlay();
+		else
+			ABasicPlayer::BeginPlay();
 	}
 };
 

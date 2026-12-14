@@ -78,7 +78,7 @@ public:
 /**
  *
  */
-UCLASS()
+UCLASS(Config = Game)
 class VRSHOOTER_API AVRPlayer : public ABasicPlayer, public IVRControllable
 {
 	GENERATED_BODY()
@@ -105,6 +105,8 @@ public:
 	FVRControllableSocketTransform GetVRViewPoint() override;
 	FName GetVRViewSocketName() const { return VRViewSocketName; }
 	UVRBodyMeshComponent* GetVRBodyMesh() const;
+	// World Z after posture and collision, independent of animated head height.
+	double GetViewCeilingZ() const;
 	double GetHandPhysicsTargetZ(bool bLeft) const;
 	virtual void AddActorWorldRotation(FRotator Input) override { Super::AddActorWorldRotation(Input);};
 	virtual void AddActorWorldOffset(FVector Offset) override { Super::AddActorWorldOffset(Offset, true); };
@@ -143,6 +145,9 @@ protected:
 	mutable FTransform LastHMDTransform = FTransform(FQuat::Identity, FVector(0., 0., 170.));
 	
 	// Properties ---------------------------------------
+	UPROPERTY(Config, EditDefaultsOnly, Category = "VRSettings|Height", meta = (ClampMin = "0", Units = "cm"))
+	float StandingEyeHeightCm;
+
 	UPROPERTY(EditAnywhere, Category = "VRSettings")
 	FName VRViewSocketName = "VRViewPoint";
 
@@ -246,4 +251,22 @@ protected:
 		InteractablePointHand Hand, UStaticMeshComponent* SimulatedHand);
 
 	FTransform CalculateSimulatedHandTransform(const FPhysicsBasedHand& Hand) const;
+
+private:
+	friend class URoomScaleMovementComponent;
+	friend class UXRRecenterComponent;
+
+	void CalibrateFromTrackingHeight(float Height);
+	UFUNCTION(Server, Reliable)
+	void ServerCalibrateStandingHeight(float Height);
+	void CommitStandingHeight(float Height);
+	bool ApplyStandingScale(float Ratio, bool bPreserveCapsuleBase, bool bCheckCollision);
+
+	void ApplyCapsuleHeight(float HalfHeight, bool bPreserveBase);
+	float GetClearHalfHeight(float Target) const;
+	float GetPostureHalfHeight(float EyeHeight, double StandingEyeHeight) const;
+
+	FTransform AuthoredMeshTransform;
+	float AuthoredCapsuleRadius = 0.f;
+	float AuthoredCapsuleHalfHeight = 0.f;
 };

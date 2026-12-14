@@ -11,6 +11,7 @@ struct FLegIKGeometry
 	FVector AnkleToSole = FVector::ZeroVector;
 	double UpperLength = 0.;
 	double LowerLength = 0.;
+	double NominalTraceLength = 0.;
 };
 
 struct FFootSupportTargets
@@ -41,11 +42,6 @@ public:
 	TOptional<FLegIKGeometry> Geometry;
 };
 
-struct FViewSupportPose
-{
-	FSocketParams Feet[2];
-};
-
 USTRUCT(BlueprintType)
 struct FIKParams
 {
@@ -72,10 +68,9 @@ public:
 	UPROPERTY()
 	float BodyBalance = 0.f;
 
-	bool bConstrainViewHeight = false;
+	float Stride = 0.f;
+	bool bUseFlatBodyPolicy = false;
 	bool bResetLegInterpolation = false;
-	TOptional<double> SupportReferenceZ;
-	TOptional<FViewSupportPose> ViewSupportPose;
 	TOptional<double> AnimatedRootZ;
 
 	// Hands IK
@@ -84,6 +79,18 @@ public:
 
 	UPROPERTY()
 	FTransform RightClavicleTransform;
+};
+
+struct FPelvisTravel
+{
+	double MinZ;
+	double MaxZ;
+	double Weight;
+
+	double Constrain(double DeltaZ) const
+	{
+		return FMath::Lerp(DeltaZ, FMath::Clamp(DeltaZ, MinZ, MaxZ), Weight);
+	}
 };
 
 USTRUCT(BlueprintType)
@@ -107,9 +114,12 @@ public:
 	UPROPERTY(BlueprintReadWrite)
 	FTransform RootTransform;
 
-	double TerrainViewOffset = 0.;
 	FFootSupportTargets Support;
 	TOptional<double> GroundedReachFraction;
+	TOptional<double> ViewSupportZ;
+	TOptional<FPelvisTravel> PelvisTravel;
+	double RequestedSupportZ = 0.;
+	bool bTerrainSuspended = false;
 };
 
 USTRUCT()

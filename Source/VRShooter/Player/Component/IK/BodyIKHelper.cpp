@@ -5,7 +5,6 @@
 #include "Player/Component/IK/Interface/HandsIKCompatible.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 #include "Player/Component/Locomotion/Interface/LocomotionCompatible.h"
-#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 #include "Player/FlatScreenPlayer.h"
 #include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
 #include "Animation/UE5Skeleton/ControlRig/FullBodyCRStructs.h"
@@ -87,7 +86,6 @@ void UBodyIKHelper::BeginPlay()
 
 void UBodyIKHelper::FillPropertiesMap()
 {
-	PropertiesMap.Add(FString("MaxFootOffset"), MaxFootOffset);
 	PropertiesMap.Add(FString("MinimalFootHeight"), MinimalFootHeight);
 	PropertiesMap.Add(FString("XSize"), XSize);
 	PropertiesMap.Add(FString("YSize"), YSize);
@@ -121,6 +119,9 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 	FLegsIKData Result;
 	if (!Owner.GetInterface() || !ActorOwner)
 		return Result;
+	const float Scale = Owner->GetScaleRatio();
+	OwnerScaleRatio = FMath::IsFinite(Scale) && Scale > UE_SMALL_NUMBER ? Scale : 1.f;
+	ScaledDefaultPelvisOffset = DefaultPelvisOffset * OwnerScaleRatio * Params.Stride;
 
 	const FTransform MeshTransform = Params.MeshTransform;
 	FVector MeshLocation = MeshTransform.GetLocation();
@@ -134,10 +135,10 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 	const bool bGrounded = HasGroundSupport(Character, SupportMovement);
 	if (bGrounded)
 	{
-		const double Percent = GetDefault<UVRLocomotionSettings>()->MaximumLegIKReachPercent;
+		const double Percent = MaximumLegIKReachPercent;
 		Result.GroundedReachFraction = FMath::IsFinite(Percent) && Percent > 0. ? FMath::Min(Percent / 100., 1.) : 1.;
 	}
-	const bool bDesktop = Cast<AFlatScreenPlayer>(Character) != nullptr;
+	const bool bDesktop = Params.bUseFlatBodyPolicy || Cast<AFlatScreenPlayer>(Character) != nullptr;
 	const bool bHasDesktopPose = bDesktop && Params.AnimatedRootZ.IsSet()
 		&& Params.LeftFoot.Geometry.IsSet() && Params.RightFoot.Geometry.IsSet();
 	const bool bLocalDesktopGround = bHasDesktopPose && bGrounded && Character->IsLocallyControlled();
@@ -172,17 +173,16 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 			continue;
 		}
 
-		const auto& Geometry = bLeft ? Params.LeftFoot.Geometry : Params.RightFoot.Geometry;
-		Leg->bIsTraced = TryMakeTrace(MeshLocation, *Leg, bLeft ? -1.f : 1.f, SupportMovement,
-			bGrounded ? Geometry : TOptional<FLegIKGeometry>());
-		const double AnimatedHeight = bDesktop ? Leg->SourceTransformWorld.GetLocation().Z - MeshLocation.Z
-			: Leg->SourceTransformLocal.GetLocation().Z * OwnerScaleRatio;
+		const auto& Foot = bLeft ? Params.LeftFoot : Params.RightFoot;
+		Leg->bIsTraced = TryMakeTrace(MeshLocation, *Leg, bLeft ? -1.f : 1.f, SupportMovement, Foot);
+		const double AnimatedHeight = Leg->SourceTransformWorld.GetLocation().Z - MeshLocation.Z;
 		Leg->Offset = CalculateTracedOffset(*Leg, AnimatedHeight);
 	}
 
 #if WITH_DEV_AUTOMATION_TESTS
 	LastSweeps[0].AnimatedAnkle = MeshTransform.TransformPosition(Left.SourceTransformLocal.GetLocation());
 	LastSweeps[1].AnimatedAnkle = MeshTransform.TransformPosition(Right.SourceTransformLocal.GetLocation());
+	LastBodyBalance = Params.BodyBalance;
 	++LegSolveCount;
 #endif
 
@@ -194,7 +194,7 @@ FLegsIKData UBodyIKHelper::CalculateLegsIK(FIKParams& Params)
 		if (Floor.IsWalkableFloor() && FMath::IsNearlyEqual(Floor.HitResult.ImpactNormal.Z, 1.))
 		{
 			const double Height = Floor.HitResult.ImpactPoint.Z;
-			const double Tolerance = GetDefault<UVRLocomotionSettings>()->FootSupportSurfaceTolerance;
+			const double Tolerance = FootSupportSurfaceTolerance * OwnerScaleRatio;
 			const auto MatchesLevel = [Height, Tolerance](const FIKData& Foot)
 			{
 				return !Foot.bHasWalkableSupport || (FMath::IsNearlyEqual(Foot.SupportNormal.Z, 1.)
@@ -256,10 +256,9 @@ TOptional<double> UBodyIKHelper::UpdateSupport(const FIKParams& Params, bool bGr
 	const auto LeftTarget = bGrounded ? FindWalkableAnkle(Left, Params.LeftFoot) : TOptional<FVector>();
 	const auto RightTarget = bGrounded ? FindWalkableAnkle(Right, Params.RightFoot) : TOptional<FVector>();
 	const bool bHasSupport = LeftTarget.IsSet() || RightTarget.IsSet();
-	const auto* Settings = GetDefault<UVRLocomotionSettings>();
 	const auto* Locomotion = Cast<ILocomotionCompatible>(ActorOwner);
 	const FVector Velocity = Locomotion ? Locomotion->GetLocomotionVelocity() : ActorOwner->GetVelocity();
-	const bool bStationary = Velocity.SizeSquared2D() <= FMath::Square(Settings->FootSupportStationarySpeed);
+	const bool bStationary = Velocity.SizeSquared2D() <= FMath::Square(FootSupportStationarySpeed * OwnerScaleRatio);
 	if (DesktopGaitFloorZ.IsSet() && !bStationary)
 	{
 		PrimarySupport = PendingSupport = ESupportFoot::None;
@@ -268,8 +267,8 @@ TOptional<double> UBodyIKHelper::UpdateSupport(const FIKParams& Params, bool bGr
 	}
 
 	const double Now = GetWorld()->GetTimeSeconds();
-	const double Confirmation = Settings->FootSupportConfirmationTime;
-	const double SurfaceTolerance = Settings->FootSupportSurfaceTolerance;
+	const double Confirmation = FootSupportConfirmationTime;
+	const double SurfaceTolerance = FootSupportSurfaceTolerance * OwnerScaleRatio;
 	bool bConfirmedStand = false;
 	if (bStationary && bHasSupport)
 	{
@@ -285,7 +284,7 @@ TOptional<double> UBodyIKHelper::UpdateSupport(const FIKParams& Params, bool bGr
 	else
 		StandingSurfaces.Reset();
 
-	const double Floor = Params.SupportReferenceZ.Get(Params.MeshTransform.GetLocation().Z);
+	const double Floor = Params.MeshTransform.GetLocation().Z;
 	const double LeftLift = Left.SourceTransformWorld.GetLocation().Z - LeftTarget.Get(FVector::ZeroVector).Z;
 	const double RightLift = Right.SourceTransformWorld.GetLocation().Z - RightTarget.Get(FVector::ZeroVector).Z;
 	const double ContactBand = GetScaledProperty(TEXT("MinimalFootHeight"));
@@ -312,8 +311,6 @@ TOptional<double> UBodyIKHelper::UpdateSupport(const FIKParams& Params, bool bGr
 		Result.Support.LeftAnkle = LeftTarget;
 	if (PrimarySupport == ESupportFoot::Right || bConfirmedStand)
 		Result.Support.RightAnkle = RightTarget;
-	const auto* Character = Cast<ACharacter>(ActorOwner);
-	UpdateViewSupport(Params, Character ? Character->GetCharacterMovement() : nullptr, bStationary, Result);
 	return {};
 }
 
@@ -334,7 +331,7 @@ double UBodyIKHelper::SolveDesktopGaitSupport(const FIKParams& Params, const TOp
 	const FVector FloorNormal = Floor.HitResult.ImpactNormal;
 	if (Floor.IsWalkableFloor() && !FMath::IsNearlyEqual(FloorNormal.Z, 1.))
 	{
-		const double SurfaceTolerance = GetDefault<UVRLocomotionSettings>()->FootSupportSurfaceTolerance;
+		const double SurfaceTolerance = FootSupportSurfaceTolerance * OwnerScaleRatio;
 		const auto KeepAboveRamp = [&](FIKData& Foot, const TOptional<FVector>& Target)
 		{
 			if (Target.IsSet() && Foot.SupportNormal.Equals(FloorNormal)
@@ -347,7 +344,7 @@ double UBodyIKHelper::SolveDesktopGaitSupport(const FIKParams& Params, const TOp
 
 	const double Balance = FMath::IsFinite(Params.BodyBalance) ? FMath::Clamp(Params.BodyBalance, -1.f, 1.f) : 0.;
 	const double RightWeight = RightTarget.IsSet() ? (LeftTarget.IsSet() ? (1. + Balance) / 2. : 1.) : 0.;
-	const double PreferredRootZ = FMath::Lerp(LeftZ, RightZ, RightWeight) + DefaultPelvisOffset;
+	const double PreferredRootZ = FMath::Lerp(LeftZ, RightZ, RightWeight) + ScaledDefaultPelvisOffset;
 	Pelvis.TargetOffset = PreferredRootZ - MeshZ;
 	const double PreferredShift = PreferredRootZ - PoseRootZ;
 	const auto LeftReach = BodyRigSupport::FindPelvisReach({LeftTarget, {}, true}, Params.LeftFoot.Geometry, {});
@@ -364,82 +361,6 @@ double UBodyIKHelper::SolveDesktopGaitSupport(const FIKParams& Params, const TOp
 		Support.RightAnkle = RightTarget;
 
 	return PoseRootZ + FMath::Lerp(LeftReach.ClampToPrimary(PreferredShift), RightReach.ClampToPrimary(PreferredShift), RightWeight);
-}
-
-void UBodyIKHelper::UpdateViewSupport(const FIKParams& Params, const UCharacterMovementComponent* Movement, bool bStationary,
-	FLegsIKData& Result)
-{
-	if (!Params.bConstrainViewHeight)
-	{
-		TerrainViewOffset = 0.;
-		TargetTerrainOffset = 0.;
-		ViewStandingSurfaces.Reset();
-		PreviousSupportReferenceZ.Reset();
-		return;
-	}
-
-	const auto* Settings = GetDefault<UVRLocomotionSettings>();
-	if (Params.SupportReferenceZ.IsSet() && PreviousSupportReferenceZ.IsSet())
-	{
-		const double FloorDelta = *Params.SupportReferenceZ - *PreviousSupportReferenceZ;
-		if (FloorDelta * TerrainViewOffset > 0.)
-			TerrainViewOffset -= FMath::Sign(FloorDelta) * FMath::Min(FMath::Abs(FloorDelta), FMath::Abs(TerrainViewOffset));
-		if (FMath::Abs(FloorDelta) > Settings->FootSupportSurfaceTolerance)
-		{
-			TargetTerrainOffset = 0.;
-			ViewStandingSurfaces.Reset();
-		}
-	}
-
-	if (!Params.SupportReferenceZ.IsSet())
-		TargetTerrainOffset = 0.;
-
-	if (bStationary && Params.SupportReferenceZ.IsSet() && Params.ViewSupportPose.IsSet())
-	{
-		const auto& Feet = Params.ViewSupportPose->Feet;
-		FIKData Probes[2];
-		for (int32 Index = 0; Index < 2; ++Index)
-		{
-			Probes[Index].SourceTransformWorld = Feet[Index].FootWorldTransform;
-			TryMakeTrace(Params.MeshTransform.GetLocation(), Probes[Index], Index == 0 ? -1.f : 1.f, Movement,
-				Feet[Index].Geometry, true);
-		}
-
-		FFootSupportTargets Support;
-		Support.LeftAnkle = FindWalkableAnkle(Probes[0], Feet[0]);
-		Support.RightAnkle = FindWalkableAnkle(Probes[1], Feet[1]);
-		const double Floor = *Params.SupportReferenceZ;
-		const FVector2D Surfaces(Support.LeftAnkle.IsSet() ? Probes[0].TracedLocation.Z : TNumericLimits<double>::Max(),
-			Support.RightAnkle.IsSet() ? Probes[1].TracedLocation.Z : TNumericLimits<double>::Max());
-		const double Now = GetWorld()->GetTimeSeconds();
-		if (!ViewStandingSurfaces.IsSet() || !ViewStandingSurfaces->Equals(Surfaces, Settings->FootSupportSurfaceTolerance))
-		{
-			ViewStandingSurfaces = Surfaces;
-			ViewStandingSince = Now;
-		}
-		if (Now - ViewStandingSince >= Settings->FootSupportConfirmationTime)
-		{
-			const double LeftOffset = Surfaces.X - Floor;
-			const double RightOffset = Surfaces.Y - Floor;
-			Support.bLeftPrimary = Support.LeftAnkle.IsSet()
-				&& (!Support.RightAnkle.IsSet() || FMath::Abs(LeftOffset) <= FMath::Abs(RightOffset));
-			const double SurfaceOffset = Support.bLeftPrimary ? LeftOffset : (Support.RightAnkle.IsSet() ? RightOffset : 0.);
-			const auto Reach = BodyRigSupport::FindPelvisReach(
-				Support, Feet[0].Geometry, Feet[1].Geometry, Result.GroundedReachFraction.Get(1.));
-			TargetTerrainOffset = Reach.ClampToSupport(SurfaceOffset);
-		}
-	}
-	else
-		ViewStandingSurfaces.Reset();
-
-	PreviousSupportReferenceZ = Params.SupportReferenceZ;
-	const double Delta = GetWorld()->GetDeltaSeconds();
-	const double Step = FMath::Max(1.f, Settings->VRSupportHeightSpeed) * Delta;
-	const double Alpha = FMath::Clamp(Delta * PelvisInterpolationSpeed, 0., 1.);
-	TerrainViewOffset = bInterpolate
-		? TerrainViewOffset + FMath::Clamp((TargetTerrainOffset - TerrainViewOffset) * Alpha, -Step, Step)
-		: TargetTerrainOffset;
-	Result.TerrainViewOffset = TerrainViewOffset;
 }
 
 FQuat UBodyIKHelper::CalculateSpineIK(const FTransform& MeshTransform)
@@ -472,12 +393,23 @@ void UBodyIKHelper::SetupSocket(FIKData& IKData, FSocketParams& Params)
 }
 
 bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float FootOrientation,
-	const UCharacterMovementComponent* SupportMovement, const TOptional<FLegIKGeometry>& Geometry, bool bTerrainProbe)
+	const UCharacterMovementComponent* SupportMovement, const FSocketParams& Foot)
 {
-	FHitResult Result;
-	float HalfOffset = GetScaledProperty(FString("MaxFootOffset")) / 2;
-
-	FVector BoneLocation = IKData.SourceTransformWorld.GetLocation();
+	const FVector BoneLocation = IKData.SourceTransformWorld.GetLocation();
+#if WITH_DEV_AUTOMATION_TESTS
+	FBodyIKSweepSample& Sample = LastSweeps[&IKData == &Left ? 0 : 1];
+	Sample = {};
+#endif
+	const double TracePercent = FMath::IsFinite(MaxFootOffset) ? FMath::Clamp(MaxFootOffset, 0.f, 100.f) : 0.;
+	const double Depth = Foot.Geometry.IsSet() ? Foot.Geometry->NominalTraceLength * OwnerScaleRatio * (TracePercent / 100.) : 0.;
+	if (!FMath::IsFinite(Depth) || Depth <= UE_SMALL_NUMBER)
+	{
+		IKData.bHasWalkableSupport = false;
+		IKData.TracedLocation = BoneLocation;
+		return false;
+	}
+	const double UpperZ = MeshLocation.Z + Depth * 0.5;
+	const double LowerZ = MeshLocation.Z - Depth;
 	FRotator BoxRotationRotator = IKData.SourceTransformWorld.GetRotation().Rotator();
 
 	if (!bUseFootPitchAngle)
@@ -489,14 +421,9 @@ bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float Fo
 
 	FQuat BoxRotation = BoxRotationRotator.Quaternion();
 
-	const FVector LateralOffset = bTerrainProbe ? FVector::ZeroVector
-		: BoxRotation.GetRightVector() * GetScaledProperty(TEXT("TraceOffset")) * FootOrientation;
-	const FVector TraceStart = FVector(BoneLocation.X, BoneLocation.Y, MeshLocation.Z + HalfOffset) + LateralOffset;
-
-	// Lower contacts can become reachable by lowering the pelvis while the capsule stays on the upper surface.
-	const double DownwardReach = Geometry.IsSet()
-		? FMath::Max(double(HalfOffset), Geometry->UpperLength + Geometry->LowerLength) : HalfOffset;
-	const FVector TraceEnd = FVector(BoneLocation.X, BoneLocation.Y, MeshLocation.Z - DownwardReach) + LateralOffset;
+	const FVector LateralOffset = BoxRotation.GetRightVector() * GetScaledProperty(TEXT("TraceOffset")) * FootOrientation;
+	const FVector TraceStart = FVector(BoneLocation.X, BoneLocation.Y, UpperZ) + LateralOffset;
+	const FVector TraceEnd = FVector(BoneLocation.X, BoneLocation.Y, LowerZ) + LateralOffset;
 
 	FVector BoxSize = FVector(GetScaledProperty(FString("XSize")), GetScaledProperty(FString("YSize")), GetScaledProperty(FString("ZSize")));
 	FCollisionShape Shape = FCollisionShape::MakeBox(BoxSize);
@@ -506,17 +433,21 @@ bool UBodyIKHelper::TryMakeTrace(FVector MeshLocation, FIKData& IKData, float Fo
 
 	FCollisionResponseParams ResponseParams;
 
-	// A fixed terrain sample should resolve the surface directly below each reference ankle at a ledge.
-	const bool bHit = bTerrainProbe
-		? GetWorld()->LineTraceSingleByChannel(Result, TraceStart, TraceEnd, ECC_Visibility, Params, ResponseParams)
-		: GetWorld()->SweepSingleByChannel(Result, TraceStart, TraceEnd, BoxRotation, ECC_Visibility, Shape, Params, ResponseParams);
+	FHitResult Result;
+	bool bHit = GetWorld()->SweepSingleByChannel(Result, TraceStart, TraceEnd, BoxRotation, ECC_Visibility, Shape, Params, ResponseParams);
+	if (bHit)
+	{
+		const double SurfaceZ = Result.ImpactNormal.Z > UE_SMALL_NUMBER
+			? ProjectSupportHeight(BoneLocation + Foot.Geometry->AnkleToSole, Result.ImpactPoint, Result.ImpactNormal) : Result.ImpactPoint.Z;
+		bHit = SurfaceZ >= LowerZ - UE_KINDA_SMALL_NUMBER && SurfaceZ <= UpperZ + UE_KINDA_SMALL_NUMBER;
+	}
 	IKData.bHasWalkableSupport = bHit && SupportMovement && SupportMovement->IsWalkable(Result);
 	IKData.SupportNormal = Result.ImpactNormal;
 #if WITH_DEV_AUTOMATION_TESTS
-	FBodyIKSweepSample& Sample = bTerrainProbe ? LastTerrainProbes[FootOrientation < 0.f ? 0 : 1] : LastSweeps[&IKData == &Left ? 0 : 1];
-	Sample = { FVector::ZeroVector, BoneLocation, TraceStart, TraceEnd, bTerrainProbe ? FVector::ZeroVector : BoxSize, BoxRotation, Result };
+	Sample = { FVector::ZeroVector, BoneLocation, TraceStart, TraceEnd,
+		BoxSize, BoxRotation, bHit ? Result : FHitResult() };
 #endif
-	if (bDrawDebug && !bTerrainProbe)
+	if (bDrawDebug)
 	{
 		// Control Rig evaluates on animation workers; line batch buffers belong to the game thread.
 		auto DrawTrace = [World = TWeakObjectPtr<UWorld>(GetWorld()), TraceStart, TraceEnd, BoxRotation,
@@ -556,7 +487,7 @@ void UBodyIKHelper::CalculateTargetsNotTraced()
 	if (Right.bIsTraced)
 		Offset = Right.Offset;
 
-	Pelvis.TargetOffset = DefaultPelvisOffset + Offset;
+	Pelvis.TargetOffset = ScaledDefaultPelvisOffset + Offset;
 
 	for (FIKData* Leg : LegsIKData)
 	{
@@ -595,7 +526,7 @@ void UBodyIKHelper::CalculateTargetsTraced(float BodyBalance)
 	float AbsBodyValue = FMath::Abs(BodyBalance);
 	float HalfWay = (*MainTracedOffset + *SecondaryTracedOffset) / 2;
 	float PelvisOffsetTemp = (*MainTracedOffset * AbsBodyValue) + (HalfWay * (1.f - AbsBodyValue));
-	Pelvis.TargetOffset = DefaultPelvisOffset + PelvisOffsetTemp;
+	Pelvis.TargetOffset = ScaledDefaultPelvisOffset + PelvisOffsetTemp;
 
 	*MainLegOffsetPointer = *MainTracedOffset;
 	*SecondaryLegOffsetPointer = *SecondaryTracedOffset;
@@ -621,7 +552,7 @@ void UBodyIKHelper::InterpolateResults(const FIKParams& Params, const FLegsIKDat
 		if (GaitRootZ.IsSet())
 			TargetZ = *GaitRootZ;
 		else if (LevelFloorZ.IsSet())
-			TargetZ = *LevelFloorZ + DefaultPelvisOffset;
+			TargetZ = *LevelFloorZ + ScaledDefaultPelvisOffset;
 		else
 		{
 			const double PoseRootZ = *Params.AnimatedRootZ;
@@ -630,7 +561,7 @@ void UBodyIKHelper::InterpolateResults(const FIKParams& Params, const FLegsIKDat
 		}
 		Pelvis.Offset = InterpolateDesktopRoot(TargetZ, Delta, PelvisAlpha);
 	}
-	else if (!Params.bConstrainViewHeight && Params.AnimatedRootZ.IsSet())
+	else if (Params.AnimatedRootZ.IsSet())
 	{
 		const double PoseRootZ = *Params.AnimatedRootZ;
 		const double ReachFraction = ActorOwner->GetLocalRole() == ROLE_SimulatedProxy ? Result.GroundedReachFraction.Get(1.) : 1.;
@@ -679,9 +610,8 @@ double UBodyIKHelper::InterpolateDesktopRoot(double TargetWorldZ, double Delta, 
 	const auto* Character = CastChecked<ACharacter>(ActorOwner);
 	const auto& Floor = Character->GetCharacterMovement()->CurrentFloor;
 	const auto& Hit = Floor.HitResult;
-	const auto* Settings = GetDefault<UVRLocomotionSettings>();
 	const double Now = GetWorld()->GetTimeSeconds();
-	const double Tolerance = Settings->FootSupportSurfaceTolerance;
+	const double Tolerance = FootSupportSurfaceTolerance * OwnerScaleRatio;
 	double TerrainDeltaZ = 0.;
 	if (Floor.IsWalkableFloor() && Hit.ImpactNormal.Z > UE_SMALL_NUMBER)
 	{
@@ -693,7 +623,7 @@ double UBodyIKHelper::InterpolateDesktopRoot(double TargetWorldZ, double Delta, 
 				TerrainDeltaZ = ProjectSupportHeight(Sample, Hit.ImpactPoint, Normal)
 					- ProjectSupportHeight(PreviousDesktopFloorSample, Hit.ImpactPoint, Normal);
 			else
-				DesktopTerrainResponseUntil = Now + Settings->FootSupportConfirmationTime;
+				DesktopTerrainResponseUntil = Now + FootSupportConfirmationTime;
 		}
 		PreviousDesktopFloor = FPlane(Hit.ImpactPoint, Normal);
 		PreviousDesktopFloorSample = Sample;
@@ -707,7 +637,7 @@ double UBodyIKHelper::InterpolateDesktopRoot(double TargetWorldZ, double Delta, 
 	const double Step = (TargetWorldZ - FromWorldZ) * Alpha;
 	if (Now < DesktopTerrainResponseUntil)
 		return FromWorldZ + Step;
-	const double MaxStep = FMath::Max(1.f, Settings->DesktopSupportHeightSpeed) * Delta;
+	const double MaxStep = FMath::Max(1.f, DesktopSupportHeightSpeed) * OwnerScaleRatio * Delta;
 	return FromWorldZ + FMath::Clamp(Step, -MaxStep, MaxStep);
 }
 
@@ -724,7 +654,7 @@ void UBodyIKHelper::InterpolateDesktopFeet(const FFootSupportTargets& Support, d
 		FVector Target = Contact.Get(Animated);
 		if (bGrounded && !bHasContact && Foot.bHasWalkableSupport)
 		{
-			const double MinimumWorldZ = Pelvis.Offset + DefaultPelvisOffset + (Animated.Z - MeshZ);
+			const double MinimumWorldZ = Pelvis.Offset + ScaledDefaultPelvisOffset + (Animated.Z - MeshZ);
 			Target.Z = FMath::Max(Animated.Z + Foot.TargetOffset, MinimumWorldZ);
 			Foot.Offset = Target.Z - Animated.Z;
 		}
@@ -795,18 +725,16 @@ float UBodyIKHelper::ConvertToGlobalOffset(float Offset, FVector MeshLocation)
 
 float UBodyIKHelper::CalculateTracedOffset(const FIKData& IKData, double AnimatedHeight)
 {
+	const double ContactBand = GetScaledProperty(TEXT("MinimalFootHeight"));
+	const double MaxHeight = FMath::Max(ContactBand, double(MaximumAnimatedFootHeight) * OwnerScaleRatio);
 	return IKData.TracedLocation.Z - IKData.SourceTransformWorld.GetLocation().Z
-		+ FMath::Clamp(AnimatedHeight, GetScaledProperty(TEXT("MinimalFootHeight")), GetScaledProperty(TEXT("MaxFootOffset")));
+		+ FMath::Clamp(AnimatedHeight, ContactBand, MaxHeight);
 }
 
 float UBodyIKHelper::ClampLegOffset(float Value, float PelvisOffsetValue)
 {
-	if (Value >= (PelvisOffsetValue + DefaultPelvisOffset))
-	{
-		return Value;
-	}
-
-	return PelvisOffsetValue + DefaultPelvisOffset;
+	const float MinimumOffset = PelvisOffsetValue + ScaledDefaultPelvisOffset;
+	return Value >= MinimumOffset ? Value : MinimumOffset;
 
 }
 

@@ -6,7 +6,6 @@
 
 class UBodyControlRig;
 class UHandsControlRig;
-class UControlRig;
 
 UCLASS()
 class VRSHOOTER_API UVRBodyMeshComponent : public USkeletalMeshComponent
@@ -22,10 +21,11 @@ public:
 	void FinishSplitPose(float DeltaTime);
 	UHandsControlRig* GetHandsRig() const { return HandsRig; }
 	bool GetBodyCenteringInputs(FVector2D& Anchor, FName& ViewBone, FTransform& SocketLocal) const;
-	TOptional<double> GetTrackingViewHeight(TOptional<double>& SupportReferenceZ) const;
+	TOptional<double> CaptureTrackingViewHeight() const;
 	int32 ResolveViewSocket(FName ViewSocket, FTransform& SocketLocal) const;
 
 #if WITH_DEV_AUTOMATION_TESTS
+	TOptional<double> GetIncomingRootWorldZ() const { return IncomingRootWorldZ; }
 	uint64 GetBodyPoseFrame() const { return BodyPoseFrame; }
 	const FVector& GetUncenteredBodyViewLocation() const { return UncenteredBodyViewLocation; }
 	double GetHandTargetZ(bool bLeft) const { return HandTargetZ[bLeft ? 0 : 1]; }
@@ -39,13 +39,9 @@ protected:
 	virtual void FinalizeBoneTransform() override;
 
 private:
-	using FFrameRigBones = TArray<int32, TInlineAllocator<256>>;
-
 	void CenterBodyOnCamera();
-	void SolveBody(float DeltaTime);
+	bool SolveBody(float DeltaTime);
 	void SolveHands(float DeltaTime);
-	void EvaluatePoseRig(UControlRig& Rig, float DeltaTime, const FReferenceSkeleton& Skeleton, FFrameRigBones& RigBones);
-	void InitializePoseRig(UControlRig& Rig, USkeletalMesh& MeshAsset);
 	TOptional<FVector> GetBufferedViewLocation(FName ViewSocket) const;
 
 	/** Forward Solve takes the finished Body pose. Assigned on the VR character mesh. */
@@ -68,6 +64,7 @@ private:
 	uint64 PendingHandsFrame = MAX_uint64;
 
 #if WITH_DEV_AUTOMATION_TESTS
+	TOptional<double> IncomingRootWorldZ;
 	uint64 BodyPoseFrame = MAX_uint64;
 	FVector UncenteredBodyViewLocation = FVector::ZeroVector;
 	double HandTargetZ[2] = {};

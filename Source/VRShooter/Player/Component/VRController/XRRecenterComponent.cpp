@@ -5,6 +5,8 @@
 #include "Components/SceneComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/WorldSettings.h"
+#include "Engine/Engine.h"
+#include "IXRTrackingSystem.h"
 
 UXRRecenterComponent::UXRRecenterComponent()
 	: RenderState(MakeShared<FXRRecenterRenderState, ESPMode::ThreadSafe>())
@@ -17,6 +19,7 @@ void UXRRecenterComponent::BeginPlay()
 {
 	Super::BeginPlay();
 	AppliedSnapshot = GetTrackingSnapshot();
+	LastCalibrationChangeTime = AppliedSnapshot.CalibrationChangeTime;
 	bInitialized = AppliedSnapshot.bActive;
 	if (AVRPlayer* Player = Cast<AVRPlayer>(GetOwner()))
 	{
@@ -40,17 +43,31 @@ void UXRRecenterComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void UXRRecenterComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	if (const AVRPlayer* Player = Cast<AVRPlayer>(GetOwner()))
-		if (Player->IsLocallyControlled())
-		{
-			FTransform Pose;
-			Player->SampleHMDTransform(Pose);
-		}
+	AVRPlayer* Player = Cast<AVRPlayer>(GetOwner());
+	if (!Player || !Player->IsLocallyControlled())
+	{
+		PendingStandingHeight.Reset();
+		return;
+	}
+
+	FTransform Pose;
+	Player->SampleHMDTransform(Pose);
+	if (PendingStandingHeight.IsSet())
+	{
+		const float Height = *PendingStandingHeight;
+		PendingStandingHeight.Reset();
+		Player->CalibrateFromTrackingHeight(Height);
+	}
 }
 
 FXRRecenterSnapshot UXRRecenterComponent::GetTrackingSnapshot() const
 {
 	return XRRecenterBridge::GetSnapshot();
+}
+
+bool UXRRecenterComponent::IsHMDPositionTracked() const
+{
+	return GEngine && GEngine->XRSystem.IsValid() && GEngine->XRSystem->IsTracking(IXRTrackingSystem::HMDDeviceId);
 }
 
 void UXRRecenterComponent::ApplySpaceChange(const FTransform& NewTrackingToPrevious, FTransform& HeldPose)
@@ -66,8 +83,11 @@ void UXRRecenterComponent::ApplySpaceChange(const FTransform& NewTrackingToPrevi
 bool UXRRecenterComponent::PrepareTrackingSample(FTransform& Pose, bool bPoseValid, FTransform& HeldPose)
 {
 	const FXRRecenterSnapshot Snapshot = GetTrackingSnapshot();
+	const bool bContinuous = bInitialized && !bWaitingForTracking
+		&& Snapshot.Session == AppliedSnapshot.Session && Snapshot.Discontinuity == AppliedSnapshot.Discontinuity;
 	if (!Snapshot.bActive)
 	{
+		PendingStandingHeight.Reset();
 		if (bInitialized)
 		{
 			bWaitingForTracking = true;
@@ -86,6 +106,8 @@ bool UXRRecenterComponent::PrepareTrackingSample(FTransform& Pose, bool bPoseVal
 	{
 		if (Snapshot.Session != AppliedSnapshot.Session || Snapshot.Discontinuity != AppliedSnapshot.Discontinuity)
 		{
+			LastCalibrationChangeTime = Snapshot.CalibrationChangeTime;
+			PendingStandingHeight.Reset();
 			bWaitingForTracking = true;
 			RenderState->bSafe.Store(false);
 			HoldControllers(true);
@@ -110,6 +132,14 @@ bool UXRRecenterComponent::PrepareTrackingSample(FTransform& Pose, bool bPoseVal
 		ApplySpaceChange(FTransform(Rotation, HeldPose.GetLocation() - Rotation.RotateVector(Pose.GetLocation())), HeldPose);
 		bWaitingForTracking = false;
 		HoldControllers(false);
+	}
+	if (!bPoseValid)
+		PendingStandingHeight.Reset();
+	if (Snapshot.CalibrationChangeTime > LastCalibrationChangeTime)
+	{
+		LastCalibrationChangeTime = Snapshot.CalibrationChangeTime;
+		if (bContinuous && bPoseValid && Snapshot.DisplayTime == Snapshot.CalibrationFrameTime && IsHMDPositionTracked())
+			PendingStandingHeight = GetTrackingHeight(Pose);
 	}
 	RenderState->bSafe.Store(bPoseValid);
 	return bPoseValid;

@@ -8,6 +8,12 @@
 
 class UCharacterMovementComponent;
 
+struct FTravelSlope
+{
+	TOptional<float> Degrees;
+	uint32 ResetSerial = 0;
+};
+
 USTRUCT()
 struct FAnimLocomotionHeightValue
 {
@@ -42,6 +48,7 @@ public:
 	virtual float GetMaxWalkingSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetMaxWalkingSpeed, return 0.f;);
 	virtual float GetMaxRunningSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetMaxRunningSpeed, return 0.f;);
 	virtual float GetSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetSpeed, return 0.f;);
+	virtual FTravelSlope GetTravelSlope() const { return {}; }
 	virtual float GetVerticalSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetVerticalSpeed, return 0.f;);
 	virtual float GetForwardSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetForwardSpeed, return 0.f;);
 	virtual float GetRightSpeed() const PURE_VIRTUAL(ILocomotionAnimCompatible::GetRightSpeed, return 0.f;);

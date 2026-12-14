@@ -6,8 +6,9 @@
 
 class IXRCamera;
 class FVRRotationViewExtension;
+class UXRRecenterComponent;
 
-// The capsule anchors XY, VRViewPoint supplies height, and the HMD supplies orientation in tracking space.
+// The capsule anchors XY. Body IK aligns the tracked eye height before hand physics.
 UCLASS()
 class VRSHOOTER_API UVRViewCameraComponent : public UCameraComponent
 {
@@ -18,6 +19,8 @@ public:
 	void SetFollowVRViewPoint(bool bEnabled) { bFollowVRViewPoint = bEnabled; }
 	bool IsFollowingVRViewPoint() const { return bFollowVRViewPoint; }
 	FVector2D GetHorizontalAnchor() const;
+	void InvalidateBodyView() { BodyViewFrame = MAX_uint64; }
+	TOptional<float> CaptureBodyTrackingHeight();
 	void SetBodyViewHeight(double ViewHeight);
 	FQuat GetViewHMDOrientation() const { return ViewHMDOrientation; }
 	uint64 GetViewSpaceRevision() const { return ViewSpaceRevision; }
@@ -35,6 +38,11 @@ protected:
 
 private:
 	friend struct FVRViewCameraTestAccess;
+	bool HasCurrentBodySample(const UXRRecenterComponent& Recenter) const;
+	FVector BodyTrackingPosition = FVector::ZeroVector;
+	uint64 BodySampleFrame = MAX_uint64;
+	uint64 BodySpaceRevision = 0;
+	uint64 BodyBridgeRevision = 0;
 	bool bFollowVRViewPoint = true;
 	FQuat ViewHMDOrientation = FQuat::Identity;
 	uint64 ViewSpaceRevision = 0;

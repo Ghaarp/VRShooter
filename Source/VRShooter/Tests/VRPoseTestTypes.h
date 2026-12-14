@@ -38,3 +38,19 @@ class AVRPoseTestGameMode : public AGameModeBase
 public:
 	AVRPoseTestGameMode() { DefaultPawnClass = AVRPoseTestPlayer::StaticClass(); }
 };
+
+UCLASS(Transient, NotBlueprintable)
+class AVRHeightTestPlayer : public AVRPoseTestPlayer
+{
+	GENERATED_BODY()
+public:
+	AVRHeightTestPlayer() { bTestHeightCalibration = true; }
+};
+
+UCLASS(Transient, NotBlueprintable)
+class AVRHeightTestGameMode : public AGameModeBase
+{
+	GENERATED_BODY()
+public:
+	AVRHeightTestGameMode() { DefaultPawnClass = AVRHeightTestPlayer::StaticClass(); }
+};

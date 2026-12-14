@@ -18,7 +18,7 @@ class UInventorySlot;
 class USkeletalMeshComponent;
 class UCameraComponent;
 class ULocomotionComponent;
-class UBodyIKHelper;
+class ULegsIKComponent;
 class UHandsIKHelper;
 class UGrabManager;
 class URechargeSlot;
@@ -44,6 +44,7 @@ public:
 
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
+	virtual void TeleportSucceeded(bool bIsATest) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	int32 GetCurrentAmmo(EAmmoType Type) const { return CurrentAmmo.Get(Type); }
@@ -102,7 +103,7 @@ protected:
 	TObjectPtr<ULocomotionComponent> LocomotionComponent;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UBodyIKHelper> BodyIKHelper;
+	TObjectPtr<ULegsIKComponent> BodyIKHelper;
 
 	UPROPERTY(Category = Character, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UHandsIKHelper> HandsIKHelper;

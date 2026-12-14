@@ -2,7 +2,11 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/VRPoseTestTypes.h"
+#include "Tests/BodySupportFixture.h"
 #include "Player/FlatScreenPlayer.h"
+#include "Player/Component/IK/FlatBodyMeshComponent.h"
+#include "Player/Component/IK/LegsIKComponent.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
 #include "Components/BoxComponent.h"
 #include "Editor.h"
 #include "Engine/World.h"
@@ -24,6 +28,7 @@ struct FFlatScreenPIEState
 	double Deadline = FPlatformTime::Seconds() + 60.;
 	double StageStart = 0.;
 	FVector StartLocation;
+	bool bSawMovingRemotePelvis = false;
 };
 
 class FCheckFlatScreenPIE : public IAutomationLatentCommand
@@ -69,6 +74,9 @@ public:
 					RemotePC = It->Get();
 			if (!RemotePC || !RemotePC->GetPawn())
 				return false;
+			Test->TestTrue(TEXT("Flat client and authority use the same pawn defaults"),
+				BodySupportFixture::UsesTemplateRates(*ClientPC->GetPawn())
+				&& BodySupportFixture::UsesTemplateRates(*RemotePC->GetPawn()));
 			// Test fixture only: replace the remote default pawn with injected XR tracking.
 			// Pawn selection is covered separately; this fixture substitutes tracking only.
 			APawn* OldPawn = RemotePC->GetPawn();
@@ -97,8 +105,26 @@ public:
 		HostPC->SetControlRotation(FRotator(-15., 65., 0.));
 		if (Now - State->StageStart < 1.)
 			Host->AddMovementInput(FVector::ForwardVector);
+		AFlatScreenPlayer* RemoteFlat = nullptr;
+		for (TActorIterator<AFlatScreenPlayer> It(Client); It; ++It)
+			RemoteFlat = *It;
+		if (RemoteFlat)
+		{
+			const auto* IK = RemoteFlat->FindComponentByClass<ULegsIKComponent>();
+			const auto* Anim = Cast<ULocomotionAnimation>(RemoteFlat->GetMesh()->GetAnimInstance());
+			const auto* Offset = FindFProperty<FFloatProperty>(ULegsIKComponent::StaticClass(), TEXT("DefaultPelvisOffset"));
+			if (IK && Offset && Anim && Anim->GetStride() > 0.f)
+			{
+				const float Expected = Offset->GetPropertyValue_InContainer(IK) * RemoteFlat->GetScaleRatio() * Anim->GetStride();
+				State->bSawMovingRemotePelvis |= !FMath::IsNearlyZero(Expected)
+					&& FMath::IsNearlyEqual(IK->GetLastScaledDefaultPelvisOffset(), Expected);
+			}
+		}
 		if (Now - State->StageStart < 3. || !Observed->GetVRPoseReplicator()->HasRemotePose())
 			return false;
+		Test->TestTrue(TEXT("Mixed PIE peers retain their own pawn rates"),
+			BodySupportFixture::UsesTemplateRates(*Host) && BodySupportFixture::UsesTemplateRates(*Owner)
+			&& BodySupportFixture::UsesTemplateRates(*Observed));
 		Test->TestFalse(TEXT("Desktop observer has no XR replicator"), Host->FindComponentByClass<UVRPoseReplicatorComponent>() != nullptr);
 		Test->TestTrue(TEXT("Desktop observer receives remote HMD"), Observed->GetHMDTransform().Equals(Owner->TrackingPose, 0.2f));
 		Test->TestTrue(TEXT("Desktop observer receives remote left controller"),
@@ -106,11 +132,19 @@ public:
 		Test->TestTrue(TEXT("Desktop observer receives remote right controller"),
 			Observed->GetRightMotionController()->GetRelativeLocation().Equals(Owner->GetRightMotionController()->GetRelativeLocation(), 0.2f));
 		Test->TestTrue(TEXT("Desktop locomotion moves the capsule"), FVector::Dist2D(Host->GetActorLocation(), State->StartLocation) > 20.);
-		AFlatScreenPlayer* RemoteFlat = nullptr;
-		for (TActorIterator<AFlatScreenPlayer> It(Client); It; ++It)
-			RemoteFlat = *It;
+		const auto HasMeshBodySolve = [](const AFlatScreenPlayer& Player)
+		{
+			const auto* Mesh = Cast<UFlatBodyMeshComponent>(Player.GetMesh());
+			const auto* IK = Player.FindComponentByClass<ULegsIKComponent>();
+			return Mesh && Mesh->GetMeshBodyRig() && IK && IK->GetLegSolveCount() > 0;
+		};
+		Test->TestTrue(TEXT("The locally controlled desktop mesh solves Body IK in PIE"), HasMeshBodySolve(*Host));
 		if (Test->TestNotNull(TEXT("VR client receives desktop observer pawn"), RemoteFlat))
 		{
+			Test->TestTrue(TEXT("Simulated desktop uses saved rates"), BodySupportFixture::UsesTemplateRates(*RemoteFlat));
+			Test->TestTrue(TEXT("The simulated desktop mesh solves Body IK in PIE"),
+				RemoteFlat->GetLocalRole() == ROLE_SimulatedProxy && HasMeshBodySolve(*RemoteFlat));
+			Test->TestTrue(TEXT("The simulated desktop Body solve used its moving stride"), State->bSawMovingRemotePelvis);
 			Test->TestTrue(TEXT("Desktop movement replicates through standard CMC"), RemoteFlat->GetActorLocation().Equals(Host->GetActorLocation(), 10.));
 			Test->TestTrue(TEXT("Desktop camera-driven yaw replicates"), FMath::Abs(FMath::FindDeltaAngleDegrees(RemoteFlat->GetActorRotation().Yaw, 65.f)) < 1.f);
 		}

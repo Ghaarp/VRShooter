@@ -64,22 +64,56 @@ FVector2D UVRViewCameraComponent::GetHorizontalAnchor() const
 	return FVector2D(Player->GetCapsuleComponent()->GetComponentLocation());
 }
 
+TOptional<float> UVRViewCameraComponent::CaptureBodyTrackingHeight()
+{
+	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
+	const auto* Recenter = Player->GetXRRecenterComponent();
+	InvalidateBodyView();
+	BodySampleFrame = MAX_uint64;
+	FTransform Tracking;
+	if (!Player->SampleHMDTransform(Tracking) || !Recenter->IsHMDPositionTracked())
+		return {};
+	BodyTrackingPosition = Tracking.GetLocation();
+	BodySpaceRevision = Recenter->GetRenderState()->Revision.Load();
+	BodyBridgeRevision = Recenter->GetBridgeRevision();
+	BodySampleFrame = GFrameCounter;
+	return Recenter->GetTrackingHeight(Tracking);
+}
+
+bool UVRViewCameraComponent::HasCurrentBodySample(const UXRRecenterComponent& Recenter) const
+{
+	return BodySampleFrame == GFrameCounter && Recenter.IsTrackingSpaceCurrent(BodySpaceRevision, BodyBridgeRevision)
+		&& Recenter.IsHMDPositionTracked();
+}
+
 void UVRViewCameraComponent::SetBodyViewHeight(double ViewHeight)
 {
 	if (!bFollowVRViewPoint)
 		return;
+	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
+	if (Player->IsLocallyControlled())
+	{
+		FTransform Tracking;
+		const bool bMeshBody = Player->GetVRBodyMesh()->UsesMeshBodyRig();
+		const auto* Recenter = Player->GetXRRecenterComponent();
+		if (bMeshBody && !HasCurrentBodySample(*Recenter))
+		{
+			InvalidateBodyView();
+			return;
+		}
+		USceneComponent* Origin = Player->GetVROrigin();
+		if (bMeshBody || Player->SampleHMDTransform(Tracking))
+		{
+			const FVector Position = bMeshBody ? BodyTrackingPosition : Tracking.GetLocation();
+			const double Offset = ViewHeight - Origin->GetComponentTransform().TransformPosition(Position).Z;
+			if (!FMath::IsNearlyZero(Offset))
+				Origin->AddWorldOffset(FVector(0., 0., Offset));
+			if (bMeshBody)
+				ViewHeight = Origin->GetComponentTransform().TransformPosition(Position).Z;
+		}
+	}
 	BodyViewFrame = GFrameCounter;
 	BodyViewHeight = ViewHeight;
-
-	const auto* Player = CastChecked<AVRPlayer>(GetOwner());
-	FTransform Tracking;
-	if (Player->IsLocallyControlled() && Player->SampleHMDTransform(Tracking))
-	{
-		USceneComponent* Origin = Player->GetVROrigin();
-		const double Offset = ViewHeight - Origin->GetComponentTransform().TransformPosition(Tracking.GetLocation()).Z;
-		if (!FMath::IsNearlyZero(Offset))
-			Origin->AddWorldOffset(FVector(0., 0., Offset));
-	}
 }
 
 void UVRViewCameraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -109,6 +143,12 @@ void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 		ViewHMDOrientation = Tracking.GetRotation();
 		if (Player->IsLocallyControlled())
 		{
+			if (BodyViewFrame == GFrameCounter && Player->GetVRBodyMesh()->UsesMeshBodyRig())
+			{
+				const auto* Recenter = Player->GetXRRecenterComponent();
+				if (!bTracked || !HasCurrentBodySample(*Recenter))
+					InvalidateBodyView();
+			}
 			if (bAlignTrackingOrigin && !bSplitBodyRig && bTracked && ViewPoint.bIsSocketFound)
 			{
 				const double HeightOffset = ViewPoint.SocketTransform.GetLocation().Z
@@ -124,6 +164,8 @@ void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 	double ViewHeight = ViewPoint.bIsSocketFound ? ViewPoint.SocketTransform.GetLocation().Z : GetComponentLocation().Z;
 	if (bSplitBodyRig && BodyViewFrame == GFrameCounter)
 		ViewHeight = BodyViewHeight;
+	if (Player->IsLocallyControlled() && Player->GetVRBodyMesh()->UsesMeshBodyRig())
+		ViewHeight = FMath::Min(ViewHeight, Player->GetViewCeilingZ());
 	SetWorldLocation(FVector(GetHorizontalAnchor(), ViewHeight));
 }
 
