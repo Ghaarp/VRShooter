@@ -1,6 +1,7 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -36,6 +37,9 @@
 #include "Physics/PhysicsInterfaceCore.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Tests/AttachmentTestTypes.h"
+#include "Animation/Palms/PalmAnimator.h"
+#include "Tests/PalmPoseFixture.h"
+#include "Animation/AnimSequence.h"
 #include "Player/VRPlayer.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 #include "Player/Component/VRController/VRControllerComponent.h"
@@ -1615,6 +1619,8 @@ bool FColtPhysicalReloadTest::RunTest(const FString& Parameters)
 		MainBody->SetWorldLocation(FVector(0, 0, 200), false, nullptr, ETeleportType::TeleportPhysics);
 
 		ABasicRevolver* Colt = Scene.World->SpawnActor<ABasicRevolver>(Class, MainBody->GetComponentLocation(), FRotator::ZeroRotator);
+		// The test starts this actor directly. Release its widget resources before the next PIE map.
+		ON_SCOPE_EXIT { Colt->Destroy(); };
 		auto* Settings = FindFProperty<FStructProperty>(ABasicRevolver::StaticClass(), TEXT("RecoilSlider"))
 			->ContainerPtrToValuePtr<FRevolverSliderSettings>(Colt);
 		TestTrue(TEXT("Shipped Recoil travel is 0.6 cm"), FMath::IsNearlyEqual(Settings->Travel, 0.6f));
@@ -2501,6 +2507,87 @@ bool FPointConnectionLifecycleTest::RunTest(const FString& Parameters)
 	SecondPoint->Detach();
 	Scene.Item->DetachAll();
 	TestFalse(TEXT("Repeated detach leaves no connection"), Scene.Item->IsAttached());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalmAttachmentTest, "VRShooter.Palms.Attachment",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPalmAttachmentTest::RunTest(const FString&)
+{
+	const auto* Defaults = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"))->GetDefaultObject<AVRPlayer>();
+	auto* Body = Defaults->GetMesh()->GetSkeletalMeshAsset();
+	for (bool Left : {true,false})
+	{
+		FAttachmentWorld Scene(true);
+		auto* Template = Left ? Defaults->LeftPalmAnimator.Get() : Defaults->RightPalmAnimator.Get();
+		auto* Animator = NewObject<UPalmAnimator>(Scene.Player);
+		Animator->SetSlot(Scene.Slot);
+		Animator->PreviewHand = Template->PreviewHand;
+		Animator->FreeHand = Template->FreeHand;
+		if (!TestNotNull(TEXT("Free hand preview"), Animator->PreviewHand.Get()))
+			return false;
+		PalmFixture::Populate(Animator->FreeHand, Animator->PreviewHand, Left, false);
+		Scene.Slot->SetPointType(InteractablePointType::Hand);
+		Scene.Slot->SetPointHand(Left ? InteractablePointHand::Left : InteractablePointHand::Right);
+		Scene.Point->SetPointType(InteractablePointType::Hand);
+		auto* Socket = NewObject<UInteractionPointSocket>(Scene.Item);
+		Scene.Item->AddInstanceComponent(Socket);
+		Socket->SetupAttachment(Scene.Point);
+		Socket->SetHand(Scene.Slot->GetInteractablePointHand());
+		Socket->SetSkeletalMeshAsset(Template->PreviewHand);
+		Socket->RegisterComponent();
+		Scene.Item->DispatchBeginPlay();
+		Scene.Player->DispatchBeginPlay();
+		auto Sample = [&](float Seconds) { return Animator->Sample(Body, Seconds).Pose.Local[8]; };
+		const FQuat Free = Sample(0);
+		float Progress = 0.f;
+		TestNull(TEXT("Hover"), Scene.Point->GetPalmSocket(*Scene.Slot, Progress));
+		Scene.Slot->SetPointHand(Left ? InteractablePointHand::Right : InteractablePointHand::Left);
+		Scene.Slot->RequestInteraction(Scene.Point);
+		TestTrue(TEXT("Wrong hand rejected"), !Scene.Slot->GetRequestedInteractionPoint() && Sample(1).Equals(Free));
+		Scene.Slot->SetPointHand(Socket->GetHand());
+		Scene.Slot->SetRequestedInteractionPoint(Scene.Point, true);
+		TestTrue(TEXT("No grip data"), Sample(1).Equals(Free));
+		Scene.Slot->SetRequestedInteractionPoint(nullptr);
+		Socket->HandPose.BasePose = NewObject<UAnimSequence>();
+		Scene.Slot->SetRequestedInteractionPoint(Scene.Point, true);
+		TestTrue(TEXT("Invalid grip base"), Sample(1).Equals(Free));
+		Scene.Slot->SetRequestedInteractionPoint(nullptr);
+		PalmFixture::Populate(Socket->HandPose, Animator->PreviewHand, Left, true);
+		Scene.Slot->SetRequestedInteractionPoint(Scene.Point);
+		Scene.Slot->SetWorldLocation(FVector(12., -17., 30.));
+		Scene.Item->Tick(Scene.Item->GetAttachmentTime() * .5f);
+		TestTrue(TEXT("Selected moving socket and progress"), Scene.Point->GetPalmSocket(*Scene.Slot, Progress) == Socket && FMath::IsNearlyEqual(Progress, .5f));
+		const FQuat Mid = Sample(.01f);
+		Scene.Item->Tick(Scene.Item->GetAttachmentTime());
+		const FQuat Held = Sample(0.f);
+		TestTrue(TEXT("Remote base and continuous completion"), Free.AngularDistance(Held) > .05 && Mid.Equals(FQuat::Slerp(Free, Held, .5), .0001));
+		Scene.Slot->WeldedPoint = nullptr;
+		TestTrue(TEXT("Lost constraint starts at visible pose"), Sample(0).Equals(Held));
+		TestTrue(TEXT("Lost constraint releases"), Sample(1).Equals(Free));
+		Scene.Slot->SetRequestedInteractionPoint(nullptr);
+		Scene.Slot->SetRequestedInteractionPoint(Scene.Point);
+		Scene.Item->Tick(Scene.Item->GetAttachmentTime() * .5f);
+		TestTrue(TEXT("Moving before unsuccessful weld"), Sample(0).Equals(Mid));
+		Scene.Item->Tick(Scene.Item->GetAttachmentTime());
+		Scene.Slot->WeldedPoint = nullptr;
+		TestTrue(TEXT("No weld at handoff releases from last visible pose"), Sample(0).Equals(Mid) && Sample(1).Equals(Free));
+		Scene.Slot->SetRequestedInteractionPoint(nullptr);
+		Scene.Slot->SetRequestedInteractionPoint(Scene.Point);
+		Scene.Item->Tick(Scene.Item->GetAttachmentTime() * .5f);
+		TestTrue(TEXT("New attempt"), Sample(0).Equals(Mid));
+		Scene.Slot->SetRequestedInteractionPoint(nullptr);
+		TestTrue(TEXT("Early release starts at last value"), Sample(0).Equals(Mid));
+		const FQuat Interrupted = Sample(GetDefault<UPalmSettings>()->ReleaseSeconds * .5f);
+		TestTrue(TEXT("Half release"), Interrupted.Equals(FQuat::Slerp(Mid, Free, .5)));
+		Scene.Slot->SetRequestedInteractionPoint(Scene.Point, true);
+		TestTrue(TEXT("Instant regrab preserves release pose"), Sample(0).Equals(Interrupted));
+		TestTrue(TEXT("Instant grip duration"), Sample(GetDefault<UPalmSettings>()->InstantGripSeconds * .5f).Equals(FQuat::Slerp(Interrupted, Held, .5)));
+		TestTrue(TEXT("Held again"), Sample(1).Equals(Held));
+		Socket->DestroyComponent();
+		TestTrue(TEXT("Destroyed socket releases from held value"), Sample(0).Equals(Held) && Sample(1).Equals(Free));
+	}
 	return true;
 }
 

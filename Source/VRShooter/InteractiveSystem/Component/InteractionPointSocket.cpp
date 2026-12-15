@@ -5,9 +5,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
 
-namespace
-{
-bool GetReferenceHandFrames(const USkeletalMesh& Mesh, bool bLeft, FTransform& Wrist, FTransform& Palm)
+bool Palm::Frames(const USkeletalMesh& Mesh, bool bLeft, FTransform& Wrist, FTransform& PalmFrame)
 {
 	const FReferenceSkeleton& Skeleton = Mesh.GetRefSkeleton();
 	const int32 WristIndex = Skeleton.FindBoneIndex(bLeft ? TEXT("hand_l") : TEXT("hand_r"));
@@ -28,10 +26,48 @@ bool GetReferenceHandFrames(const USkeletalMesh& Mesh, bool bLeft, FTransform& W
 	if (FVector::CrossProduct(AlongPalm, AcrossPalm).IsNearlyZero())
 		return false;
 
-	Palm = FTransform(FRotationMatrix::MakeFromXY(AlongPalm, AcrossPalm).ToQuat(), Wrist.GetLocation());
+	PalmFrame = FTransform(FRotationMatrix::MakeFromXY(AlongPalm, AcrossPalm).ToQuat(), Wrist.GetLocation());
 	return true;
 }
+
+const UPalmPreviewPlacement* UInteractionPointSocket::GetPlacement() const
+{
+	USkeletalMesh* Mesh = GetSkeletalMeshAsset();
+	if (!IsValid(Mesh) || Mesh->IsCompiling())
+		return nullptr;
+	const auto* Placement = Cast<UPalmPreviewPlacement>(Mesh->GetAssetUserDataOfClass(UPalmPreviewPlacement::StaticClass()));
+	return Placement && Placement->Side == Hand ? Placement : nullptr;
 }
+
+FTransform UPalmPreviewPlacement::MeshToWorld(const FTransform& Socket) const
+{
+	// A rotated preview under nonuniform scale must still pivot at the authored grip.
+	FTransform Preview = MeshToSocket * Socket;
+	const FVector Pivot = MeshToSocket.InverseTransformPosition(FVector::ZeroVector);
+	Preview.SetLocation(Socket.GetLocation() - Preview.TransformVector(Pivot));
+	return Preview;
+}
+
+FTransform UInteractionPointSocket::GetPreviewTransform() const
+{
+	const auto* Placement = GetPlacement();
+	return Placement ? Placement->MeshToWorld(GetComponentTransform()) : GetComponentTransform();
+}
+
+#if WITH_EDITOR
+FMatrix UInteractionPointSocket::GetRenderMatrix() const
+{
+	return GetPreviewTransform().ToMatrixWithScale();
+}
+
+void UInteractionPointSocket::UpdateBounds()
+{
+	Super::UpdateBounds();
+	// Keep CalcBounds(Identity) in mesh space. The renderer applies the placement to local bounds.
+	if (const auto* Placement = GetPlacement())
+		Bounds = CalcBounds(Placement->MeshToWorld(GetComponentTransform()));
+}
+#endif
 
 FTransform UInteractionPointSocket::GetGripInPreviewSpace(const USkeletalMesh* PlayerMesh) const
 {
@@ -41,12 +77,14 @@ FTransform UInteractionPointSocket::GetGripInPreviewSpace(const USkeletalMesh* P
 
 	const bool bLeft = Hand == InteractablePointHand::Left;
 	FTransform PreviewWrist, PreviewPalm, PlayerWrist, PlayerPalm;
-	if (!GetReferenceHandFrames(*PreviewMesh, bLeft, PreviewWrist, PreviewPalm)
-		|| !GetReferenceHandFrames(*PlayerMesh, bLeft, PlayerWrist, PlayerPalm))
+	if (!Palm::Frames(*PreviewMesh, bLeft, PreviewWrist, PreviewPalm)
+		|| !Palm::Frames(*PlayerMesh, bLeft, PlayerWrist, PlayerPalm))
 		return FTransform::Identity;
 
 	// Keep the preview wrist position and express the player's wrist axes in the preview palm frame.
-	return PlayerWrist.GetRelativeTransform(PlayerPalm) * PreviewPalm;
+	const FTransform Grip = PlayerWrist.GetRelativeTransform(PlayerPalm) * PreviewPalm;
+	const auto* Placement = GetPlacement();
+	return Placement ? Grip * Placement->MeshToSocket : Grip;
 }
 
 void UInteractionPointSocket::BeginPlay()

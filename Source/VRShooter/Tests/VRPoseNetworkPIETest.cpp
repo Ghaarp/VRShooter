@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/VRPoseTestTypes.h"
 #include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
+#include "Player/Component/IK/LegsIKComponent.h"
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -453,8 +454,13 @@ private:
 			{
 				const double Eye = *Rig->GetBoundedViewHeight();
 				const double Socket = Peer->GetMesh()->GetSocketLocation(Peer->GetVRViewSocketName()).Z;
-				Test->TestTrue(TEXT("Local VR socket respects bounded height"), Eye <= Peer->GetViewCeilingZ() + 0.02
-					&& FMath::IsNearlyEqual(Eye, Socket, 0.02));
+				const auto* IK = Peer->FindComponentByClass<ULegsIKComponent>();
+				if (!Test->TestNotNull(TEXT("Local VR supplies view support"), IK))
+					return true;
+				const double Tracked = Peer->GetHeightValue().Height * Peer->GetVROrigin()->GetComponentScale().Z;
+				const double Expected = IK->GetLastViewSupportZ() + FMath::Min(Tracked, Peer->GetStandingEyeHeight());
+				Test->TestTrue(TEXT("Local VR socket follows calibrated tracking over its own support"),
+					FMath::IsNearlyEqual(Eye, Expected, 0.02) && FMath::IsNearlyEqual(Eye, Socket, 0.02));
 			}
 		}
 		Test->TestTrue(TEXT("Server and owner settle together"), Owner.GetActorLocation().Equals(Server.GetActorLocation(), 1.));
@@ -572,8 +578,8 @@ private:
 			&& Head.GetRotation().Equals(State->OwnerHead.GetRotation(), 0.001));
 		const double ExpectedEye = -100. + Standing * State->ExpectedRatio;
 		Test->TestEqual(TEXT("Standing eye includes the walkable floor once"), Head.GetLocation().Z, ExpectedEye, 0.2);
-		Test->TestEqual(TEXT("Owner uses the replicated standing eye clearance"),
-			Owner.GetViewCeilingZ(), CapsuleBase(Owner) + Standing * State->ExpectedRatio, 0.2);
+		Test->TestEqual(TEXT("Owner uses the accepted standing height"),
+			Owner.GetStandingEyeHeight(), Standing * State->ExpectedRatio, 0.02);
 		State->StandingHalfHeight = Capsule->GetScaledCapsuleHalfHeight();
 		Owner.TrackingPose.AddToTranslation(FVector::DownVector * 30.);
 		State->Stage = 2;

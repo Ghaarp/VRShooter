@@ -2,6 +2,12 @@
 
 #include "Misc/AutomationTest.h"
 #include "AssetCompilingManager.h"
+#include "Animation/Palms/PalmAnimInstance.h"
+#include "Tests/PalmPoseFixture.h"
+#include "Tests/AttachmentTestTypes.h"
+#include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Component/InteractionPointSocket.h"
+#include "InputAction.h"
 #include "Tests/RoomScaleTestTypes.h"
 #include "Items/ItemCube.h"
 #include "Tests/BodySupportFixture.h"
@@ -290,7 +296,8 @@ struct FRoomScaleWorld
 		if (!HasCurrentRigPose() || !IK)
 			return TNumericLimits<double>::Max();
 		const double TrackedHeight = Player->GetHeightValue().Height * Player->GetVROrigin()->GetComponentScale().Z;
-		return FMath::Min(IK->GetLastViewSupportZ() + TrackedHeight, Player->GetViewCeilingZ());
+		const double StandingHeight = Movement->GetAuthoredStandingViewHeight() * Player->GetScaleRatio();
+		return IK->GetLastViewSupportZ() + FMath::Min(TrackedHeight, StandingHeight);
 	}
 
 	FVector GetExpectedCameraLocation() const
@@ -517,7 +524,8 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 	};
 	Check(0., 0., -1., 0.);
 	Check(0., 8., -1., 0.);
-	TestTrue(TEXT("Toe-off clears the low step immediately"), FMath::IsNearlyEqual(Sample.SmoothedZ, 8., 0.1));
+	TestTrue(TEXT("Toe-off clears the low step immediately"), FMath::IsNearlyEqual(Sample.RequestedZ, 8., 0.02)
+		&& FMath::IsNearlyEqual(Sample.SmoothedZ, 8., 0.02));
 	Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Box = Step(20.);
 	Check(0., 8., -1., 0.);
@@ -603,9 +611,10 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 		Params.bResetLegInterpolation = true;
 		const auto Weighted = Check(0., 0., 0.5, 22.5);
 		const double ReleasedZ = Lower.LimitedZ;
+		const double ReachOnlyZ = 72. + 22.5 - Limit;
 		TestTrue(TEXT("A lighter foot can release even when both feet could reach from a lower pelvis"),
 			FMath::IsNearlyEqual(Weighted.RootTransform.GetLocation().Z, 22.5, 0.02)
-			&& FMath::IsNearlyEqual(ReleasedZ, 72. + 22.5 - Limit, 0.01)
+			&& FMath::IsNearlyEqual(ReleasedZ, (ReachOnlyZ + 22.5) * 0.5, 0.01)
 			&& FMath::IsNearlyEqual(Sample.LimitedZ, 30., 0.02)
 			&& Weighted.PelvisTravel.IsSet()
 			&& FMath::IsNearlyEqual(Weighted.PelvisTravel->MaxZ, Limit - 72. + 30. - 22.5, 0.02));
@@ -621,7 +630,63 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 		Params.bResetLegInterpolation = true;
 		const auto Equal = Check(0., 0., 0., 15.);
 		TestTrue(TEXT("Equal weights in motion release pelvis and view travel"),
-			FMath::IsNearlyEqual(Equal.RootTransform.GetLocation().Z, 15., 0.02) && !Equal.PelvisTravel.IsSet());
+			FMath::IsNearlyEqual(Equal.RootTransform.GetLocation().Z, 15., 0.02) && !Equal.PelvisTravel.IsSet()
+			&& FMath::IsNearlyEqual(Lower.LimitedZ, 72. + 15. - Limit, 0.01));
+		Params.bResetLegInterpolation = true;
+		Check(0., 0., std::numeric_limits<float>::quiet_NaN(), 15.);
+		TestTrue(TEXT("Invalid balance adds no early lift"), FMath::IsNearlyEqual(Lower.LimitedZ, 72. + 15. - Limit, 0.01));
+
+		// Hold a 10 cm gap between reach at the box and body support, on either side.
+		for (bool bLeft : {true, false})
+			for (FVector2D Case : {FVector2D(0.25, 1.5625), FVector2D(0.5, 5.), FVector2D(0.75, 8.4375), FVector2D(1., 10.)})
+			{
+				Prepare(Lane, 0., 0.);
+				if (!bLeft)
+					Swap(Params.LeftFoot, Params.RightFoot);
+				auto& Light = bLeft ? Params.LeftFoot : Params.RightFoot;
+				Light.Geometry->Hip.Z = 8. + Limit - 10.;
+				Params.BodyBalance = bLeft ? Case.X : -Case.X;
+				Params.bResetLegInterpolation = true;
+				const double Expected = 15. * (1. + Case.X) - 10. + Case.Y;
+				for (int32 Frame = 0; Frame < 3; ++Frame)
+				{
+					const auto Result = IK->CalculateLegsIK(Params);
+					Params.bResetLegInterpolation = false;
+					const auto& Control = bLeft ? Result.LeftFootTransform : Result.RightFootTransform;
+					const double SoleZ = Control.GetLocation().Z + Result.RootTransform.GetLocation().Z - 8.;
+					const auto& Probe = IK->GetLastSweep(bLeft);
+					TestTrue(FString::Printf(TEXT("Balance %.2f frame %d, sole %.3f expected %.3f"), Params.BodyBalance, Frame, SoleZ, Expected),
+						FMath::IsNearlyEqual(SoleZ, Expected, 0.01) && FMath::IsNearlyEqual(Probe.LimitedZ, Expected, 0.01)
+						&& Probe.SupportAnkle.IsSet() && FMath::IsNearlyZero(Probe.RequestedZ, 0.02));
+				}
+			}
+
+		Params.bResetLegInterpolation = true;
+		Check(0., 0., 0.5, 22.5);
+		Params.LeftFoot.Geometry->Hip.X += 24.;
+		const double DiagonalZ = 94.5 * (1. - Limit / FMath::Sqrt(94.5 * 94.5 + 24. * 24.));
+		const auto Diagonal = IK->CalculateLegsIK(Params);
+		TestTrue(TEXT("Reach uses the ankle XY at the box without moving the control sideways"),
+			FMath::IsNearlyEqual(Lower.LimitedZ, (DiagonalZ + 22.5) * 0.5, 0.01)
+			&& FMath::IsNearlyEqual(Diagonal.LeftFootTransform.GetLocation().X, -20., 0.01));
+		Params.LeftFoot.Geometry->Hip = Params.LeftFoot.FootWorldTransform.GetLocation() + FVector::UpVector * 45.;
+		const double PreviousZ = Lower.LimitedZ;
+		IK->CalculateLegsIK(Params);
+		TestTrue(TEXT("Regaining reach while still unloaded permits normal descent"),
+			FMath::IsNearlyEqual(Lower.LimitedZ, PreviousZ * (1. - 15. / Rate), 0.01));
+		IK->ResetLegInterpolation();
+		Params.BodyBalance = 1.f;
+		IK->CalculateLegsIK(Params);
+		TestTrue(TEXT("Reset discards old lift on a reachable box even at zero load"), FMath::IsNearlyZero(Lower.LimitedZ, 0.01));
+		Params.bResetLegInterpolation = true;
+		Check(0., 0., 1., 30.);
+		Check(0., 0., 0.5, 22.5);
+		TestTrue(TEXT("Fading release preserves a higher interpolated sole"), FMath::IsNearlyEqual(Lower.LimitedZ, 30. * (1. - 15. / Rate), 0.01));
+		const double BeforeStop = Lower.LimitedZ;
+		TGuardValue<FVector> Stop(Movement->Velocity, FVector::ZeroVector);
+		Check(0., 0., 1., 0.);
+		TestTrue(TEXT("Stopping releases the early minimum on the first frame"),
+			FMath::IsNearlyEqual(Lower.LimitedZ, BeforeStop * (1. - 15. / Rate), 0.01));
 	}
 	Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	{
@@ -793,6 +858,28 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 	}
 	AddInfo(FString::Printf(TEXT("Matched flat/VR lower-body inputs: root error %.5f, foot error %.5f cm"), MaxRootError, MaxFootError));
 	TestTrue(TEXT("Both local modes apply equivalent root and foot corrections"), MaxRootError < 0.02 && MaxFootError < 0.02);
+
+	Prepare(Lane, 0., 0.);
+	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Params.Stride = 0.f;
+	Params.BodyBalance = 0.5f;
+	Params.bResetLegInterpolation = true;
+	const auto CheckRelease = [&](ULegsIKComponent& Solver, const TCHAR* Role)
+	{
+		const auto Legs = Solver.CalculateLegsIK(Params);
+		const double SoleZ = Legs.LeftFootTransform.GetLocation().Z + Legs.RootTransform.GetLocation().Z - 8.;
+		TestTrue(FString::Printf(TEXT("%s releases the same lower sole before alignment (%.3f cm)"), Role, SoleZ),
+			FMath::IsNearlyEqual(SoleZ, 16.92, 0.02));
+	};
+	CheckRelease(*IK, TEXT("Flat"));
+	CheckRelease(*VRIK, TEXT("Local VR"));
+	Scene.Player->GetController()->UnPossess();
+	Scene.Movement->Velocity = Movement->Velocity;
+	CheckRelease(*VRIK, TEXT("Nonlocal authority"));
+	Scene.Player->SetRole(ROLE_SimulatedProxy);
+	FindFieldChecked<FByteProperty>(ACharacter::StaticClass(), TEXT("ReplicatedMovementMode"))->SetPropertyValue_InContainer(
+		Scene.Player, Scene.Movement->PackNetworkMovementMode());
+	CheckRelease(*VRIK, TEXT("Simulated proxy"));
 	return true;
 }
 
@@ -1035,17 +1122,11 @@ bool FLocalVRViewHeightTest::RunTest(const FString& Parameters)
 			const double Correction = Mesh->GetSocketLocation(TEXT("root")).Z - *Mesh->GetIncomingRootWorldZ();
 			MinimumCorrection = FMath::Min(MinimumCorrection, Correction);
 			MaximumCorrection = FMath::Max(MaximumCorrection, Correction);
-			const double Headroom = Scene.Player->GetViewCeilingZ() - Scene.Camera->GetComponentLocation().Z;
+			const double Headroom = Body->GetLastViewSupportZ() + Heights.Y - Scene.Camera->GetComponentLocation().Z;
 			bReachedCeiling |= FMath::Abs(Headroom) < 0.02;
 			bBelowCeiling |= Headroom > 0.02;
 		}
 	};
-	const auto ViewHeight = [&]
-	{
-		const auto* Capsule = Scene.Player->GetCapsuleComponent();
-		return Scene.Camera->GetComponentLocation().Z - Capsule->GetComponentLocation().Z + Capsule->GetScaledCapsuleHalfHeight();
-	};
-
 	const double StandingHeight = FMath::Lerp(Heights.X, Heights.Y, 0.85);
 	Scene.Player->TrackingPose.SetLocation(FVector(0., 0., StandingHeight));
 	double MaxSocketError = 0.;
@@ -1088,7 +1169,7 @@ bool FLocalVRViewHeightTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The VR Body solve applies a pelvis offset during locomotion"), bSawStrideOffset);
 	TestTrue(TEXT("Camera uses the current solved socket"), MaxSocketError < 0.02);
 
-	TestTrue(TEXT("Camera follows support and tracking up to the capsule ceiling"), MaxContractError < 0.02);
+	TestTrue(TEXT("Camera follows support and calibrated tracking"), MaxContractError < 0.02);
 	TestTrue(TEXT("Level gait produces no camera bob"), MaxHeight - MinHeight <= 0.1);
 	Scene.Movement->StopMovementImmediately();
 	const double CrouchingHeight = FMath::Lerp(Heights.X, Heights.Y, 0.2);
@@ -1105,27 +1186,29 @@ bool FLocalVRViewHeightTest::RunTest(const FString& Parameters)
 	Step->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	for (int32 Frame = 0; Frame < 60; ++Frame)
 		Tick();
-	TestTrue(TEXT("Support rises within the remaining capsule clearance"),
-		Scene.Camera->GetComponentLocation().Z >= BaseViewZ - 0.02 && FMath::Abs(Scene.Camera->GetComponentLocation().Z - Scene.ExpectedBodyViewZ()) < 0.02
+	TestTrue(TEXT("Support raises the crouched eye before the capsule moves"),
+		FMath::IsNearlyEqual(Scene.Camera->GetComponentLocation().Z, BaseViewZ + StepHeight, 0.02)
 		&& FMath::IsNearlyEqual(Scene.Player->GetActorLocation().Z, BeforeStep.Z, 0.1));
 
 	Step->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
 	Scene.Player->SetActorLocation(BeforeStep + FVector(0., 0., StepHeight));
 	Tick();
 	TestTrue(TEXT("Moving the capsule onto the same support avoids a second vertical step"),
-		FMath::IsNearlyEqual(Scene.Camera->GetComponentLocation().Z, Scene.ExpectedBodyViewZ(), 0.02));
+		FMath::IsNearlyEqual(Scene.Camera->GetComponentLocation().Z, BaseViewZ + StepHeight, 0.02));
 
 	Scene.Player->Jump();
 	bool bJumped = false;
-	for (int32 Frame = 0; Frame < 36; ++Frame)
+	double JumpViewError = 0.;
+	for (int32 Frame = 0; Frame < FMath::CeilToInt(2.f / Delta); ++Frame)
 	{
 		Tick();
 		bJumped |= Scene.Movement->IsFalling();
+		JumpViewError = FMath::Max(JumpViewError, FMath::Abs(Scene.Camera->GetComponentLocation().Z - Scene.ExpectedBodyViewZ()));
 	}
 	Scene.Player->StopJumping();
-	TestTrue(TEXT("The capsule actually left the support"), bJumped);
-	TestTrue(TEXT("During the jump the camera keeps the tracked height relative to the capsule"),
-		FMath::IsNearlyEqual(Scene.Camera->GetComponentLocation().Z, Scene.ExpectedBodyViewZ(), 0.02));
+	TestTrue(TEXT("The jump left the ground and landed"), bJumped && Scene.Movement->IsMovingOnGround());
+	TestTrue(TEXT("The eye follows support through jump and landing"), JumpViewError < 0.02);
+	TestEqual(TEXT("Landing restores the previous support height"), Scene.Camera->GetComponentLocation().Z, BaseViewZ + StepHeight, 0.1);
 
 	UClass* Alternative = CreatePoseOnlyAnimationClass(Mesh->GetSkeletalMeshAsset()->GetSkeleton());
 	if (!TestNotNull(TEXT("Independent Animation Blueprint"), Alternative))
@@ -1143,7 +1226,8 @@ bool FLocalVRViewHeightTest::RunTest(const FString& Parameters)
 	Scene.Player->TrackingPose.SetLocation(FVector(0., 0., UnreachableHeight));
 	for (int32 Frame = 0; Frame < 90; ++Frame)
 		Tick();
-	TestTrue(TEXT("Capsule ceiling bounds an excessive head target"), ViewHeight() < UnreachableHeight - 1.);
+	TestEqual(TEXT("Excessive tracking stops at standing height above support"),
+		Scene.Camera->GetComponentLocation().Z, Body->GetLastViewSupportZ() + Heights.Y, 0.02);
 	TestTrue(TEXT("The socket follows the bounded camera"),
 		FMath::IsNearlyEqual(Scene.Camera->GetComponentLocation().Z, Mesh->GetSocketLocation(Scene.Player->GetVRViewSocketName()).Z, 0.02));
 	const FTransform OriginBeforeGap = Scene.Player->GetVROrigin()->GetComponentTransform();
@@ -1205,11 +1289,12 @@ bool FVRBodyTrackingOriginTest::RunTest(const FString& Parameters)
 		return false;
 	const FTransform Corrected = Origin->GetComponentTransform();
 	const double EyeZ = Corrected.TransformPosition(First.GetLocation()).Z;
-	const double Ceiling = Player->GetViewCeilingZ();
+	const double Standing = Scene.Movement->GetAuthoredStandingViewHeight() * Player->GetScaleRatio();
 	const auto* Capsule = Player->GetCapsuleComponent();
-	const double Target = FMath::Min(Ceiling, First.GetLocation().Z * Corrected.GetScale3D().Z);
-	TestTrue(TEXT("Correcting the original sample reaches the bounded Body target"), FMath::IsNearlyEqual(EyeZ, Target, 0.02));
-	TestTrue(TEXT("Later positional sample would exceed the ceiling"), Corrected.TransformPosition(Later.GetLocation()).Z > Ceiling);
+	const double Target = First.GetLocation().Z * Corrected.GetScale3D().Z;
+	TestTrue(TEXT("The original sample is below standing and the next sample exceeds it"),
+		Target < Standing && Later.GetLocation().Z * Corrected.GetScale3D().Z > Standing);
+	TestEqual(TEXT("The floor at Z zero receives the original sample once"), EyeZ, Target, 0.02);
 	for (int32 Read = 0; Read < 2; ++Read)
 	{
 		const auto POV = ReadView();
@@ -1231,9 +1316,9 @@ bool FVRBodyTrackingOriginTest::RunTest(const FString& Parameters)
 	Player->SampleTrackingPose = {};
 	Player->TrackingPose = Later;
 	Tick();
-	TestTrue(TEXT("Next Body frame consumes the higher tracking position and reaches its ceiling"),
-		FMath::IsNearlyEqual(Origin->GetComponentTransform().TransformPosition(Later.GetLocation()).Z, Player->GetViewCeilingZ(), 0.02)
-		&& FMath::IsNearlyEqual(ReadView().Location.Z, Player->GetViewCeilingZ(), 0.02));
+	TestTrue(TEXT("Next Body frame limits the new sample to standing height above the floor"),
+		FMath::IsNearlyEqual(Origin->GetComponentTransform().TransformPosition(Later.GetLocation()).Z, Standing, 0.02)
+		&& FMath::IsNearlyEqual(ReadView().Location.Z, Standing, 0.02));
 
 	// A distinct published socket lets the assertions distinguish fallback from a stale solved height.
 	Player->bUseMeshSocket = false;
@@ -1271,6 +1356,119 @@ bool FVRBodyTrackingOriginTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A held HMD pose expires the solved view immediately"), FMath::IsNearlyEqual(ReadView().Location.Z, HeldSocketZ, 0.02));
 	Player->bTrackingValid = true;
 	TestTrue(TEXT("Tracking recovery alone cannot republish the expired Body result"), FMath::IsNearlyEqual(ReadView().Location.Z, HeldSocketZ, 0.02));
+	return true;
+}
+
+DEFINE_LOG_CATEGORY_STATIC(LogTerrainCamera, Warning, All);
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTerrainCameraTest, "VRShooter.Movement.RoomScale.TerrainCamera",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTerrainCameraTest::RunTest(const FString& Parameters)
+{
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	const float Delta = BodyTestDeltaSeconds();
+	const int32 Hz = FMath::RoundToInt(1.f / Delta);
+	const auto Traverse = [&](int32 Angle, int32 Step, float Input)
+	{
+		FRoomScaleWorld Animated(true, true);
+		FRoomScaleWorld Reference(true, true);
+		auto* Mesh = Reference.Player->GetVRBodyMesh();
+		UClass* FixedPose = CreatePoseOnlyAnimationClass(Mesh->GetSkeletalMeshAsset()->GetSkeleton());
+		if (!TestNotNull(TEXT("Reference pose"), FixedPose))
+			return;
+		Mesh->SetAnimInstanceClass(FixedPose);
+		const int32 Course = Step ? Step : Angle;
+		const auto* IK = Animated.Player->FindComponentByClass<ULegsIKComponent>();
+		const double EyeHeight = Animated.Player->TrackingPose.GetLocation().Z;
+		const double Slope = FMath::DegreesToRadians(double(Angle));
+		const double FloorZ = Angle ? 900. + 12. / FMath::Cos(Slope) : 0.;
+		double FilteredZ = FloorZ;
+		double MaxPlaneError = 0., MaxEyeZ = 0.;
+		double MaxPhase = 0., MaxSocket = 0., MaxTarget = 0., MaxPath = 0., MaxRise = 0., MaxDrop = 0.;
+		for (auto* Scene : {&Animated, &Reference})
+		{
+			if (Step)
+				Scene->AddBox(FVector(250., 0., Step / 2.), FVector(100., 200., Step / 2.));
+			else if (Angle)
+			{
+				const FVector Center(0., 0., 900.);
+				BodySupportFixture::AddBox(*Scene->Player, Center, FVector(2000., 300., 12.), FRotator(Angle, 0., 0.), ECC_Camera);
+				Scene->Player->SetActorLocation(Center + FVector(0., 0., 130.), false, nullptr, ETeleportType::TeleportPhysics);
+			}
+		}
+
+		double PreviousZ = 0.;
+		for (int32 Frame = -Hz; Frame < 5 * Hz; ++Frame)
+		{
+			for (auto* Scene : {&Animated, &Reference})
+			{
+				if (Frame >= 0 && Frame < 4 * Hz)
+					Scene->Player->AddMovementInput(FVector::ForwardVector * Input);
+				++GFrameCounter;
+				Scene->World->Tick(LEVELTICK_All, Delta);
+				if (Frame < 0)
+					continue;
+				FMinimalViewInfo View;
+				Scene->Camera->GetCameraView(Delta, View);
+				const FVector Socket = Scene->Player->GetVRViewPoint().SocketTransform.GetLocation();
+				MaxSocket = FMath::Max(MaxSocket, (View.Location - Socket).GetAbsMax());
+				MaxTarget = FMath::Max(MaxTarget, FMath::Abs(View.Location.Z - Scene->ExpectedBodyViewZ()));
+				MaxPath = FMath::Max(MaxPath, FVector::Dist2D(View.Location, Scene->Player->GetActorLocation()));
+				if (Scene == &Animated)
+				{
+					const FVector P = Scene->Player->GetActorLocation();
+					MaxEyeZ = FMath::Max(MaxEyeZ, View.Location.Z);
+					if (!Step)
+					{
+						// Independent reference from the known plane, without any pose or foot inputs.
+						FilteredZ = FMath::Lerp(FilteredZ, FloorZ + P.X * FMath::Tan(Slope), FMath::Min(1.f, Delta * IK->PelvisInterpolationSpeed));
+						const double Expected = FilteredZ + EyeHeight;
+						MaxPlaneError = FMath::Max(MaxPlaneError, FMath::Abs(View.Location.Z - Expected));
+					}
+					UE_LOG(LogTerrainCamera, Verbose, TEXT("TerrainView %d %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f"),
+						Course, Frame, P.X, P.Z, View.Location.Z, Scene->Player->GetViewCeilingZ(), IK->GetLastViewSupportZ(),
+						IK->GetLastBodySupportZ(), IK->GetLastBodyBalance(), IK->GetLastSweep(true).Bottom.Get(-999.),
+						IK->GetLastSweep(false).Bottom.Get(-999.), Scene->Player->GetVRBodyMesh()->GetUncenteredBodyViewLocation().Z,
+						View.Rotation.Pitch, View.Rotation.Yaw, View.Rotation.Roll);
+					if (Frame > 0)
+					{
+						MaxRise = FMath::Max(MaxRise, View.Location.Z - PreviousZ);
+						MaxDrop = FMath::Max(MaxDrop, PreviousZ - View.Location.Z);
+					}
+					PreviousZ = View.Location.Z;
+				}
+			}
+			if (Frame < 0)
+				continue;
+			MaxPath = FMath::Max(MaxPath, FVector::Dist(Animated.Player->GetActorLocation(), Reference.Player->GetActorLocation()));
+			const double RefZ = Reference.Camera->GetComponentLocation().Z;
+			if (!Step)
+				MaxPlaneError = FMath::Max(MaxPlaneError, FMath::Abs(RefZ - (FilteredZ + EyeHeight)));
+			UE_LOG(LogTerrainCamera, Verbose, TEXT("TerrainRef %d %d %.6f"), Course, Frame, RefZ);
+			MaxPhase = FMath::Max(MaxPhase, FMath::Abs(Animated.Camera->GetComponentLocation().Z - RefZ));
+		}
+		AddInfo(FString::Printf(TEXT("Slope %d, step %d, input %.1f at %d Hz, X %.2f, rise %.4f, drop %.4f, phase %.5f, socket %.5f, target %.5f, path %.5f cm"),
+			Angle, Step, Input, Hz, Animated.Player->GetActorLocation().X, MaxRise, MaxDrop, MaxPhase, MaxSocket, MaxTarget, MaxPath));
+		TestTrue(TEXT("Both views follow the same path through the course"), Animated.Player->GetActorLocation().X > 450. && MaxPath < 0.02);
+		TestTrue(TEXT("Both eyes follow bounded tracking and their sockets"), MaxSocket < 0.02 && MaxTarget < 0.02);
+		if (Step)
+		{
+			TestTrue(TEXT("The camera goes over the step and returns to floor height"),
+				FMath::IsNearlyEqual(MaxEyeZ, EyeHeight + Step, 0.1) && FMath::IsNearlyEqual(PreviousZ, EyeHeight, 0.1));
+			if (Step == 40 && Input == 1.f && (Hz == 60 || Hz == 90))
+				TestTrue(TEXT("Fast descent stays below the former capsule snap"), MaxDrop < (Hz == 60 ? 10.84 : 11.63));
+		}
+		else
+			TestTrue(TEXT("Continuous ground isolates camera height from gait"), MaxPhase <= 0.1 && MaxPlaneError <= 0.02);
+	};
+	for (float Input : {0.5f, 1.f})
+	{
+		for (int32 Angle : {0, 15, -15, 30, -30})
+			Traverse(Angle, 0, Input);
+		for (int32 Step : {20, 40})
+			Traverse(0, Step, Input);
+	}
 	return true;
 }
 
@@ -1406,7 +1604,7 @@ bool FVRViewPoseIndependenceTest::RunTest(const FString& Parameters)
 		Descent, LargestPoseDifference, LargestCapsuleDifference, LargestViewError, LargestSocketError));
 	TestTrue(TEXT("The VR pawn descends the ramp with distinct base poses"), Descent > 30. && LargestPoseDifference > 0.1);
 	TestTrue(TEXT("The physical capsule traces match on the ramp"), LargestCapsuleDifference < 0.01);
-	TestTrue(TEXT("Both ramp trajectories respect tracking and ceiling"), LargestViewError <= 0.02);
+	TestTrue(TEXT("Both ramp trajectories respect calibrated tracking and support"), LargestViewError <= 0.02);
 	TestTrue(FString::Printf(TEXT("Ramp view difference with different gait phases %.4f cm"), MatchedViewDifference),
 		MatchedViewDifference <= 0.1);
 	TestTrue(TEXT("The cameras follow their same-frame sockets on the ramp"), LargestSocketError <= 0.02);
@@ -2120,6 +2318,297 @@ namespace
 			return ContinuousInputs;
 		}
 	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalmLODTest, "VRShooter.Palms.LOD",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPalmLODTest::RunTest(const FString&)
+{
+	const auto* Defaults = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"))->GetDefaultObject<AVRPlayer>();
+	auto* Body = Defaults->GetMesh()->GetSkeletalMeshAsset();
+	const auto& Skeleton = Body->GetRefSkeleton();
+	FAnimNode_ApplyPalm Node;
+	Node.Frame.Weight = 1.f;
+	Node.Frame.Pose.Local[8] = FRotator(42., 15., 3.).Quaternion();
+	for (bool Left : {true,false})
+	{
+		FMemMark Mark(FMemStack::Get());
+		Node.bLeft = Left;
+		const auto Missing = Skeleton.FindBoneIndex(Palm::Bone(Left, 6));
+		const auto Middle = Skeleton.FindBoneIndex(Palm::Bone(Left, 8));
+		const auto Other = Skeleton.FindBoneIndex(Palm::Bone(!Left, 8));
+		TArray<FBoneIndexType> Required;
+		for (int32 I = 0; I < Skeleton.GetRawBoneNum(); ++I)
+			if (I != Missing && !Skeleton.BoneIsChildOf(I, Missing))
+				Required.Add(I);
+		FBoneContainer Bones(Required, UE::Anim::FCurveFilterSettings(), *Body);
+		Node.ResolveBones(Bones);
+		FCompactPose Pose;
+		Pose.SetBoneContainer(&Bones);
+		Pose.ResetToRefPose();
+		const auto Chain = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Middle));
+		const FTransform Incoming(FRotator(2., -14., 6.), FVector(1., 2., 3.));
+		Pose[Chain] = Incoming;
+		Node.Frame.Weight = 0.f;
+		Node.Apply(Pose);
+		TestTrue(TEXT("No palm override preserves incoming fingers"), Pose[Chain].Equals(Incoming));
+		Node.Frame.Weight = 1.f;
+		Node.Apply(Pose);
+		TestEqual(TEXT("Missing tip has no compact index"), Node.Indices[Left][6], INDEX_NONE);
+		TestTrue(TEXT("Remaining middle chain applied"), Pose[Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Middle))]
+			.GetRotation().Equals(Node.Frame.Pose.Local[8]));
+		TestTrue(TEXT("Other side unchanged"), Pose[Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Other))]
+			.GetRotation().Equals(Skeleton.GetRefBonePose()[Other].GetRotation()));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalmBodyTest, "VRShooter.Palms.Body",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPalmBodyTest::RunTest(const FString& Parameters)
+{
+	FRoomScaleWorld Scene(true);
+	if (!Scene.SetUpTrackedWrists(*this, true))
+		return false;
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	auto* Player = Scene.Player;
+	auto* Body = Player->GetVRBodyMesh();
+	auto* Defaults = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"))->GetDefaultObject<AVRPlayer>();
+	auto* PC = CastChecked<APlayerController>(Player->GetController());
+	auto* Input = NewObject<UEnhancedPlayerInput>(PC);
+	FTestInputSubsystem Subsystem;
+	Subsystem.PlayerInput = Input;
+	FModifyContextOptions Options;
+	Options.bForceImmediately = true;
+	Subsystem.AddMappingContext(LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_VR.IMC_VR")), 0, Options);
+	auto* Component = NewObject<UEnhancedInputComponent>(Player);
+	auto Tick = [&]
+	{
+		++GFrameCounter;
+		Scene.World->Tick(LEVELTICK_All, 1.f / 90.f);
+	};
+	Body->SetRelativeScale3D(FVector(1.13));
+	Body->SetRelativeRotation(FRotator(0., -62., 0.));
+	for (int32 I = 0; I < 30; ++I)
+		Tick();
+	FTransform Wrists[2];
+	for (bool Left : {true,false})
+	{
+		auto* Arm = Left ? Player->LeftPalmAnimator.Get() : Player->RightPalmAnimator.Get();
+		auto* Template = Left ? Defaults->LeftPalmAnimator.Get() : Defaults->RightPalmAnimator.Get();
+		auto* Linked = Cast<UPalmAnimInstance>(Body->GetAnimInstance()->GetLinkedAnimGraphInstanceByTag(Left ? TEXT("LeftPalm") : TEXT("RightPalm")));
+		bool Side = !Left;
+		if (!TestTrue(TEXT("Independent linked instance"), Linked && Linked->ResolvePalm(Side) == Arm && Side == Left))
+			return false;
+		TestTrue(TEXT("Unconfigured hand passes through"), Arm->Sample(Body->GetSkeletalMeshAsset(), 0.f).Weight == 0.f);
+		Wrists[Left] = Body->GetSocketTransform(Left ? TEXT("hand_l") : TEXT("hand_r"), RTS_Component);
+		Arm->PreviewHand = Template->PreviewHand;
+		Arm->FreeHand = Template->FreeHand;
+		if (!TestTrue(TEXT("Free hand configuration"), Arm->PreviewHand && Arm->FreeHand.Channels.Num() == 3))
+			return false;
+		PalmFixture::Populate(Arm->FreeHand, Arm->PreviewHand, Left, false);
+		Arm->ThumbGrabFallback = Template->ThumbGrabFallback;
+		Arm->ResetPose();
+	}
+	Body->InitAnim(true);
+	Tick();
+	for (bool Left : {true,false})
+	{
+		auto* Arm = Left ? Player->LeftPalmAnimator.Get() : Player->RightPalmAnimator.Get();
+		const FName Wrist = Left ? TEXT("hand_l") : TEXT("hand_r");
+		const auto WristWorld = Body->GetSocketTransform(Wrist, RTS_Component);
+		TestTrue(TEXT("Stationary wrist unchanged after posing"), WristWorld.Equals(Wrists[Left], .05));
+		auto* XR = Arm->PreviewHand.Get();
+		const auto& Skeleton = XR->GetRefSkeleton();
+		Palm::FRotations Authored;
+		Palm::FBinding Binding;
+		if (!TestTrue(TEXT("Temporary free hand loads"), Binding.Bind(Arm->FreeHand, XR, Left)))
+			return false;
+		Binding.Evaluate(Authored, {});
+		FTransform XRHand, XRPalm, MannyHand, MannyPalm;
+		Palm::Frames(*XR, Left, XRHand, XRPalm);
+		Palm::Frames(*Body->GetSkeletalMeshAsset(), Left, MannyHand, MannyPalm);
+		FTransform Joint;
+		double MaxDistance = 0.;
+		const auto Sample = Arm->Sample(Body->GetSkeletalMeshAsset(), 0.f);
+		double MaxAngle = 0.;
+		for (int32 I = 0; I < Palm::BoneCount; ++I)
+		{
+			const FName Name = Palm::Bone(Left, I);
+			const int32 Index = Skeleton.FindBoneIndex(Name);
+			const FTransform Parent = !I || Palm::Finger(I - 1) != Palm::Finger(I) ? XRHand : Joint;
+			FTransform Local = Skeleton.GetRefBonePose()[Index];
+			Local.SetRotation(Authored.Local[I]);
+			Joint = Local * Parent;
+			const FTransform Relative = Body->GetSocketTransform(Name, RTS_Component).GetRelativeTransform(WristWorld);
+			const auto Expected = Joint.GetRelativeTransform(XRPalm);
+			const auto Actual = Relative * MannyHand.GetRelativeTransform(MannyPalm);
+			const auto Final = Body->GetSocketTransform(Name, RTS_Component)
+				.GetRelativeTransform(Body->GetSocketTransform(Body->GetParentBone(Name), RTS_Component));
+			const double Angle = FMath::RadiansToDegrees(Final.GetRotation().AngularDistance(Sample.Pose.Local[I]));
+			MaxAngle = FMath::Max(MaxAngle, Angle);
+			MaxDistance = FMath::Max(MaxDistance, FVector::Distance(Expected.GetLocation(), Actual.GetLocation()));
+		}
+		TestTrue(FString::Printf(TEXT("%s after Hands IK, max palm-space error %.5f cm"), *Wrist.ToString(), MaxDistance), MaxDistance < .02);
+		TestTrue(FString::Printf(TEXT("%s max local error %.5f degrees"), *Wrist.ToString(), MaxAngle), MaxAngle < .05);
+	}
+
+	auto* Left = Player->LeftPalmAnimator.Get();
+	auto* Right = Player->RightPalmAnimator.Get();
+	PC->PlayerInput = Input;
+	const auto& Index = Left->FreeHand.Channels[2];
+	const auto* Settings = GetDefault<UPalmSettings>();
+	const auto Send = [&](float P, bool bTouch)
+	{
+		Input->InjectInputForAction(Index.InputAction, FInputActionValue(P));
+		Input->InjectInputForAction(Index.TouchAction, FInputActionValue(bTouch));
+		Input->ProcessInputStack({Component}, .1f, false);
+		return Left->Sample(Body->GetSkeletalMeshAsset(), Settings->ApproachSeconds + Settings->WithdrawSeconds).Pose.Local[4];
+	};
+	const FQuat Rest = Send(0, false);
+	const FQuat Contact = Send(0, true);
+	TestTrue(TEXT("Contact without pressure"), Rest.AngularDistance(Contact) > .01);
+	const FQuat Half = Send(.5f, false);
+	const FQuat Full = Send(1, true);
+	TestTrue(TEXT("Full-range pressure"), Half.AngularDistance(FQuat::Slerp(Contact, Full, .5)) < .001);
+	TestTrue(TEXT("Sensor release during squeeze"), Send(.05f, false).AngularDistance(Rest) > .01);
+	TestTrue(TEXT("Pressure release"), Send(0, true).Equals(Contact));
+	Input->ProcessInputStack({Component}, .1f, false);
+	TestTrue(TEXT("Canceled input"), Left->Sample(Body->GetSkeletalMeshAsset(), 1.f).Pose.Local[4].Equals(Rest));
+	PC->SetActorTickEnabled(false);
+	auto* ItemClass = LoadClass<AInteractableActor>(nullptr, TEXT("/Game/Items/Weapons/Colt/BP_SemiAutoRevoler.BP_SemiAutoRevoler_C"));
+	auto* Item = Scene.World->SpawnActor<AInteractableActor>(ItemClass, FVector(100., 0., 120.), FRotator(12., -31., 44.));
+	if (!TestNotNull(TEXT("Example spawns"), Item))
+		return false;
+	if (!Item->HasActorBegunPlay())
+		Item->DispatchBeginPlay();
+	for (bool IsLeft : {true,false})
+	{
+		const auto Side = IsLeft ? InteractablePointHand::Left : InteractablePointHand::Right;
+		auto* Arm = IsLeft ? Left : Right;
+		auto* Field = FindFProperty<FObjectPropertyBase>(ItemClass, IsLeft ? TEXT("GripHandleLeft") : TEXT("GripHandleRight"));
+		auto* Socket = Field ? Cast<UInteractionPointSocket>(Field->GetObjectPropertyValue_InContainer(Item)) : nullptr;
+		if (!TestNotNull(TEXT("Selected authored socket"), Socket)
+			|| !TestTrue(TEXT("Selected side"), Socket->GetHand() == Side)
+			|| !TestNotNull(TEXT("Selected point"), Socket->GetParent()))
+			return false;
+		auto* Slot = NewObject<UAttachmentTestSlot>(Player);
+		Player->AddInstanceComponent(Slot);
+		Slot->SetupAttachment(Player->GetRootComponent());
+		Slot->SetPointType(InteractablePointType::Hand);
+		Slot->SetPointHand(Side);
+		Slot->RegisterComponent();
+		Arm->SetSlot(Slot);
+		if (!TestTrue(TEXT("Index channel configured"), Socket->HandPose.Channels.Num() == 1 && Socket->GetSkeletalMeshAsset() == Arm->PreviewHand))
+			return false;
+		PalmFixture::Populate(Socket->HandPose, Arm->PreviewHand, IsLeft, true);
+		const auto Channel = Socket->HandPose.Channels[0];
+		auto* Mesh = Body->GetSkeletalMeshAsset();
+		auto Feed = [&](float P, bool bTouch)
+		{
+			Input->InjectInputForAction(Channel.InputAction, FInputActionValue(P));
+			Input->InjectInputForAction(Channel.TouchAction, FInputActionValue(bTouch));
+			Input->ProcessInputStack({Component}, .1f, false);
+			Arm->Sample(Mesh, 1.f);
+			Tick();
+		};
+		{
+			TGuardValue<TObjectPtr<UAnimSequence>> EmptyFree(Arm->FreeHand.BasePose, nullptr);
+			TGuardValue<TObjectPtr<UAnimSequence>> EmptyGrip(Socket->HandPose.BasePose, nullptr);
+			Arm->ResetPose();
+			Feed(1, true);
+			TestEqual(TEXT("No free base during input"), Arm->Sample(Mesh, 0).Weight, 0.f);
+			Slot->SetRequestedInteractionPoint(Socket->GetParent(), true);
+			Feed(1, true);
+			TestEqual(TEXT("No base while held"), Arm->Sample(Mesh, 0).Weight, 0.f);
+			Slot->SetRequestedInteractionPoint(nullptr);
+			Feed(1, true);
+			TestEqual(TEXT("No base after release"), Arm->Sample(Mesh, 0).Weight, 0.f);
+		}
+		Arm->ResetPose();
+		Feed(0, false);
+		const auto Free = Arm->Sample(Mesh, 0).Pose;
+		Input->InputKey(FInputKeyEventArgs::CreateSimulated(IsLeft ? EKeys::OculusTouch_Left_Grip_Axis : EKeys::OculusTouch_Right_Grip_Axis, IE_Axis, .5f));
+		Input->ProcessInputStack({Component}, .1f, false);
+		const auto Squeeze = Arm->Sample(Mesh, 1.f).Pose;
+		TestTrue(TEXT("Analog grab and thumb fallback without an XR profile"), Squeeze.Local[8].AngularDistance(Free.Local[8]) > .01
+			&& Squeeze.Local[0].AngularDistance(Free.Local[0]) > .01);
+		auto* XR = Arm->PreviewHand.Get();
+		TestTrue(TEXT("Mesh switch refreshes the basis"), Arm->Sample(XR, 1.f).Weight == 1.f && Arm->Sample(Mesh, 1.f).Pose.Local[8].Equals(Squeeze.Local[8]));
+		Input->InputKey(FInputKeyEventArgs::CreateSimulated(IsLeft ? EKeys::OculusTouch_Left_Trigger_Axis : EKeys::OculusTouch_Right_Trigger_Axis, IE_Axis, .05f));
+		Input->ProcessInputStack({Component}, .1f, false);
+		TestTrue(TEXT("Mapped trigger below gameplay threshold"), FMath::IsNearlyEqual(UPalmAnimator::ReadPressure(Input, Channel.InputAction), .05f, .001f));
+		Input->InputKey(FInputKeyEventArgs::CreateSimulated(IsLeft ? EKeys::OculusTouch_Left_Trigger_Axis : EKeys::OculusTouch_Right_Trigger_Axis, IE_Axis, 0.f));
+		Slot->SetRequestedInteractionPoint(Socket->GetParent(), true);
+		Feed(0, false);
+		const auto Grip = Arm->Sample(Mesh, 0).Pose;
+		TestTrue(TEXT("Held base differs from free"), Grip.Local[8].AngularDistance(Free.Local[8]) > .05);
+		Palm::FSet Expected;
+		Expected.Bind(Socket->HandPose, Socket->GetSkeletalMeshAsset(), Mesh, IsLeft);
+		if (!TestTrue(TEXT("Exactly one usable held channel"), Expected.Signals.Num() == 1))
+			return false;
+		for (float P : {0.f, .5f, 1.f})
+		{
+			Feed(P, true);
+			Expected.Signals[0] = {P, 1.f};
+			const auto Target = Expected.Sample(true);
+			double Error = 0.;
+			for (int32 I = 0; I < Palm::BoneCount; ++I)
+			{
+				const FName Bone = Palm::Bone(IsLeft, I);
+				const FQuat Actual = Body->GetSocketTransform(Bone, RTS_Component)
+					.GetRelativeTransform(Body->GetSocketTransform(Body->GetParentBone(Bone), RTS_Component)).GetRotation();
+				const auto& Goal = Palm::Finger(I) == 2 ? Target.Pose.Local[I] : Grip.Local[I];
+				Error = FMath::Max(Error, Actual.AngularDistance(Goal));
+			}
+			TestTrue(FString::Printf(TEXT("Held %s at %.2f after physics. Max error %.4f degrees"),
+				*Socket->GetName(), P, FMath::RadiansToDegrees(Error)), Error < .001);
+		}
+		Slot->SetRequestedInteractionPoint(nullptr);
+		Feed(0, false);
+		TestTrue(TEXT("Release targets live Grab"), Arm->Sample(Mesh, 0).Pose.Local[8].Equals(Squeeze.Local[8]));
+		Input->InputKey(FInputKeyEventArgs::CreateSimulated(IsLeft ? EKeys::OculusTouch_Left_Grip_Axis : EKeys::OculusTouch_Right_Grip_Axis, IE_Axis, 0.f));
+		Feed(0, false);
+		TestTrue(TEXT("Hand returns to free"), Arm->Sample(Mesh, 0).Pose.Local[8].Equals(Free.Local[8]));
+		const auto Channels = Socket->HandPose.Channels;
+		Socket->HandPose.Channels.Reset();
+		Slot->SetRequestedInteractionPoint(Socket->GetParent(), true);
+		Input->InjectInputForAction(Channels[0].InputAction, FInputActionValue(1.f));
+		Input->ProcessInputStack({Component}, .1f, false);
+		TestTrue(TEXT("Base-only grip ignores pressure"), Arm->Sample(Mesh, 1.f).Pose.Local[4].Equals(Grip.Local[4]));
+		Slot->SetRequestedInteractionPoint(nullptr);
+		Socket->HandPose.Channels = Channels;
+		Feed(0, false);
+	}
+	Item->Destroy();
+	const auto Replay = [&]
+	{
+		const double Start = FPlatformTime::Seconds();
+		for (int32 Frame = 0; Frame < 90; ++Frame)
+		{
+			Player->GetLeftMotionController()->SetRelativeLocation(FVector(25., -24., 135. + 8. * FMath::Sin(0.13 * Frame)));
+			Tick();
+		}
+		return (FPlatformTime::Seconds() - Start) * 1.e6 / 90.;
+	};
+	Replay();
+	double WithPoses = 0., WithoutPoses = 0.;
+	for (int32 Run = 0; Run < 3; ++Run)
+	{
+		WithPoses += Replay();
+		TGuardValue<TObjectPtr<UPalmAnimator>> DisableLeft(Player->LeftPalmAnimator, nullptr);
+		TGuardValue<TObjectPtr<UPalmAnimator>> DisableRight(Player->RightPalmAnimator, nullptr);
+		WithoutPoses += Replay();
+	}
+	AddInfo(FString::Printf(TEXT("PALM whole-world replay, enabled %.1f us/frame, disabled %.1f us/frame"), WithPoses / 3., WithoutPoses / 3.));
+	Send(1, true);
+	PC->UnPossess();
+	TestTrue(TEXT("Control lost clears input"), Left->Sample(Body->GetSkeletalMeshAsset(), 1.f).Pose.Local[4].Equals(Rest));
+	TestTrue(TEXT("Right independent"), Right->Sample(Body->GetSkeletalMeshAsset(), 1.f).Weight == 1.f);
+	PC->PlayerInput = nullptr;
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLocomotionGaitTest, "VRShooter.Player.Locomotion.Gait",
@@ -3668,37 +4157,38 @@ bool FLegViewClearanceTest::RunTest(const FString& Parameters)
 		auto* Player = Scene.Player;
 		auto* Capsule = Player->GetCapsuleComponent();
 		const double StandingEye = Player->TrackingPose.GetLocation().Z;
-		const double Gap = 2. * Capsule->GetScaledCapsuleHalfHeight() - StandingEye;
 		const auto Advance = [&](int32 Frames)
 		{
 			for (int32 Index = 0; Index < Frames; ++Index)
 			{
 				++GFrameCounter;
 				Scene.World->Tick(LEVELTICK_All, 1.f / Hz);
-				const double Top = Capsule->GetComponentLocation().Z + Capsule->GetScaledCapsuleHalfHeight();
 				const FVector Eye = Scene.Camera->GetComponentLocation();
-				if (!TestTrue(TEXT("Eye stays inside the calibrated capsule"), Eye.Z <= Top - Gap + 0.02)
-					|| !TestTrue(TEXT("Final socket agrees in XYZ"), Eye.Equals(Player->GetVRViewPoint().SocketTransform.GetLocation(), 0.02)))
+				if (!TestTrue(TEXT("Final socket agrees in XYZ"), Scene.HasCurrentRigPose()
+					&& Eye.Equals(Player->GetVRViewPoint().SocketTransform.GetLocation(), 0.02)))
 					return false;
 			}
 			return true;
 		};
 		if (!Advance(Hz))
 			return false;
-		const double StandingLimit = Player->GetViewCeilingZ();
+		const double StandingHalf = Capsule->GetScaledCapsuleHalfHeight();
+		const double StandingTop = Capsule->GetComponentLocation().Z + StandingHalf;
 		Player->TrackingPose.AddToTranslation(FVector::DownVector * 30.);
 		if (!Advance(Hz / 2))
 			return false;
-		TestEqual(TEXT("Thirty cm crouch lowers ceiling"), Player->GetViewCeilingZ(), StandingLimit - 30., 0.05);
-		AActor* Beam = Scene.AddBox(FVector(0., 0., StandingLimit + Gap - 10.), FVector(60., 60., 2.));
+		TestEqual(TEXT("Crouching follows the HMD"), Scene.Camera->GetComponentLocation().Z, StandingEye - 30., 0.02);
+		AActor* Beam = Scene.AddBox(FVector(0., 0., StandingTop - 10.), FVector(60., 60., 2.));
 		Player->TrackingPose.SetLocation(FVector::UpVector * (StandingEye + 20.));
 		if (!Advance(Hz / 2))
 			return false;
-		TestEqual(TEXT("Blocked expansion holds a raised HMD below standing"), Scene.Camera->GetComponentLocation().Z, StandingLimit - 12., 0.2);
+		TestEqual(TEXT("Beam blocks the last 12 cm of capsule growth"), double(Capsule->GetScaledCapsuleHalfHeight()), StandingHalf - 6., 0.2);
+		TestEqual(TEXT("Eye follows accepted height even under a beam"), Scene.Camera->GetComponentLocation().Z, StandingEye, 0.02);
 		Beam->Destroy();
 		if (!Advance(Hz / 2))
 			return false;
-		TestEqual(TEXT("Free standing ceiling is restored"), Scene.Camera->GetComponentLocation().Z, StandingLimit, 0.05);
+		TestEqual(TEXT("Removing the beam restores full capsule height"), double(Capsule->GetScaledCapsuleHalfHeight()), StandingHalf, 0.05);
+		TestEqual(TEXT("Capsule expansion leaves the eye in place"), Scene.Camera->GetComponentLocation().Z, StandingEye, 0.02);
 
 		// Isolate support from capsule motion at a nonzero world elevation.
 		Player->TrackingPose.SetLocation(FVector::UpVector * StandingEye);
@@ -3717,13 +4207,46 @@ bool FLegViewClearanceTest::RunTest(const FString& Parameters)
 				FRotator::ZeroRotator, ECC_Pawn);
 			if (!Advance(Hz))
 				return false;
-			TestEqual(TEXT("Only available clearance is used"), Scene.Camera->GetComponentLocation().Z - Before, Clearance, 0.1);
+			const double Rise = Scene.Camera->GetComponentLocation().Z - Before;
+			AddInfo(FString::Printf(TEXT("%d Hz, former clearance %.0f cm, support rise 8 cm, eye rise %.4f cm"), Hz, Clearance, Rise));
+			TestEqual(TEXT("Support raises the eye before capsule travel"), Rise, 8., 0.1);
 			Player->SetActorLocation(FVector(0., 0., Base + 8.));
 			if (!Advance(Hz))
 				return false;
 			TestEqual(TEXT("The total eye rise stays at eight cm"), Scene.Camera->GetComponentLocation().Z - Before, 8., 0.1);
 			Step->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		}
+
+		Player->SetActorLocation(FVector(0., 0., Ground + StandingHalf));
+		if (!Advance(Hz))
+			return false;
+		for (double Height : {144., 173.9, 174., 174.1, 194.})
+		{
+			Player->TrackingPose.SetLocation(FVector::UpVector * Height);
+			if (!Advance(1))
+				return false;
+			TestEqual(TEXT("Tracking is limited above the elevated floor on the same frame"),
+				Scene.Camera->GetComponentLocation().Z, Ground + FMath::Min(Height, 174.), 0.02);
+		}
+
+		auto* Recenter = CastChecked<UXRRecenterTestComponent>(Player->GetXRRecenterComponent());
+		FXRRecenterTimeline Timeline;
+		Timeline.Reset(true);
+		Timeline.Advance(100, XR_REFERENCE_SPACE_TYPE_STAGE, FTransform::Identity);
+		Recenter->Snapshot = Timeline.GetSnapshot();
+		Player->TrackingPose.SetLocation(FVector::UpVector * 160.);
+		if (!Advance(1))
+			return false;
+		Timeline.Enqueue(200, XR_REFERENCE_SPACE_TYPE_LOCAL, FTransform::Identity, true);
+		Timeline.Advance(200, XR_REFERENCE_SPACE_TYPE_STAGE, FTransform::Identity);
+		Recenter->Snapshot = Timeline.GetSnapshot();
+		if (!Advance(1))
+			return false;
+		Player->TrackingPose.SetLocation(FVector::UpVector * 194.);
+		if (!Advance(1))
+			return false;
+		TestEqual(TEXT("Accepted recenter replaces the standing limit immediately"),
+			Scene.Camera->GetComponentLocation().Z, Ground + 160., 0.02);
 	}
 	return true;
 }

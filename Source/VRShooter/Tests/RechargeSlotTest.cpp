@@ -260,6 +260,19 @@ void SetEjectorTravel(USkeletalMeshComponent& Mesh, double WorldTravel)
 	Mesh.GetBodyInstance(TEXT("Ejector"))->SetBodyTransform(Pose, ETeleportType::TeleportPhysics);
 }
 
+void SetColtTilt(ABasicRevolver& Colt, double Degrees)
+{
+	const auto* Slot = FindObjectFast<UColtChamber>(&Colt, TEXT("Chamber02"));
+	const FQuat Rotation = FRotator(Degrees, 32., 75.).Quaternion() * Slot->GetComponentQuat().Inverse();
+	Colt.SetActorRotation(Rotation * Colt.GetActorQuat(), ETeleportType::TeleportPhysics);
+}
+
+double SlideDistance(const UColtChamber& Slot, const AColtCartridge& Item)
+{
+	const auto* Mesh = Item.FindComponentByClass<UStaticMeshComponent>();
+	return -Slot.GetComponentTransform().InverseTransformPosition(Mesh->GetComponentLocation()).X;
+}
+
 struct FRechargeWorld
 {
 	UWorld* World;
@@ -282,6 +295,7 @@ struct FRechargeWorld
 
 	~FRechargeWorld()
 	{
+		World->EndPlay(EEndPlayReason::Quit);
 		World->DestroyWorld(false);
 		GEngine->DestroyWorldContext(World);
 	}
@@ -294,6 +308,178 @@ struct FRechargeWorld
 		return World->SpawnActor<T>(Class, FVector(450., 0., 100.), FRotator::ZeroRotator, Spawn);
 	}
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtTiltReleaseTest, "VRShooter.Interaction.Firearm.ColtTiltReleaseLocal",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FColtTiltReleaseTest::RunTest(const FString& Parameters)
+{
+	UClass* Class = ColtLoadingClass();
+	if (!TestNotNull(TEXT("Saved Colt Blueprint"), Class))
+		return false;
+	for (const float Scale : {1.f, 1.5f})
+	{
+		FRechargeWorld Scene;
+		auto& Player = *Scene.Player;
+		FindFProperty<FFloatProperty>(ABasicPlayer::StaticClass(), TEXT("PlayerScaleRatio"))->SetPropertyValue_InContainer(&Player, Scale);
+		auto* Colt = Scene.Spawn<ABasicRevolver>(Class);
+		if (!TestNotNull(TEXT("Colt spawned"), Colt))
+			return false;
+		auto* Start = FindFProperty<FFloatProperty>(Class, TEXT("SlideStartAngle"));
+		auto* Slow = FindFProperty<FFloatProperty>(Class, TEXT("SlideTimeAtThreshold"));
+		auto* Fast = FindFProperty<FFloatProperty>(Class, TEXT("SlideTimeAtVertical"));
+		if (!TestTrue(TEXT("Saved slide defaults"), Start
+			&& Slow
+			&& Fast
+			&& Start->GetPropertyValue_InContainer(Colt) == 60.f
+			&& Slow->GetPropertyValue_InContainer(Colt) == .35f
+			&& Fast->GetPropertyValue_InContainer(Colt) == .15f))
+			return false;
+		auto* Mesh = CastChecked<USkeletalMeshComponent>(Colt->GetRootComponent());
+		auto* LiveSlot = FindObjectFast<UColtChamber>(Colt, TEXT("Chamber02"));
+		auto* SpentSlot = FindObjectFast<UColtChamber>(Colt, TEXT("Chamber04"));
+		auto* Live = LoadTestChamber(*Colt, TEXT("Chamber02"));
+		auto* Spent = LoadTestChamber(*Colt, TEXT("Chamber04"));
+		if (!TestTrue(TEXT("Mixed load ready"), Live && Spent && Colt->GetSpentCasingMesh()))
+			return false;
+		Spent->MarkSpent();
+		GripInstant(*Player.RightHand, *Colt);
+		auto* Crane = Mesh->GetBodyInstance(TEXT("Crane"));
+		auto Pose = [&](double Tilt, double Opening, float Seconds)
+		{
+			SetColtTilt(*Colt, Tilt);
+			FTransform Swing = SliderHomeWorld(*Mesh, TEXT("CraneClosed"));
+			Swing.ConcatenateRotation(FQuat(Swing.GetUnitAxis(EAxis::X), -FMath::DegreesToRadians(Opening)));
+			Crane->SetBodyTransform(Swing, ETeleportType::TeleportPhysics);
+			Colt->Tick(Seconds);
+		};
+		auto Seated = [&]()
+		{
+			return LiveSlot->GetSeatedCartridge() == Live && SpentSlot->GetSeatedCartridge() == Spent
+				&& FMath::IsNearlyZero(SlideDistance(*LiveSlot, *Live), .001)
+				&& FMath::IsNearlyZero(SlideDistance(*SpentSlot, *Spent), .001)
+				&& !CountCasings(*Scene.World);
+		};
+		Pose(90., 0., .4f);
+		TestTrue(TEXT("No release when latched"), Seated());
+		Player.RightHand->ReloadAction();
+		Colt->Tick(.2f);
+		Pose(90., 30., .4f);
+		TestTrue(TEXT("Unlock alone is insufficient"), Colt->IsCylinderOpen() && !Colt->AreChambersExposed() && Seated());
+		for (double Tilt : {-90., 0., 59.99, 60.})
+		{
+			Pose(Tilt, 90., .4f);
+			if (!TestTrue(FString::Printf(TEXT("Exposed and retained at %.2f"), Tilt), Colt->AreChambersExposed() && Seated()))
+				return false;
+		}
+		Pose(60.01, 90., .02f);
+		TestTrue(TEXT("Just above the threshold starts a slide"), SlideDistance(*LiveSlot, *Live) > 0.);
+		Pose(60.01, 30., .4f);
+		TestTrue(TEXT("Losing access cancels before the latch closes"), Colt->IsCylinderOpen() && Seated());
+		Start->SetPropertyValue_InContainer(Colt, 90.f);
+		Pose(90., 90., .4f);
+		TestTrue(TEXT("A vertical threshold disables automatic release"), Seated());
+		Start->SetPropertyValue_InContainer(Colt, 80.f);
+		Pose(75., 90., .4f);
+		TestTrue(TEXT("Custom threshold applies"), Seated());
+		Start->SetPropertyValue_InContainer(Colt, 60.f);
+		Fast->SetPropertyValue_InContainer(Colt, .5f);
+		Pose(90., 90., .6f);
+		TestTrue(TEXT("Inverted timing disables automatic release"), Seated());
+		Fast->SetPropertyValue_InContainer(Colt, .15f);
+		const auto* CasingClass = FindFProperty<FClassProperty>(Class, TEXT("SpentCasingClass"));
+		auto* SavedClass = CasingClass->GetObjectPropertyValue_InContainer(Colt);
+		CasingClass->SetObjectPropertyValue_InContainer(Colt, nullptr);
+		Pose(90., 90., .2f);
+		TestTrue(TEXT("Missing casing preserves the entire load"), Seated());
+		CasingClass->SetObjectPropertyValue_InContainer(Colt, SavedClass);
+		auto* LiveVisual = Live->FindComponentByClass<UStaticMeshComponent>();
+		auto* SpentVisual = Spent->FindComponentByClass<UStaticMeshComponent>();
+		const double Length = LiveVisual->GetStaticMesh()->GetBoundingBox().Max.X;
+		const double CasingLength = Colt->GetSpentCasingMesh()->GetBoundingBox().Max.X;
+		Pose(90., 90., .075f);
+		TestTrue(TEXT("Different visuals advance halfway at vertical while still reserved"),
+			SpentVisual->GetStaticMesh() == Colt->GetSpentCasingMesh()
+			&& FMath::IsNearlyEqual(SlideDistance(*LiveSlot, *Live), Length * .5, .001)
+			&& FMath::IsNearlyEqual(SlideDistance(*SpentSlot, *Spent), CasingLength * .5, .001)
+			&& !Live->FindComponentByClass<UColtCartridgeGrip>()->IsInteractionEnabled()
+			&& LiveSlot->GetSeatedCartridge() == Live && SpentSlot->GetSeatedCartridge() == Spent);
+		Pose(90., 0., .2f);
+		if (!TestTrue(TEXT("Closing restores both original seats"), !Colt->IsCylinderOpen() && Seated()
+			&& SpentVisual->GetStaticMesh() == LiveVisual->GetStaticMesh()))
+			return false;
+		Player.RightHand->ReloadAction();
+		Colt->Tick(.2f);
+		Pose(75., 90., .0525f);
+		TestTrue(TEXT("Mid-angle interpolates speed"), FMath::IsNearlyEqual(SlideDistance(*LiveSlot, *Live), Length * .25, .001));
+		Pose(90., 90., .0375f);
+		TestTrue(TEXT("Steeper tilt accelerates an active slide"), FMath::IsNearlyEqual(SlideDistance(*LiveSlot, *Live), Length * .5, .001));
+		Pose(0., 90., .17f);
+		if (!TestTrue(TEXT("Below threshold travel continues at the slow rate"), LiveSlot->GetSeatedCartridge() == Live
+			&& FMath::IsNearlyEqual(SlideDistance(*LiveSlot, *Live), Length * (.5 + .17 / .35), .001)))
+			return false;
+		const FVector Exit = LiveSlot->GetComponentTransform().TransformPosition(FVector(-Length, 0., 0.));
+		const FVector SpentExit = SpentSlot->GetComponentTransform().TransformPosition(FVector(-CasingLength, 0., 0.));
+		Colt->Tick(.006f);
+		if (!TestTrue(TEXT("Live cartridge detaches exactly at the exit"), Live->IsFreeForInteraction()
+			&& Live->IsLive()
+			&& LiveVisual->GetComponentLocation().Equals(Exit, .001)
+			&& !LiveSlot->GetSeatedCartridge()
+			&& !SpentSlot->GetSeatedCartridge()))
+			return false;
+		auto CheckSpeed = [&](AActor& Item, double Travel)
+		{
+			auto* Body = CastChecked<UPrimitiveComponent>(Item.GetRootComponent());
+			const FVector Relative = Body->GetPhysicsLinearVelocity() - Crane->GetUnrealWorldVelocityAtPoint(Item.GetActorLocation());
+			TestTrue(TEXT("Release carries the scaled slide velocity"), Relative.Equals(-LiveSlot->GetForwardVector() * (Travel * Scale / .35), .01));
+		};
+		CheckSpeed(*Live, Length);
+		for (auto* Casing : TActorRange<AColtSpentCasing>(Scene.World))
+		{
+			TestTrue(TEXT("Casing starts at its visible exit"), Casing->GetActorLocation().Equals(SpentExit, .001));
+			CheckSpeed(*Casing, CasingLength);
+		}
+		GripInstant(*Player.LeftHand, *Live);
+		AimCartridge(*Live, *LiveSlot);
+		Live->Tick(0.f);
+		Pose(61., 90., .05f);
+		if (!TestTrue(TEXT("Reseated cartridge starts a fresh slide"), LiveSlot->GetSeatedCartridge() == Live
+			&& FMath::IsNearlyEqual(LiveSlot->GetSlideProgress(), .05f * (29.f / .35f + 1.f / .15f) / 30.f, .001f)))
+			return false;
+		auto* Later = LoadTestChamber(*Colt, TEXT("Chamber05"));
+		Colt->Tick(.02f);
+		TestTrue(TEXT("Later arrival starts from its own seat"), Later && SlideDistance(*LiveSlot, *Live)
+			> SlideDistance(*FindObjectFast<UColtChamber>(Colt, TEXT("Chamber05")), *Later));
+		auto* Point = Colt->FindComponentByClass<URevolverEjectorPoint>();
+		Player.LeftHand->SetRequestedInteractionPoint(TScriptInterface<IInteractableSlavePoint>(Point), true);
+		SetEjectorTravel(*Mesh, 0.);
+		Colt->Tick(0.f);
+		const FVector BeforeStroke = LiveVisual->GetComponentLocation();
+		const auto* Slider = FindFProperty<FStructProperty>(Class, TEXT("EjectorSlider"));
+		SetEjectorTravel(*Mesh, Slider->ContainerPtrToValuePtr<FRevolverSliderSettings>(Colt)->Travel * Scale);
+		Colt->Tick(.4f);
+		TestTrue(TEXT("Manual completion wins at current pose"), Live->IsFreeForInteraction()
+			&& Later
+			&& Later->IsFreeForInteraction()
+			&& LiveVisual->GetComponentLocation().Equals(BeforeStroke, .001));
+		const double Speed = FindFProperty<FFloatProperty>(Class, TEXT("EjectionSpeed"))->GetPropertyValue_InContainer(Colt);
+		const FVector Velocity = CastChecked<UPrimitiveComponent>(Live->GetRootComponent())->GetPhysicsLinearVelocity();
+		TestTrue(TEXT("Manual stroke retains its impulse"), (Velocity - Crane->GetUnrealWorldVelocityAtPoint(Live->GetActorLocation()))
+			.Equals(-LiveSlot->GetForwardVector() * Speed * Scale, .01));
+		Colt->Tick(.4f);
+		TestEqual(TEXT("Exactly one loose casing survives"), CountCasings(*Scene.World), 1);
+		Player.LeftHand->ForceRelease();
+		Player.RightHand->ForceRelease();
+		auto* FreeLoad = LoadTestChamber(*Colt, TEXT("Chamber02"));
+		if (!TestNotNull(TEXT("Free Colt accepts another round"), FreeLoad))
+			return false;
+		Pose(90., 90., .149f);
+		TestTrue(TEXT("Vertical slide remains mounted before 0.15 s"), LiveSlot->GetSeatedCartridge() == FreeLoad);
+		Colt->Tick(.002f);
+		TestTrue(TEXT("Vertical slide finishes at 0.15 s without a grip"), FreeLoad->IsFreeForInteraction());
+	}
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtEjectionTest, "VRShooter.Interaction.Firearm.ColtEjectionLocal",
@@ -1432,7 +1618,7 @@ bool FColtLoadingNetworkPIETest::RunTest(const FString& Parameters)
 		return false;
 	UWorld* Map = FAutomationEditorCommonUtils::CreateNewMap();
 	Map->GetWorldSettings()->DefaultGameMode = ARechargeTestGameMode::StaticClass();
-	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 3);
+	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 3, false);
 	const double Deadline = FPlatformTime::Seconds() + 45.;
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
 	auto Check = [this, Class, Deadline, Stage = 0, Closed = FTransform::Identity]() mutable
@@ -1547,25 +1733,22 @@ bool FColtLoadingNetworkPIETest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtEjectionNetworkPIETest, "VRShooter.Interaction.Firearm.ColtEjectionNetworkPIE",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
+static bool RunColtEjectionPIE(FAutomationTestBase& Test, bool bTilt)
 {
 	UClass* Class = ColtLoadingClass();
-	if (!TestNotNull(TEXT("Saved Colt Blueprint"), Class))
+	if (!Test.TestNotNull(TEXT("Saved Colt Blueprint"), Class))
 		return false;
 	UWorld* Map = FAutomationEditorCommonUtils::CreateNewMap();
 	Map->GetWorldSettings()->DefaultGameMode = ARechargeTestGameMode::StaticClass();
-	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 3);
+	auto Settings = MakeShared<FScopedPIESettings>(PIE_ListenServer, 3, false);
 	const double Deadline = FPlatformTime::Seconds() + 45.;
 	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
-	auto Check = [this, Class, Deadline, Stage = 0, FinishAt = 0.]() mutable
+	auto Check = [&Test, bTilt, Class, Deadline, Stage = 0, FinishAt = 0.]() mutable
 	{
 		const double Now = FPlatformTime::Seconds();
 		if (Now > Deadline)
 		{
-			AddError(FString::Printf(TEXT("Colt ejection PIE timed out at stage %d"), Stage));
+			Test.AddError(FString::Printf(TEXT("Colt ejection PIE timed out at stage %d"), Stage));
 			return true;
 		}
 		UWorld* ServerWorld = nullptr;
@@ -1596,11 +1779,11 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 			Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 			auto* Colt = ServerWorld->SpawnActor<ABasicRevolver>(Class, Server->GetActorLocation() + FVector(150., 0., 70.),
 				FRotator::ZeroRotator, Spawn);
-			if (!TestNotNull(TEXT("Authority spawns Colt"), Colt))
+			if (!Test.TestNotNull(TEXT("Authority spawns Colt"), Colt))
 				return true;
 			auto* Live = LoadTestChamber(*Colt, TEXT("Chamber02"));
 			auto* Spent = LoadTestChamber(*Colt, TEXT("Chamber04"));
-			if (!TestTrue(TEXT("Two physical rounds mounted"), Live && Spent))
+			if (!Test.TestTrue(TEXT("Two physical rounds mounted"), Live && Spent))
 				return true;
 			Spent->MarkSpent();
 			GripInstant(*Server->RightHand, *Colt);
@@ -1617,7 +1800,7 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 		auto* OwnerPoint = OwnerColt->FindComponentByClass<URevolverEjectorPoint>();
 		auto* ServerPoint = Colt->FindComponentByClass<URevolverEjectorPoint>();
 		auto* ObserverPoint = ObserverColt->FindComponentByClass<URevolverEjectorPoint>();
-		if (!TestTrue(TEXT("Every peer resolves the ejector"), OwnerPoint && ServerPoint && ObserverPoint))
+		if (!Test.TestTrue(TEXT("Every peer resolves the ejector"), OwnerPoint && ServerPoint && ObserverPoint))
 			return true;
 		if (Stage == 1)
 		{
@@ -1646,7 +1829,35 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 		{
 			if (!ServerPoint->IsInteractionEnabled() || !OwnerPoint->IsInteractionEnabled() || !ObserverPoint->IsInteractionEnabled())
 				return false;
-			Owner->LeftHand->RequestInteraction(OwnerPoint);
+			if (bTilt)
+			{
+				// Give both delayed clients time to observe the in-flight visuals.
+				FindFProperty<FFloatProperty>(Class, TEXT("SlideTimeAtThreshold"))->SetPropertyValue_InContainer(Colt, .85f);
+				const FQuat Original = Colt->GetActorQuat();
+				SetColtTilt(*Colt, 75.);
+				Colt->Tick(.02f);
+				Colt->SetActorRotation(Original, ETeleportType::TeleportPhysics);
+			}
+			else
+				Owner->LeftHand->RequestInteraction(OwnerPoint);
+			++Stage;
+			return false;
+		}
+		if (Stage == 3 && bTilt)
+		{
+			for (ABasicRevolver* Peer : {Colt, OwnerColt, ObserverColt})
+				for (const FName Name : {FName(TEXT("Chamber02")), FName(TEXT("Chamber04"))})
+				{
+					const auto* Slot = FindObjectFast<UColtChamber>(Peer, Name);
+					const auto* Round = Slot ? Slot->GetSeatedCartridge() : nullptr;
+					if (!Round || Slot->GetSlideProgress() <= 0.f)
+						return false;
+					const auto* Visual = Round->FindComponentByClass<UStaticMeshComponent>();
+					const bool bCasing = Visual->GetStaticMesh() == Peer->GetSpentCasingMesh();
+					const double Distance = SlideDistance(*Slot, *Round);
+					if (bCasing != (Name == TEXT("Chamber04")) || Distance <= 0. || Distance >= Visual->GetStaticMesh()->GetBoundingBox().Max.X)
+						return false;
+				}
 			++Stage;
 			return false;
 		}
@@ -1660,7 +1871,7 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 			SetEjectorTravel(*Mesh, End);
 			Colt->Tick(0.f);
 			Colt->Tick(0.f);
-			TestEqual(TEXT("Repeated endpoint on authority creates just one casing"), CountCasings(*ServerWorld), 1);
+			Test.TestEqual(TEXT("Repeated endpoint on authority creates just one casing"), CountCasings(*ServerWorld), 1);
 			++Stage;
 			return false;
 		}
@@ -1685,7 +1896,7 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 			++Round;
 			if (Round)
 			{
-				AddError(TEXT("A peer has a duplicate or a surviving spent cartridge"));
+				Test.AddError(TEXT("A peer has a duplicate or a surviving spent cartridge"));
 				return true;
 			}
 		}
@@ -1700,7 +1911,7 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 		}
 		if (Now < FinishAt || Colt->IsCylinderOpen() || OwnerColt->IsCylinderOpen() || ObserverColt->IsCylinderOpen())
 			return false;
-		TestTrue(TEXT("Closing and a delayed grab leave the ejector released on all three peers"),
+		Test.TestTrue(TEXT("Closing and a delayed grab leave the ejector released on all three peers"),
 			!Server->LeftHand->GetRequestedInteractionPoint() && !Owner->LeftHand->GetRequestedInteractionPoint()
 			&& !Observer->LeftHand->GetRequestedInteractionPoint());
 		return true;
@@ -1709,6 +1920,22 @@ bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FFunctionLatentCommand>([Settings]() { return !GEditor->PlayWorld; }));
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtEjectionNetworkPIETest, "VRShooter.Interaction.Firearm.ColtEjectionNetworkPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FColtEjectionNetworkPIETest::RunTest(const FString& Parameters)
+{
+	return RunColtEjectionPIE(*this, false);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtTiltReleaseNetworkPIETest, "VRShooter.Interaction.Firearm.ColtTiltReleaseNetworkPIE",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FColtTiltReleaseNetworkPIETest::RunTest(const FString& Parameters)
+{
+	return RunColtEjectionPIE(*this, true);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FColtAnalogFiringNetworkPIETest, "VRShooter.Interaction.Firearm.ColtFiringNetworkPIE",

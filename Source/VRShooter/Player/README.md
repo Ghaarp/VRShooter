@@ -1,6 +1,70 @@
 # Desktop observer and player selection
 
-Updated 2026-12-14.
+Updated 2026-12-15.
+
+## VR hand poses
+
+`BP_VRPlayer` owns one Palm Animator per hand. Each has a Manny hand preview,
+a free pose slot, channels and a Grab fallback for the free thumb. The existing
+`ABP_Locomotion` uses two independent linked instances of
+`/Game/PlayerAnimation/Hands/ABP_Palm` tagged `LeftPalm` and `RightPalm`.
+Keep those tags when editing the graph. The linked nodes affect only the
+19 finger joints of their respective hands. They use Manny's reference offsets
+to remove locomotion animation drift at the metacarpals. The wrist follows IK.
+
+The left and right [hand previews](../../../Content/PlayerAnimation/Hands)
+contain the corresponding LOD0 surface and a short cuff from the VR player's
+`SKM_Manny`. Both retain the complete `SK_Mannequin` reference skeleton and
+the original skin weights, including forearm influences. The preview and body
+match under the same final bone transforms. The static item viewport has no
+live elbow tracking or character post-process to drive wrist corrections.
+
+The old XR sequences remain on disk. Their assignments were cleared from
+both free hands and item previews. The channel bindings, masks and modes
+remain configured. Until a base is assigned, a free hand passes the incoming
+body animation through. Controller input affects fingers only after the
+corresponding animations have been assigned.
+
+### Fit a new grip
+
+1. Select the **Interaction Point Socket** component in the item Blueprint.
+   Set **Hand** and choose `SKM_MannyHand_Left` or `SKM_MannyHand_Right`
+   for that side. Position the component under the intended interaction
+   point. The mesh stores its own wrist offset. Keep the socket pivot at
+   the grip and use a separate socket for each side.
+2. Assign a non-additive Anim Sequence on `SK_Mannequin` as **Base Pose**,
+   or choose **Edit Hand Pose** and start from **Base**. The first frame supplies
+   the grip. Leaving the socket base empty preserves the free-hand result.
+3. For a responsive grip add a channel, select its fingers, then assign that
+   hand's Boolean or Axis1D **Input Action** and optional Boolean **Touch Action**.
+   Use actions with continuous mappings in the active context. A threshold
+   trigger can hide low values. An action can drive multiple disjoint masks.
+   Overlapping fingers stay at base. Check diagnostics in the grip window.
+4. Choose **Pose Weight** for a simple curl. The optional **Touch Pose** supplies
+   contact and pressure blends to the last frame of **Animation**. Without
+   a touch pose the curl starts at base. Choose **Sequence Time** to sample
+   **Animation** from the first frame at contact to the last at full pressure.
+   Any positive pressure requests contact even without a touch sensor.
+5. In **Edit Hand Pose**, choose **Base**, **Touch Pose** or **Channel**. In
+   **Edit**, step through the selected joints, rotate with the viewport widget
+   or the numeric fields and press **Set Key** before changing frames. New clips start with
+   one frame interval. Set the interval count before the first key for a longer
+   motion. Scrubbing only reads the clip. **Undo key** removes the latest key.
+   **Discard** reloads the bound animation. Closing drops unsaved edits.
+6. Use **Preview** to combine pressure sliders and touch checkboxes. **Reset
+   preview** clears them. **Save As** creates a clip and changes only the chosen
+   property. Save the item Blueprint to persist that binding. **Update original**
+   affects every user of the animation. Reopen after structural changes to the
+   Blueprint. Compiling reloads the selection from the Blueprint.
+
+The two handle sockets on `BP_SemiAutoRevoler` retain their index channels.
+Reuse these channels when assigning new clips. The free hand maps the three lower
+fingers to Grab, the index to the action axis and the thumb to stick touch.
+With no supported binding the thumb follows Grab. Tune controller profiles
+and contact, withdrawal, instant pickup and release times under **Project
+Settings → Game → Hand Poses**. Normal pickups follow the attachment progress.
+Remote hands use only the free and held bases from existing replicated grip
+state. No finger input is sent to other players.
 
 ## Current desktop player
 
@@ -25,6 +89,27 @@ on the absolute balance. Local VR applies the same weight to additional pelvis
 travel for eye alignment. Both legs retain the final reach limit. At rest the
 lower box sets the height and both planted legs constrain the pose when feasible.
 
+While moving on two valid boxes, the lighter planted foot can start lifting
+before swing if its box is lower and the solved hip already puts it out of
+reach. Each frame tests the ankle at the box with the current leg limit.
+The same smoothstep weight closes the gap from that limited sole to smoothed
+body support in world Z. A higher interpolated sole stays higher. A reachable
+box never triggers lift through interpolation lag alone. Swing immediately
+preserves the full animated minimum before the final reach limit. When reach
+returns, load reverses or movement stops, interpolation continues from the
+last limited height. This correction leaves the pelvis and eye targets intact.
+
+For local VR, the Body rig aligns `VRViewPoint` and the camera to
+`ViewSupportZ + min(TrackedEyeHeight, StandingEyeHeight)` in world units.
+The accepted standing calibration limits height above the smoothed support.
+On a continuous ramp the support follows the plane under the character center.
+On steps it follows the boxes and weight transfer in both directions. The camera
+moves the shared tracking origin once before physics. Repeated camera reads
+preserve this height. A missing solve or invalidated sample falls back to the
+published socket. Capsule collision still limits movement and expansion.
+The head and camera can intersect low overhead geometry until the separate
+[clearance work](../../../PROJECT_CONTEXT.md#validation-and-open-work) is complete.
+
 In either locomotion AnimBP, open **Class Defaults → Play Rate Settings**.
 `C_WalkingStrideBySpeed` and `C_RunningStrideBySpeed` supply the base stride.
 `/Game/PlayerAnimation/Curves/C_StrideScaleBySlope` then multiplies it by
@@ -48,9 +133,12 @@ MouseX / MouseY are bound directly in the
 desktop pawn for yaw / inverted pitch; MouseSensitivity is editable. IA_Turn's
 VR snap-turn handler and grab actions are not bound by the desktop pawn.
 
-A collision-testing SpringArm holds the camera 300 cm behind an anchor 60 cm
-above the capsule center. Control rotation drives the camera; capsule yaw follows
-the controller, while capsule pitch/roll stay upright. Standard ACharacter/CMC
+The desktop SpringArm keeps its 300 cm length and 60 cm vertical offset.
+Its pivot follows the capsule in XY. In Z it follows the mesh's `root` bone
+after Body IK, measured from the mesh's initial offset below the capsule center.
+The arm applies this displacement before the collision sweep in the same frame.
+Control rotation drives the camera. Capsule yaw follows the controller
+while capsule pitch and roll stay upright. Standard ACharacter/CMC
 replication handles desktop movement and rotation, including the sprint flag
 carried by the shared player movement component. No XR tracking, room-scale
 movement, controller simulation or VR pose replicator is installed on this pawn.

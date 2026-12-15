@@ -119,6 +119,7 @@ private:
 	TOptional<TWeakObjectPtr<AActor>> OwnerBeforeGrip;
 
 	void UpdateAttachmentTransform(float Alpha);
+	float AttachmentProgress() const;
 	void CompleteAttachment(bool bTeleportMasterToSlave = false);
 	void ResetAttachment(bool bRestorePhysics);
 	void UpdateAttachmentPhysics(bool bRestoreOriginal);

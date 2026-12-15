@@ -210,6 +210,7 @@ void ABasicRevolver::Tick(float DeltaSeconds)
 		Stroke = EStroke::Idle;
 		AppliedScale = 0.;
 		SetEjectorAvailable(false);
+		CancelChamberSlides();
 		return;
 	}
 	const bool bScaleChanged = !FMath::IsNearlyEqual(AppliedScale, Physics.Scale);
@@ -234,7 +235,12 @@ void ABasicRevolver::Tick(float DeltaSeconds)
 		Physics.Crane->AddTorqueInRadians(Torque);
 		Physics.Frame->AddTorqueInRadians(-Torque);
 	}
-	UpdateEjector(Physics, bScaleChanged);
+	const bool bExposed = HasAuthority() && AreChambersExposed();
+	const bool bManualEjection = UpdateEjector(Physics, bScaleChanged, bExposed);
+	if (bExposed)
+		UpdateChamberContents(Physics, DeltaSeconds, bManualEjection);
+	else
+		CancelChamberSlides();
 	// A grip change or rebuilt mesh physics can reset per-body gravity.
 	if (bCylinderOpen)
 		ReloadMesh->SetEnableBodyGravity(true, CraneBone);
@@ -334,15 +340,15 @@ void ABasicRevolver::SetEjectorAvailable(bool bAvailable)
 	}
 }
 
-void ABasicRevolver::UpdateEjector(const FReloadPhysics& Physics, bool bScaleChanged)
+bool ABasicRevolver::UpdateEjector(const FReloadPhysics& Physics, bool bScaleChanged, bool bExposed)
 {
 	const bool bReady = bEjectorConfigured && IsValid(EjectorPoint)
 		&& Physics.Ejector && Physics.Ejector->IsInstanceSimulatingPhysics()
 		&& Physics.EjectorJoint && Physics.EjectorJoint->IsValidConstraintInstance();
 	if (HasAuthority())
-		SetEjectorAvailable(bReady && AreChambersExposed());
+		SetEjectorAvailable(bReady && bExposed);
 	if (!bReady)
-		return;
+		return false;
 
 	const bool bHeld = bEjectorAvailable && bCylinderOpen && IsSliderHeld(*EjectorPoint);
 	const FTransform Home = ScaleLocation(EjectorMechanism.Home, Physics.Scale) * Physics.Crane->GetUnrealWorldTransform();
@@ -355,7 +361,7 @@ void ABasicRevolver::UpdateEjector(const FReloadPhysics& Physics, bool bScaleCha
 		SetAxialSliderLocked(EjectorMechanism, EjectorSlider, *Physics.Ejector, *Physics.Crane, *Physics.EjectorJoint, Physics.Scale, bLock);
 	}
 	if (!HasAuthority())
-		return;
+		return false;
 	if (bHome || bLock)
 		bEjectorArmed = true;
 	else if (!bHeld)
@@ -363,8 +369,9 @@ void ABasicRevolver::UpdateEjector(const FReloadPhysics& Physics, bool bScaleCha
 	else if (bEjectorArmed && Fraction >= 1. - SliderEndTolerance)
 	{
 		bEjectorArmed = false;
-		EjectChamberContents(Physics);
+		return true;
 	}
+	return false;
 }
 
 void ABasicRevolver::ReloadAction_Implementation()

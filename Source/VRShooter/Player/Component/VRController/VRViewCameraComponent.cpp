@@ -164,8 +164,6 @@ void UVRViewCameraComponent::UpdateSocketView(bool bAlignTrackingOrigin)
 	double ViewHeight = ViewPoint.bIsSocketFound ? ViewPoint.SocketTransform.GetLocation().Z : GetComponentLocation().Z;
 	if (bSplitBodyRig && BodyViewFrame == GFrameCounter)
 		ViewHeight = BodyViewHeight;
-	if (Player->IsLocallyControlled() && Player->GetVRBodyMesh()->UsesMeshBodyRig())
-		ViewHeight = FMath::Min(ViewHeight, Player->GetViewCeilingZ());
 	SetWorldLocation(FVector(GetHorizontalAnchor(), ViewHeight));
 }
 

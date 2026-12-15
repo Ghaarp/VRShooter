@@ -4,6 +4,8 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Component/InteractionPointSocket.h"
+#include "Animation/Palms/PalmAnimator.h"
 #include "Items/ItemCube.h"
 #include "Tests/AttachmentTestTypes.h"
 #include "InteractionNetworkTestTypes.generated.h"
@@ -53,4 +55,44 @@ class AInteractionNetworkTestGameMode : public AGameModeBase
 
 public:
 	AInteractionNetworkTestGameMode() { DefaultPawnClass = AInteractionNetworkTestPawn::StaticClass(); }
+};
+
+UCLASS(Transient, NotBlueprintable)
+class APalmNetworkPawn : public AInteractionNetworkTestPawn
+{
+	GENERATED_BODY()
+public:
+	APalmNetworkPawn()
+	{
+		Slot->SetPointHand(InteractablePointHand::Left);
+		Palm = CreateDefaultSubobject<UPalmAnimator>(TEXT("LeftPalm"));
+		Palm->SetSlot(Slot);
+	}
+
+	UPROPERTY()
+	TObjectPtr<UPalmAnimator> Palm;
+};
+
+UCLASS(Transient, NotBlueprintable)
+class APalmNetworkItem : public AInteractionNetworkTestItem
+{
+	GENERATED_BODY()
+public:
+	APalmNetworkItem()
+	{
+		Grip = CreateDefaultSubobject<UInteractionPointSocket>(TEXT("Grip"));
+		Grip->SetupAttachment(Point);
+		Grip->SetHand(InteractablePointHand::Left);
+	}
+
+	UPROPERTY()
+	TObjectPtr<UInteractionPointSocket> Grip;
+};
+
+UCLASS(Transient, NotBlueprintable)
+class APalmNetworkMode : public AGameModeBase
+{
+	GENERATED_BODY()
+public:
+	APalmNetworkMode() { DefaultPawnClass = APalmNetworkPawn::StaticClass(); }
 };

@@ -285,6 +285,20 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 			const auto& Geometry = *Leg.Pose.Geometry;
 			const double Maximum = (Geometry.UpperLength + Geometry.LowerLength) * *Result.GroundedReachFraction;
 			const FVector Hip = Geometry.Hip + FVector::UpVector * Shift;
+			if (bPrioritizeHeavierFoot
+				&& ReachWeight > 0.
+				&& Leg.bContact
+				&& Side == (State.bLeftPrimary ? 1 : 0)
+				&& *Samples[Side].Bottom < *Samples[1 - Side].Bottom)
+			{
+				// Test reach at the box itself. The interpolated ankle can still be high after a previous step.
+				FVector BoxAnkle = Leg.Ankle;
+				BoxAnkle.Z = *Samples[Side].Bottom - Geometry.AnkleToSole.Z;
+				const double ReachZ = BodyRigSupport::LimitEffectorReach(FTransform(BoxAnkle), Hip, Maximum).GetLocation().Z;
+				const double BodyAnkleZ = State.BodyZ - Geometry.AnkleToSole.Z;
+				if (ReachZ > BoxAnkle.Z && ReachZ < BodyAnkleZ)
+					Leg.Ankle.Z = FMath::Max(Leg.Ankle.Z, FMath::Lerp(ReachZ, BodyAnkleZ, ReachWeight));
+			}
 			const FVector Limited = BodyRigSupport::LimitEffectorReach(FTransform(Leg.Ankle), Hip, Maximum).GetLocation();
 			State.SoleZ[Side] = Limited.Z + Geometry.AnkleToSole.Z;
 		}

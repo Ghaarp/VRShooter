@@ -117,11 +117,10 @@ private:
 		FVector2D Anchor = FVector2D::ZeroVector;
 		FVector2D LeftFoot = FVector2D::ZeroVector;
 		FVector2D RightFoot = FVector2D::ZeroVector;
-		TOptional<double> TrackingViewHeight;
+		TOptional<double> EyeHeightAboveSupport;
 		TOptional<double> BoundedViewHeight;
 		TOptional<double> SupportZ;
 		TOptional<FPelvisTravel> PelvisTravel;
-		double CeilingZ = 0.;
 		bool bHasFootTargets = false;
 		bool bApplied = false;
 	};

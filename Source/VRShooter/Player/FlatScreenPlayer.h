@@ -1,12 +1,25 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Player/BasicPlayer.h"
 #include "FlatScreenPlayer.generated.h"
 
-class USpringArmComponent;
 class UInputAction;
 struct FInputActionValue;
+
+UCLASS()
+class UFlatCameraBoomComponent : public USpringArmComponent
+{
+	GENERATED_BODY()
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void UpdateDesiredArmLocation(bool bDoTrace, bool bDoLocationLag, bool bDoRotationLag, float DeltaTime) override;
+
+private:
+	double InitialMeshRelativeZ = 0.;
+};
 
 /** Desktop observer for testing VR players without another headset. */
 UCLASS()

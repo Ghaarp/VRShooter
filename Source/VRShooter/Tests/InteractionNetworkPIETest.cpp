@@ -10,6 +10,12 @@
 #include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "Tests/InteractionNetworkTestTypes.h"
+#include "Tests/PalmPoseFixture.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/SkeletalMesh.h"
+#include "EnhancedPlayerInput.h"
+#include "InputAction.h"
+#include "Player/VRPlayer.h"
 
 namespace
 {
@@ -154,7 +160,164 @@ private:
 	FAutomationTestBase* Test;
 	TSharedRef<FInteractionNetworkPIEState> State;
 };
+
+class FCheckPalmPIE : public IAutomationLatentCommand
+{
+	FAutomationTestBase* Test;
+	TSharedRef<FInteractionNetworkPIEState> State;
+	TWeakObjectPtr<APalmNetworkPawn> Owner;
+	bool bDedicated;
+
+	bool Check(APalmNetworkPawn* Pawn, APalmNetworkItem* Item, bool bHeld)
+	{
+		const auto* Defaults = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"))->GetDefaultObject<AVRPlayer>();
+		auto* XR = Defaults->LeftPalmAnimator->PreviewHand.Get();
+		auto* Body = Defaults->GetMesh()->GetSkeletalMeshAsset();
+		if (!Pawn->Palm->PreviewHand)
+		{
+			Pawn->Palm->FreeHand = Defaults->LeftPalmAnimator->FreeHand;
+			if (!XR || !Pawn->Palm->FreeHand.Channels.IsValidIndex(2))
+				return false;
+			Pawn->Palm->PreviewHand = XR;
+			PalmFixture::Populate(Pawn->Palm->FreeHand, XR, true, false);
+			Item->Grip->SetSkeletalMeshAsset(XR);
+			Item->Grip->HandPose.Channels = {Pawn->Palm->FreeHand.Channels[2]};
+			PalmFixture::Populate(Item->Grip->HandPose, XR, true, true);
+		}
+		auto* PC = Pawn->GetWorld()->GetFirstPlayerController();
+		auto* Input = PC ? Cast<UEnhancedPlayerInput>(PC->PlayerInput) : nullptr;
+		if (Input)
+		{
+			Input->InjectInputForAction(Pawn->Palm->FreeHand.Channels[2].InputAction, FInputActionValue(1.f));
+			Input->ProcessInputStack({}, .1f, false);
+		}
+		{
+			auto* Empty = NewObject<UPalmAnimator>(Pawn);
+			Empty->PreviewHand = XR;
+			Empty->SetSlot(Pawn->Slot);
+			TGuardValue<TObjectPtr<UAnimSequence>> EmptyGrip(Item->Grip->HandPose.BasePose, nullptr);
+			Test->TestEqual(TEXT("Empty hand passes through on each peer"), Empty->Sample(Body, 1.f).Weight, 0.f);
+		}
+		Palm::FSet Expected;
+		Expected.Bind(bHeld ? Item->Grip->HandPose : Pawn->Palm->FreeHand, XR, Body, true);
+		if (Expected.Signals.IsEmpty())
+			return false;
+		const bool bLocalInput = Input && Pawn->IsLocallyControlled();
+		if (bLocalInput)
+			Expected.Signals.Last() = {1.f, 1.f};
+		const auto ExpectedFrame = Expected.Sample(bLocalInput);
+		const auto& Actual = Pawn->Palm->Sample(Body, 1.f);
+		if (ExpectedFrame.Weight != 1.f || Actual.Weight != 1.f)
+			return false;
+		for (int32 I = 0; I < Palm::BoneCount; ++I)
+			if (ExpectedFrame.Pose.Local[I].AngularDistance(Actual.Pose.Local[I]) > .001)
+				return false;
+		return true;
+	}
+
+public:
+	FCheckPalmPIE(FAutomationTestBase* InTest, TSharedRef<FInteractionNetworkPIEState> InState, bool Dedicated)
+		: Test(InTest), State(InState), bDedicated(Dedicated) {}
+
+	bool Update() override
+	{
+		if (FPlatformTime::Seconds() > State->Deadline)
+		{
+			Test->AddError(FString::Printf(TEXT("Palm network stage %d timed out"), State->Stage));
+			return true;
+		}
+		UWorld* Server = nullptr;
+		TArray<UWorld*> Worlds;
+		for (const auto& Context : GEngine->GetWorldContexts())
+			if (Context.WorldType == EWorldType::PIE && Context.World() && Context.World()->HasBegunPlay())
+			{
+				auto* World = Context.World();
+				if (World->GetNetMode() == (bDedicated ? NM_DedicatedServer : NM_ListenServer))
+					Server = World;
+				if (World->GetNetMode() == NM_Client)
+					Worlds.Add(World);
+			}
+		if (!Server || Worlds.IsEmpty())
+			return false;
+		if (!Owner.IsValid())
+		{
+			auto* PC = Worlds[0]->GetFirstPlayerController();
+			if (!PC || !PC->GetPawn() || PC->GetPawn() != PC->AcknowledgedPawn)
+				return false;
+			Owner = CastChecked<APalmNetworkPawn>(PC->GetPawn());
+			State->ServerItem = Server->SpawnActor<APalmNetworkItem>();
+		}
+		TActorIterator<APalmNetworkItem> LocalItem(Owner->GetWorld());
+		if (!LocalItem)
+			return false;
+		if (State->Stage == 0)
+		{
+			Owner->Slot->RequestInteraction(LocalItem->Point);
+			State->Stage = 1;
+			return false;
+		}
+		if (State->Stage == 1)
+		{
+			if (!State->ServerItem->Point->GetAttachmentState().IsWeld)
+				return false;
+			GEditor->RequestLateJoin();
+			State->Stage = 2;
+			return false;
+		}
+		if (Worlds.Num() < 2)
+			return false;
+		Worlds.Add(Server);
+		for (auto* World : Worlds)
+		{
+			TActorIterator<APalmNetworkItem> Item(World);
+			if (!Item)
+				return false;
+			if (State->Stage == 2)
+			{
+				auto* Slot = Item->Point->GetAttachmentState().MasterPoint.Get();
+				if (!Slot || !Slot->IsWeldedTo(Item->Point))
+					return false;
+				auto* Pawn = CastChecked<APalmNetworkPawn>(Slot->GetOwner());
+				Test->TestTrue(TEXT("Local pressure and remote base during late join"), Check(Pawn, *Item, true));
+			}
+			else
+			{
+				if (Item->Point->GetAttachmentState().MasterPoint || Item->IsAttached())
+					return false;
+				for (TActorIterator<APalmNetworkPawn> Pawn(World); Pawn; ++Pawn)
+					if (Pawn->Palm->PreviewHand)
+						Test->TestTrue(TEXT("Remote and local release"), Check(*Pawn, *Item, false));
+			}
+		}
+		if (State->Stage == 3)
+			return true;
+		Owner->Slot->RequestInteraction(nullptr);
+		State->Stage = 3;
+		return false;
+	}
+};
+
+bool QueuePalmPIE(FAutomationTestBase* Test, bool bDedicated)
+{
+	auto* World = FAutomationEditorCommonUtils::CreateNewMap();
+	World->GetWorldSettings()->DefaultGameMode = APalmNetworkMode::StaticClass();
+	auto State = MakeShared<FInteractionNetworkPIEState>();
+	State->PlaySettings.Emplace(bDedicated ? PIE_Client : PIE_ListenServer, bDedicated ? 1 : 2, bDedicated);
+	ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FCheckPalmPIE>(Test, State, bDedicated));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FRestoreInteractionNetworkPIE>(Test, State));
+	return true;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalmListen, "VRShooter.Palms.Network.Listen",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPalmListen::RunTest(const FString&) { return QueuePalmPIE(this, false); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalmDedicated, "VRShooter.Palms.Network.Dedicated",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPalmDedicated::RunTest(const FString&) { return QueuePalmPIE(this, true); }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInteractionNetworkPIETest, "VRShooter.Interaction.NetworkTransport.PIE",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

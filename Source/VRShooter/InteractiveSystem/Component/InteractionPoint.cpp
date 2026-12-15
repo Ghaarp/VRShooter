@@ -91,6 +91,28 @@ void UInteractionPoint::Attach(IInteractableMasterPoint* MasterPoint, bool bIsIn
 		InteractableOwner->Attach(this, MasterPoint, bIsInstant);
 }
 
+UInteractionPointSocket* UInteractionPoint::GetPalmSocket(const UItemSlot& Slot, float& Progress) const
+{
+	const AInteractableActor* Actor = AttachmentState.BindingActor;
+	if (!IsValid(Actor)
+		|| AttachmentState.MasterPoint != &Slot
+		|| Slot.GetRequestedInteractionPoint() != this
+		|| AppliedId != AttachmentState.AttachmentId
+		|| !AttachmentSocket.IsValid()
+		|| AttachmentSocket->GetAttachParent() != this
+		|| AttachmentSocket->GetHand() != Slot.GetInteractablePointHand())
+		return nullptr;
+
+	const auto& Session = Actor->AttachmentSession;
+	if (Session.bIsAttaching && Session.SlavePoint.Get() == this && Session.MasterPoint.Get() == &Slot)
+		Progress = Actor->AttachmentProgress();
+	else if (Slot.IsWeldedTo(this))
+		Progress = 1.f;
+	else
+		return nullptr;
+	return AttachmentSocket.Get();
+}
+
 FTransform UInteractionPoint::GetPointTransform() const
 {
 	if (AttachmentSocket.IsValid() && AttachmentSocket->GetAttachParent() == this)

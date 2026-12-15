@@ -19,6 +19,7 @@ class UStaticMeshComponent;
 class UPhysicsConstraintComponent;
 class UCapsuleComponent;
 class UHandSlot;
+class UPalmAnimator;
 class UInteractionUIComponent;
 class UInventoryInteractionUIComponent;
 class UVRBodyMeshComponent;
@@ -87,6 +88,12 @@ public:
 	// Sets default values for this pawn's properties
 	AVRPlayer(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Hands")
+	TObjectPtr<UPalmAnimator> LeftPalmAnimator;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Hands")
+	TObjectPtr<UPalmAnimator> RightPalmAnimator;
+
 	virtual void Tick(float DeltaTime) override;
 	FRotator GetHandRayAngleOffset(InteractablePointHand Hand) const;
 	float GetHandRayLength() const { return FMath::Max(HandRayLength, 0.f); }
@@ -105,7 +112,9 @@ public:
 	FVRControllableSocketTransform GetVRViewPoint() override;
 	FName GetVRViewSocketName() const { return VRViewSocketName; }
 	UVRBodyMeshComponent* GetVRBodyMesh() const;
-	// World Z after posture and collision, independent of animated head height.
+	// Floor-relative eye height in world units at the accepted standing scale.
+	double GetStandingEyeHeight() const;
+	// Capsule clearance diagnostic. Local VR eyes can cross this plane on steps.
 	double GetViewCeilingZ() const;
 	double GetHandPhysicsTargetZ(bool bLeft) const;
 	virtual void AddActorWorldRotation(FRotator Input) override { Super::AddActorWorldRotation(Input);};

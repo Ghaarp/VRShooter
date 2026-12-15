@@ -104,6 +104,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Revolver|Reload")
 	bool IsCylinderOpen() const { return bCylinderOpen; }
 	bool AreChambersExposed() const;
+	UStaticMesh* GetSpentCasingMesh() const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -140,9 +141,11 @@ private:
 	bool ConfigureReload(const FReloadPhysics& Physics);
 	bool ConfigureEjector(const FReloadPhysics& Physics);
 	void UpdateSlider(const FReloadPhysics& Physics, float DeltaSeconds);
-	void UpdateEjector(const FReloadPhysics& Physics, bool bScaleChanged);
+	bool UpdateEjector(const FReloadPhysics& Physics, bool bScaleChanged, bool bExposed);
 	void SetEjectorAvailable(bool bAvailable);
-	void EjectChamberContents(const FReloadPhysics& Physics);
+	void UpdateChamberContents(const FReloadPhysics& Physics, float DeltaSeconds, bool bManual);
+	void EjectChamberContents(const FReloadPhysics& Physics, double SlideRate);
+	void CancelChamberSlides();
 	void UpdateCylinder(const FReloadPhysics& Physics);
 	void OpenCylinder(const FReloadPhysics& Physics);
 	void ApplyCylinderState(const FReloadPhysics& Physics, bool bKick);
@@ -201,6 +204,18 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Revolver|Ejection", meta = (ClampMin = "1", Units = "cm/s"))
 	float EjectionSpeed = 45.f;
 
+	/** Downward angle of the slot exits from world horizontal. 90 disables automatic release. */
+	UPROPERTY(EditDefaultsOnly, Category = "Revolver|Ejection", meta = (ClampMin = "0", ClampMax = "90", Units = "deg"))
+	float SlideStartAngle;
+
+	/** Full travel time at the slowest rate, also used below the start angle once sliding. */
+	UPROPERTY(EditDefaultsOnly, Category = "Revolver|Ejection", meta = (ClampMin = "0.001", Units = "s"))
+	float SlideTimeAtThreshold;
+
+	/** Full travel time with the slot exits facing straight down. */
+	UPROPERTY(EditDefaultsOnly, Category = "Revolver|Ejection", meta = (ClampMin = "0.001", Units = "s"))
+	float SlideTimeAtVertical;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Revolver|Reload", meta = (ClampMin = "0.001", ClampMax = "0.49"))
 	float SliderEndTolerance = 0.05f;
 
@@ -235,6 +250,7 @@ private:
 	bool bReloadConfigured = false;
 	bool bEjectorConfigured = false;
 	bool bEjectorArmed = false;
+	bool bSliding = false;
 	bool bCraneClear = false;
 	bool bAppliedCylinderOpen = false;
 

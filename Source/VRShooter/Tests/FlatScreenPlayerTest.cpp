@@ -287,6 +287,31 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 			Tick();
 		TestEqual(TEXT("Stopping clears the default pelvis contribution"), IK->GetLastScaledDefaultPelvisOffset(), 0.f);
 
+		const auto CameraFromRoot = [&]
+		{
+			FVector Anchor = Player->GetActorLocation();
+			Anchor.Z = Mesh->GetSocketLocation(TEXT("root")).Z;
+			return Player->GetCamera()->GetComponentLocation() - Anchor;
+		};
+		const FVector Orbit = CameraFromRoot();
+		const double FloorRootZ = Mesh->GetSocketLocation(TEXT("root")).Z;
+		auto* Cover = BodySupportFixture::AddStep(*Player, *IK, 0., true);
+		double MaxOrbitError = 0.;
+		const auto TrackStep = [&]
+		{
+			for (int32 Frame = 0; Frame < 30; ++Frame)
+			{
+				Tick();
+				MaxOrbitError = FMath::Max(MaxOrbitError, FVector::Dist(CameraFromRoot(), Orbit));
+			}
+			return Mesh->GetSocketLocation(TEXT("root")).Z - FloorRootZ;
+		};
+		TestTrue(TEXT("The mesh climbed the step"), FMath::IsNearlyEqual(TrackStep(), BodySupportFixture::StepHeight, 1.));
+		Cover->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		TestTrue(TEXT("The mesh settled back to the lower foot"), FMath::IsNearlyZero(TrackStep(), 1.));
+		TestTrue(FString::Printf(TEXT("Camera follows current mesh Z and capsule XY through both directions (max error %.3f cm)"),
+			MaxOrbitError), MaxOrbitError < 0.02);
+
 		TestTrue(TEXT("Desktop feet query the floor before jumping"),
 			IK->GetLastSweep(true).Hit.IsValidBlockingHit() && IK->GetLastSweep(false).Hit.IsValidBlockingHit());
 		const double RootZ = Player->GetMesh()->GetSocketLocation(TEXT("root")).Z;
@@ -294,8 +319,13 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 		Tick();
 		TestTrue(TEXT("Desktop jump enters falling"), Player->GetCharacterMovement()->IsFalling());
 		TestTrue(TEXT("Rig root rises on the first airborne frame"), Player->GetMesh()->GetSocketLocation(TEXT("root")).Z > RootZ);
+		TestTrue(TEXT("The camera follows the first airborne pose"), CameraFromRoot().Equals(Orbit, 0.02));
 		TestFalse(TEXT("Airborne IK stops using the floor below the feet"),
 			IK->GetLastSweep(true).Hit.IsValidBlockingHit() || IK->GetLastSweep(false).Hit.IsValidBlockingHit());
+
+		Mesh->AddWorldOffset(FVector(15., -10., 8.));
+		Tick();
+		TestTrue(TEXT("Only the vertical mesh displacement changes the camera orbit"), CameraFromRoot().Equals(Orbit, 0.02));
 
 		auto* Walk = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/PlayerAnimation/Locomotion/Loop/ALS_N_Walk_B.ALS_N_Walk_B"));
 		if (TestNotNull(TEXT("A standalone base animation loads"), Walk))

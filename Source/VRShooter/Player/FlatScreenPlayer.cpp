@@ -3,7 +3,6 @@
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
 #include "Player/Component/IK/FlatBodyMeshComponent.h"
 #include "Player/Component/IK/HandsIKHelper.h"
@@ -12,6 +11,29 @@
 #include "EnhancedInputComponent.h"
 #include "InputAction.h"
 #include "UObject/ConstructorHelpers.h"
+
+void UFlatCameraBoomComponent::BeginPlay()
+{
+	Super::BeginPlay();
+	const auto* Player = CastChecked<AFlatScreenPlayer>(GetOwner());
+	AddTickPrerequisiteComponent(Player->GetMesh());
+	InitialMeshRelativeZ = Player->GetBaseTranslationOffset().Z;
+}
+
+void UFlatCameraBoomComponent::UpdateDesiredArmLocation(bool bDoTrace, bool bDoLocationLag, bool bDoRotationLag, float DeltaTime)
+{
+	double RootDeltaZ = 0.;
+	if (HasBegunPlay())
+	{
+		const auto* Player = CastChecked<AFlatScreenPlayer>(GetOwner());
+		const double BaseZ = Player->GetActorLocation().Z + InitialMeshRelativeZ * Player->GetActorScale3D().Z;
+		RootDeltaZ = Player->GetMesh()->GetSocketLocation(TEXT("root")).Z - BaseZ;
+	}
+
+	// Move the collision sweep with the published pose and preserve the authored offset between updates.
+	TGuardValue<double> OffsetGuard(TargetOffset.Z, TargetOffset.Z + RootDeltaZ);
+	Super::UpdateDesiredArmLocation(bDoTrace, bDoLocationLag, bDoRotationLag, DeltaTime);
+}
 
 AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer)
 	: ABasicPlayer(ObjectInitializer
@@ -29,7 +51,7 @@ AFlatScreenPlayer::AFlatScreenPlayer(const FObjectInitializer& ObjectInitializer
 	GetCharacterMovement()->bOrientRotationToMovement = false;
 	GetCharacterMovement()->bUseControllerDesiredRotation = false;
 
-	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+	CameraBoom = CreateDefaultSubobject<UFlatCameraBoomComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(GetRootComponent());
 	CameraBoom->SetRelativeLocation(FVector(0., 0., 60.));
 	CameraBoom->TargetArmLength = 300.f;

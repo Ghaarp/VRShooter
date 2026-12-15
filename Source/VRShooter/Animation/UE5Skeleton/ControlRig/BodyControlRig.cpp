@@ -89,7 +89,7 @@ bool UBodyControlRig::ApplyCentering()
 	};
 	PlaceFoot(Left, Centering.LeftFoot);
 	PlaceFoot(Right, Centering.RightFoot);
-	if (Centering.TrackingViewHeight.IsSet() && Centering.SupportZ.IsSet())
+	if (Centering.EyeHeightAboveSupport.IsSet() && Centering.SupportZ.IsSet())
 		ConstrainViewHeight(*Hierarchy, View->Z, Left, Right);
 	Centering.bApplied = true;
 	return true;
@@ -103,11 +103,11 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 
 	const FTransform LeftTarget = Hierarchy.GetGlobalTransformByIndex(LeftControl);
 	const FTransform RightTarget = Hierarchy.GetGlobalTransformByIndex(RightControl);
-	const double TargetZ = *Centering.SupportZ + *Centering.TrackingViewHeight;
+	const double TargetZ = *Centering.SupportZ + *Centering.EyeHeightAboveSupport;
 	if (!FMath::IsFinite(TargetZ))
 		return;
-	Centering.BoundedViewHeight = FMath::Min(TargetZ, Centering.CeilingZ);
-	const double DeltaZ = *Centering.BoundedViewHeight - ViewHeight;
+	Centering.BoundedViewHeight = TargetZ;
+	const double DeltaZ = TargetZ - ViewHeight;
 
 	FTransform Pelvis = Hierarchy.GetGlobalTransformByIndex(PelvisIndex);
 	// Consume the available leg travel first. Move the torso alone for the remainder.
@@ -244,8 +244,10 @@ void UBodyControlRig::PrepareCenteredSweeps(FIKParams& Params, const USkeletalMe
 	Centering.bHasFootTargets = true;
 	if (BodyMesh->GetMeshBodyRig() == this)
 	{
-		Centering.TrackingViewHeight = BodyMesh->CaptureTrackingViewHeight();
-		Centering.CeilingZ = CastChecked<AVRPlayer>(Mesh.GetOwner())->GetViewCeilingZ();
+		const auto TrackedHeight = BodyMesh->CaptureTrackingViewHeight();
+		const double StandingHeight = CastChecked<AVRPlayer>(Mesh.GetOwner())->GetStandingEyeHeight();
+		if (TrackedHeight.IsSet() && FMath::IsFinite(StandingHeight) && StandingHeight > UE_SMALL_NUMBER)
+			Centering.EyeHeightAboveSupport = FMath::Min(*TrackedHeight, StandingHeight);
 		Params.bUseFlatBodyPolicy = true;
 		bRunLegsBeforeSpine = true;
 	}

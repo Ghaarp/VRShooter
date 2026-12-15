@@ -24,6 +24,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "InteractiveSystem/Player/Component/HandSlot.h"
+#include "Animation/Palms/PalmAnimator.h"
 #include "DrawDebugHelpers.h"
 #include "Player/Component/IK/HandsIKHelper.h"
 #include "Player/Component/IK/VRBodyMeshComponent.h"
@@ -77,6 +78,10 @@ AVRPlayer::AVRPlayer(const FObjectInitializer& ObjectInitializer)
 
 	CreateHandSlot(LeftHandSlot, TEXT("Left hand slot"), InteractablePointHand::Left, LeftMotionControllerSimulated);
 	CreateHandSlot(RightHandSlot, TEXT("Right hand slot"), InteractablePointHand::Right, RightMotionControllerSimulated);
+	LeftPalmAnimator = CreateDefaultSubobject<UPalmAnimator>(TEXT("LeftPalmAnimator"));
+	RightPalmAnimator = CreateDefaultSubobject<UPalmAnimator>(TEXT("RightPalmAnimator"));
+	LeftPalmAnimator->SetSlot(LeftHandSlot);
+	RightPalmAnimator->SetSlot(RightHandSlot);
 
 	LeftInteractionUI = CreateDefaultSubobject<UInteractionUIComponent>(TEXT("LeftInteractionUI"));
 	RightInteractionUI = CreateDefaultSubobject<UInteractionUIComponent>(TEXT("RightInteractionUI"));
@@ -397,11 +402,15 @@ void AVRPlayer::CommitStandingHeight(float Height)
 		ResetHMDTrackingCache(Height);
 }
 
+double AVRPlayer::GetStandingEyeHeight() const
+{
+	return CastChecked<URoomScaleMovementComponent>(GetCharacterMovement())->GetAuthoredStandingViewHeight() * PlayerScaleRatio;
+}
+
 double AVRPlayer::GetViewCeilingZ() const
 {
 	const auto* Capsule = GetCapsuleComponent();
-	// Both server calibration and the owning client's replicated scale share these standing dimensions.
-	const double StandingEye = CastChecked<URoomScaleMovementComponent>(GetCharacterMovement())->GetAuthoredStandingViewHeight() * PlayerScaleRatio;
+	const double StandingEye = GetStandingEyeHeight();
 	const double StandingHalf = FMath::Max(AuthoredCapsuleRadius, AuthoredCapsuleHalfHeight * PlayerScaleRatio);
 	const double Clearance = StandingEye > 0. && StandingHalf > 0.
 		? FMath::Max(0., 2. * StandingHalf * Capsule->GetShapeScale() - StandingEye) : 0.;

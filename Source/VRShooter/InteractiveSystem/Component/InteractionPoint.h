@@ -57,6 +57,7 @@ public:
 	void ReleaseReservation(UItemSlot* Slot);
 	void ConfirmWeld(UItemSlot* Slot, uint32 Id);
 	void ReconcileAttachment();
+	UInteractionPointSocket* GetPalmSocket(const UItemSlot& Slot, float& Progress) const;
 	AInteractableActor* GetActionTarget(bool& bSecondary) const;
 
 	virtual InteractablePointType GetInteractablePointType() override { return PointType; }

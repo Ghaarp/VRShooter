@@ -5,6 +5,11 @@
 	"Description": "",
 	"Modules": [
 		{
+			"Name": "PalmPoseEditor",
+			"Type": "UncookedOnly",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "VRShooterXRBridge",
 			"Type": "Runtime",
 			"LoadingPhase": "PostConfigInit"

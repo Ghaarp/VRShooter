@@ -289,11 +289,15 @@ void AInteractableActor::AttachmentTick(float DeltaTime)
 	}
 
 	AttachmentSession.TimeElapsed += FMath::Max(DeltaTime, 0.f);
-	const float AlphaTime = AttachmentTime > 0.f ? FMath::Clamp(AttachmentSession.TimeElapsed / AttachmentTime, 0.f, 1.f) : 1.f;
-	UpdateAttachmentTransform(AlphaTime);
+	UpdateAttachmentTransform(AttachmentProgress());
 
 	if (AttachmentSession.TimeElapsed >= AttachmentTime)
 		CompleteAttachment();
+}
+
+float AInteractableActor::AttachmentProgress() const
+{
+	return AttachmentTime > 0.f ? FMath::Clamp(AttachmentSession.TimeElapsed / AttachmentTime, 0.f, 1.f) : 1.f;
 }
 
 void AInteractableActor::UpdateAttachmentTransform(float Alpha)
