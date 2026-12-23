@@ -1,4 +1,5 @@
 #include "PalmKeys.h"
+#include "PalmKeyData.h"
 
 #include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
@@ -6,6 +7,59 @@
 #include "Animation/Skeleton.h"
 #include "Engine/SkeletalMesh.h"
 #include "UObject/SavePackage.h"
+
+void FPalmKeyTrack::Interpolate(TArray<FTransform>& Samples) const
+{
+	int32 Start = 0;
+	FQuat From = Samples[0].GetRotation();
+	if (!Previous.Contains(0))
+		From = Boundaries.Contains(0) ? Boundaries[0] : Seed;
+	Samples[0].SetRotation(From);
+	for (int32 I = 1; I < Samples.Num(); ++I)
+	{
+		const bool bKey = Previous.Contains(I);
+		const auto* Boundary = Boundaries.Find(I);
+		if (!bKey && !Boundary && I != Samples.Num() - 1)
+			continue;
+		const FQuat To = bKey ? Samples[I].GetRotation() : Boundary ? *Boundary : Seed;
+		for (int32 J = Start + 1; J < I; ++J)
+			Samples[J].SetRotation(FQuat::Slerp(From, To, double(J - Start) / (I - Start)));
+		Samples[I].SetRotation(To);
+		Start = I;
+		From = To;
+	}
+}
+
+UPalmKeyData* UPalmKeyData::Find(UAnimSequence* Clip)
+{
+	return Clip ? Cast<UPalmKeyData>(Clip->GetAssetUserDataOfClass(StaticClass())) : nullptr;
+}
+
+bool UPalmKeyData::Matches(const UAnimSequence& Clip) const
+{
+	const auto* Data = Clip.GetDataModel();
+	if (Version != 1
+		|| !Data
+		|| Data->GenerateGuid() != Model
+		|| (bStatic && (bInterpolate || Data->GetNumberOfFrames() != 1)))
+		return false;
+	for (const auto& Pair : Tracks)
+	{
+		const auto& Track = Pair.Value;
+		if (!Track.Seed.IsNormalized() || !Data->IsValidBoneTrackName(Pair.Key))
+			return false;
+		for (const auto& Marker : Track.Previous)
+			if (Marker.Key < 0 || Marker.Key > (bStatic ? 0 : Data->GetNumberOfFrames()) || !Marker.Value.IsNormalized())
+				return false;
+		for (const auto& Boundary : Track.Boundaries)
+			if (!bInterpolate
+				|| Boundary.Key < 0
+				|| Boundary.Key > Data->GetNumberOfFrames()
+				|| !Boundary.Value.IsNormalized())
+				return false;
+	}
+	return true;
+}
 
 namespace PalmKeys
 {

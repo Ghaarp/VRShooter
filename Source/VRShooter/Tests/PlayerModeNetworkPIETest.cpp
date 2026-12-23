@@ -2,6 +2,11 @@
 
 #include "Misc/AutomationTest.h"
 #include "Tests/PlayerModeTestTypes.h"
+#include "Tests/VRPoseTestTypes.h"
+#include "Tests/BodySupportFixture.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
+#include "Animation/UE5Skeleton/ControlRig/HandsControlRig.h"
+#include "Camera/CameraComponent.h"
 #include "Common/VRGameMode.h"
 #include "Player/VRController.h"
 #include "Player/BasicPlayer.h"
@@ -30,6 +35,9 @@ struct FPlayerModePIEState
 	int32 Stage = 0;
 	double Deadline = FPlatformTime::Seconds() + 60.;
 	double RespawnTime = 0.;
+	int32 MovingSamples = 0;
+	bool bSawHostContact = false;
+	bool bSawHostSwing = false;
 };
 
 class FCheckPlayerModePIE : public IAutomationLatentCommand
@@ -67,6 +75,8 @@ public:
 		}
 		if (!Server || LocalWorlds.Num() != 2)
 			return false;
+		if (State->Stage == 2)
+			return CheckMovingHost(*Server, *(LocalWorlds[0] == Server ? LocalWorlds[1] : LocalWorlds[0]));
 		if (State->Stage == 1 && FPlatformTime::Seconds() - State->RespawnTime < 1.)
 			return false;
 		int32 VRCount = 0;
@@ -128,9 +138,70 @@ public:
 			State->Stage = 1;
 			return false;
 		}
+		if (!State->bDedicated && !State->bLegacy && State->PrimaryMode == EPlayerPawnMode::VR)
+		{
+			// Substitute tracked input only after verifying both real Blueprint spawns and the respawn.
+			auto* Controller = Server->GetFirstPlayerController();
+			APawn* Pawn = Controller->GetPawn();
+			const FTransform Start(Pawn->GetActorQuat(), Pawn->GetActorLocation());
+			Controller->UnPossess();
+			Pawn->Destroy();
+			auto* Host = Server->SpawnActor<AVRHeightTestPlayer>(Start.GetLocation(), Start.Rotator());
+			if (!Test->TestNotNull(TEXT("Tracked VR listen host"), Host))
+				return true;
+			Controller->Possess(Host);
+			CastChecked<UXRRecenterTestComponent>(Host->GetXRRecenterComponent())->bTestHMDPositionTracked = true;
+			Host->TrackingPose.SetLocation(FVector::UpVector * 174.);
+			State->Stage = 2;
+			return false;
+		}
 		return true;
 	}
 private:
+	bool CheckMovingHost(UWorld& Server, UWorld& Client)
+	{
+		auto* Host = Cast<AVRHeightTestPlayer>(Server.GetFirstPlayerController()->GetPawn());
+		if (!Host)
+			return false;
+		Host->AddMovementInput(FVector::ForwardVector);
+		const auto* Mesh = Host->GetVRBodyMesh();
+		const auto* Rig = Mesh->GetMeshBodyRig();
+		const auto* IK = Host->FindComponentByClass<ULegsIKComponent>();
+		if (!Rig || !IK || Host->GetVelocity().Size2D() < 150.)
+			return false;
+		const uint64 Frame = Mesh->GetBodyPoseFrame();
+		if (!Test->TestTrue(TEXT("Current moving host Body and Hands"), Frame == GFrameCounter
+			&& Rig->GetLastSolveFrame() == Frame
+			&& Mesh->GetHandsRig()
+			&& Mesh->GetHandsRig()->GetLastSolveFrame() == Frame
+			&& Rig->CenteredCurrentPose()
+			&& Rig->GetBoundedViewHeight().IsSet()))
+			return true;
+		const FVector Camera = Host->GetCamera()->GetComponentLocation();
+		const FVector Socket = Mesh->GetSocketLocation(Host->GetVRViewSocketName());
+		if (!Test->TestTrue(TEXT("Moving listen host camera and socket match current support"),
+			Camera.Equals(Socket, 0.02) && FMath::IsNearlyEqual(Camera.Z, IK->GetLastViewSupportZ() + 174., 0.02)))
+			return true;
+		++State->MovingSamples;
+		const bool bContact = IK->GetLastSweep(true).SupportAnkle.IsSet();
+		State->bSawHostContact |= bContact;
+		State->bSawHostSwing |= !bContact;
+		if (!State->bSawHostContact || !State->bSawHostSwing)
+			return false;
+		for (TActorIterator<AVRHeightTestPlayer> It(&Client); It; ++It)
+		{
+			const auto* Remote = It->GetVRBodyMesh()->GetMeshBodyRig();
+			if (!Remote || Remote->GetLastSolveFrame() != GFrameCounter)
+				continue;
+			Test->TestFalse(TEXT("Simulated VR host has no local eye target"), Remote->GetBoundedViewHeight().IsSet());
+			Test->TestTrue(TEXT("VR peers keep their own rates"), BodySupportFixture::UsesTemplateRates(*Host)
+				&& BodySupportFixture::UsesTemplateRates(**It));
+			Test->AddInfo(FString::Printf(TEXT("Verified %d moving VR host frames through contact and swing"), State->MovingSamples));
+			return true;
+		}
+		return false;
+	}
+
 	FAutomationTestBase* Test;
 	TSharedRef<FPlayerModePIEState> State;
 };

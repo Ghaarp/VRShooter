@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Смена направления · Legs IK</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1119;--card:#131d2b;--rule:#29394d;--fg:#e9f1fb;--mute:#a8b8cd;--a:#87baff;--b:#c4a0ff;--l:#51e2c2;--r:#ffbb69}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1490px,100%);margin:auto;padding:16px clamp(8px,2vw,30px) 36px}
+header,.row,nav,.keys,.head{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+header,.head{justify-content:space-between}
+h1,h2,p{margin:0}h1{font-size:clamp(22px,2vw,30px);letter-spacing:-.7px;font-weight:650}h2{font-size:17px;font-weight:600}
+small,.keys,.muted,label,th{color:var(--mute);font-size:13px;font-weight:400}
+button,select,input{font:inherit;color:var(--fg);background:#1b2a3e;border:1px solid #374b64;border-radius:7px;min-height:33px;padding:4px 9px;min-width:0;max-width:100%}
+button,select,summary,input{cursor:pointer}
+button:hover,select:hover{background:#2b3c54;border-color:#58749b}
+:focus-visible{outline:2px solid var(--a);outline-offset:3px}
+:disabled{opacity:.45;cursor:default}
+input{accent-color:var(--l)}
+label select{font-size:14px;margin-left:4px}
+input[type=checkbox]{min-height:0;margin:0 3px 0 0;vertical-align:-2px}
+article,nav,section{border:1px solid var(--rule);border-radius:11px;background:var(--card);overflow:hidden;min-width:0}
+nav,section{margin-top:10px;padding:9px 12px}
+nav,.compact{gap:7px}
+#play{min-width:96px;font-weight:650;background:var(--l);border-color:transparent;color:#0a2133}
+#play:hover{background:#84efd5}
+#seek{flex:1;min-width:105px;padding:0}
+#clock{min-width:145px;text-align:right}
+#at{width:72px;cursor:text}
+.keys{margin:11px 0 7px}
+.spacer{margin-left:auto}
+.l{color:var(--l)}.r{color:var(--r)}
+.a{color:var(--a)}.b{color:var(--b)}
+#panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.head{padding:9px 12px}
+.head output{font-size:13px}
+.scene{height:clamp(262px,34vh,430px);background:#101927;border-block:1px solid var(--rule)}
+canvas{display:block;width:100%;height:100%}
+table{width:100%;border-collapse:collapse;text-align:right}
+th,td{padding:4px 10px}
+td{border-top:1px solid var(--rule)}
+th:first-child,td:first-child{text-align:left}
+tbody tr:hover{background:#18283c}
+#metrics{margin-bottom:4px}
+#plot{height:108px;position:relative}
+#chart{touch-action:none;cursor:crosshair}
+#cursor{position:absolute;inset:0 auto 0 0;width:1px;background:white;pointer-events:none}
+#jumps{gap:6px;margin-top:8px}
+#jumps button{font-size:13px}
+button[aria-current]{background:#293c55;color:#fff;border-color:var(--a)}
+details{margin-top:10px;color:var(--mute);font-size:13px;line-height:1.55}
+summary{cursor:pointer;color:var(--fg);font-weight:600}
+details p{margin:6px 0}
+@media(max-width:980px){
+  th,td{padding:4px 6px;font-size:12px}
+  nav{position:sticky;top:3px;z-index:1;box-shadow:0 6px 12px #080c1488}
+  #seek{order:6;flex:1 1 100%}
+  #clock{margin-left:auto}
+  .scene{height:244px}
+}
+@media(max-width:760px){
+  #panels{grid-template-columns:100%;gap:8px}
+  main{padding-block:10px 24px}
+  nav,section{padding:7px}
+  .keys{gap:5px 9px}
+  .spacer{margin-left:0}
+  #play{min-width:76px}
+  #scenario{max-width:100%}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div><h1>Смена направления</h1><small>Legs IK · Записи Unreal Engine на ровном полу</small></div>
+ <a href="/#stride" style="color:var(--l)" id="course" hidden>Склоны и препятствия ↗</a>
+ <div class="row compact">
+  <select id="scenario" aria-label="Действие">
+   <option value="run">Бег · 180° · вперёд → назад</option>
+   <option value="walk">Шаг · 180° · вперёд → назад</option>
+   <option value="stop">Бег → остановка</option>
+   <option value="walkrun">Шаг → бег</option>
+   <option value="runwalk">Бег → шаг</option>
+  </select>
+  <select id="mode" aria-label="Режим"><option>VR</option><option>Flat</option></select>
+  <select id="hz" aria-label="Частота записи"><option value="90">90 Гц</option><option value="60">60 Гц</option></select>
+  <select id="take" aria-label="Момент подачи команды в цикле шага"></select>
+ </div>
+</header>
+<section>
+ <div class="row">
+  <span>Ввод <b id="input"></b></span><span>Скорость <b id="velocity"></b></span>
+  <span>Фаза <b id="phase"></b></span><span>Баланс <b id="balance"></b></span>
+  <small class="spacer" id="timing"></small>
+ </div>
+ <div id="jumps" class="row">
+  <button id="command"></button><button id="turn"></button><button id="release"></button>
+  <button id="pelvisPeak" title="Самый большой скачок таза в A после команды"></button>
+  <button id="steady" hidden></button>
+  <button id="prev" title="Предыдущий отрыв">← Отрыв</button><button id="next" title="Следующий отрыв">Отрыв →</button>
+  <small id="status" class="spacer"></small>
+ </div>
+ <div id="examples" class="row compact" hidden style="margin-top:7px">
+  <small>VR · 90 Гц · бег · дубль 1</small>
+  <button id="exampleBody" title="Оцени высоту таза при вытягивании левой ноги">Таз · 126</button>
+  <button id="exampleFoot" title="Отрыв правой стопы на установившемся беге назад">Правая стопа · 232</button>
+  <small id="focusHint"></small>
+ </div>
+</section>
+<nav aria-label="Просмотр">
+ <button id="play">▶ Пуск</button>
+ <button id="back" title="Кадр назад" aria-label="Кадр назад">−1</button>
+ <button id="step" title="Кадр вперёд" aria-label="Кадр вперёд">+1</button>
+ <select id="speed" aria-label="Скорость просмотра">
+  <option value=".1">0,1×</option><option value=".25" selected>0,25×</option><option value=".5">0,5×</option>
+  <option value="1">1×</option><option value="2">2×</option>
+ </select>
+ <label><input id="loop" type="checkbox" checked>Повтор</label>
+ <input id="seek" type="range" min="0" aria-label="Кадр">
+ <label>Кадр <input id="at" type="number" min="0"></label><output id="clock"></output>
+</nav>
+<div class="keys">
+ <b class="l">● Левая</b><b class="r">● Правая</b><span>◇ Фаза опоры</span><span>○ Цель IK</span>
+ <label><input type="checkbox" id="ghost" checked>× Носок до IK</label>
+ <label><input type="checkbox" id="trail" checked>След 0,2 с</label>
+ <label><input type="checkbox" id="zoom">Крупно стопы</label>
+ <small class="spacer">Сетка 20 см · Ось X направлена вправо</small>
+</div>
+<div id="panels"></div>
+<section>
+ <div id="metrics" class="row compact">
+  <select id="metric" aria-label="График">
+   <option value="ballx">Носок после IK · |ΔX|, см</option>
+   <option value="cx">Носок до IK · |ΔX|, см</option>
+   <option value="aimx">Цель IK · |ΔX|, см</option>
+   <option value="post">Колено после IK · |Δ угла|, °</option>
+   <option value="pre">Колено до IK · |Δ угла|, °</option>
+   <option value="pelz">Таз · |ΔZ|, см</option>
+  </select>
+  <select id="side" aria-label="Нога на графике">
+   <option value="both">Максимум из двух ног</option><option value="0">Левая</option><option value="1">Правая</option>
+  </select>
+  <b class="a" id="a"></b><b class="b" id="b"></b>
+  <div class="row compact spacer"><small>Пик после команды</small><button class="a" id="peakA"></button><button class="b" id="peakB"></button></div>
+ </div>
+ <div id="plot"><canvas id="chart" aria-label="Изменения за кадр" title="Щёлкни или перетащи, чтобы выбрать кадр"></canvas><i id="cursor"></i></div>
+ <div class="row"><small>Жёлтая линия — команда. Зелёная — смена знака скорости или остановка. Белая — текущий кадр.</small>
+ <small class="spacer">Стрелки ← → по кадру · Пробел для паузы</small></div>
+</section>
+<details>
+ <summary>Как читать измерения</summary>
+ <p>Обе панели используют одинаковый ввод. При развороте команда меняет знак за один кадр. Момент фактической смены направления определяется по первой отрицательной скорости. Для остановки показан первый кадр со скоростью по модулю меньше 1 см/с.</p>
+ <p>Обе версии определяют контакт по текущей и прошлым позам. Постановка возможна при снижении подошвы до 1 см с учётом масштаба. Отрыв происходит при выходе из этой зоны или при подъёме со снижением веса в течение __CONFIRM_MS__ мс. После отрыва стопа должна выйти из зоны, чтобы снова получить опору.</p>
+ <div id="releaseHelp">
+  <p>В A свободная стопа сразу получает XY из анимации. В B при отрыве в первые __WINDOW_MS__ мс после команды к XY добавляется разница с предыдущим положением носка после IK. Она плавно убывает до нуля за __FADE_MS__ мс. Новая постановка или потеря фазы прекращает поправку сразу. Стенду известен момент команды. Саму смену весов клипов он отдельно не определяет.</p>
+  <p>Кнопка «Отрыв» с номером ведёт к наибольшему |ΔX| носка в A среди отрывов с компенсацией в B за первые 0,7 с после команды. При отсутствии таких событий доступен ближайший отрыв.</p>
+ </div>
+ <div id="lockHelp" hidden>
+  <p>В A цель стопы удерживает мировые XY от постановки до отрыва. В B цель каждый кадр получает XY исходной позы, а опора обновляется под текущей стопой. Метки постановки, опоры и отрыва совпадают. В обеих панелях выключена компенсация на отрыве.</p>
+  <p>«Сдвиг в опоре» показывает, сколько сантиметров прошёл носок по XY после IK за кадр, если фаза опоры длится хотя бы два кадра подряд. Прочерк означает, что такой пары кадров нет. Статус опоры показывает решение детектора. Носок при этом может быть выше пола.</p>
+  <p>Кнопка «Отрыв» ведёт к максимальному |ΔX| носка в A на отрывах за первые 0,7 с после команды. «Бег назад» открывает последнюю секунду выбранного дубля.</p>
+ </div>
+ <p>Обе версии сглаживают Z со скоростью 25. При фиксации цель может остаться на старой опоре, даже когда нога уже до неё не дотягивается. Строка «Цель − поза» показывает расхождение по X. Кнопка «Пик таза A» ведёт к наибольшему изменению высоты таза в A после команды.</p>
+ <p>Смена дубля сдвигает момент команды относительно цикла бега. Процент в списке — фаза последнего кадра до команды. В VR используется имитация шлема.</p>
+ <p>Пунктир показывает путь носка после IK в мировых координатах. Крест показывает исходную точку. Отрезок от креста до цели помогает увидеть разницу между позой и работой IK. Маркеры опоры относятся к цели. Досягаемость ноги может ограничить финальное положение кости.</p>
+ <p>В таблице приведены изменения по отдельным осям и углам за один кадр со знаком. График сравнивает модули этих изменений. Пики A и B ищутся от команды до конца записи.</p>
+ <p>Адрес страницы на паузе сохраняет выбранную запись и кадр. Частота вверху меняет саму запись, множитель рядом с кнопкой воспроизведения регулирует только скорость просмотра.</p>
+</details>
+</main>
+<script>
+"use strict";
+const data=__PIVOT_DATA__;
+const unlocked=__UNLOCKED__;
+const $=id=>document.getElementById(id);
+$('course').hidden=location.protocol!=='http:';
+$('releaseHelp').hidden=unlocked;
+$('lockHelp').hidden=!unlocked;
+if(unlocked){
+ document.title='Фиксация стоп · Развороты';
+ document.querySelector('h1').textContent='Разворот · Фиксация стоп';
+ $('course').href='/#lock';
+ $('course').textContent='Фиксация на склонах ↗';
+}
+const colors=['#51e2c2','#ffbb69'], names=['Л','П'];
+const fmt=(n,d=2)=>Number.isFinite(n)?n.toFixed(d).replace(/^-0(\.0+)?$/,'0$1').replace('.',','):'—';
+const signed=(n,d=2)=>(Number.isFinite(n)&&+n.toFixed(d)>0?'+':'')+fmt(n,d);
+const percent=n=>n>=0?fmt(n*100,1)+' %':'—';
+const rows=['Состояние','Носок до IK · ΔX, см','Цель · ΔX, см','Носок после IK · ΔX, см','Поправка X, см','Колено до → после, °','Колено после · Δ, °','Цель − поза · X, см','Вес · Вытяжение ноги'];
+if(unlocked)rows[4]='Сдвиг в опоре · XY, см';
+const labels=unlocked?['С фиксацией XY','Без фиксации XY']:['Прямые XY','Компенсация на отрыве'];
+const panels=labels.map((label,s)=>{
+ const element=document.createElement('article');
+ element.innerHTML='<div class="head"><h2 class="'+(s?'b':'a')+'">'+(s?'B':'A')+' · '+label+'</h2><output></output></div>'+
+   '<div class="scene"><canvas aria-label="'+label+'"></canvas></div>'+
+   '<table><thead><tr><th>Текущий кадр</th><th class="l">Левая</th><th class="r">Правая</th></tr></thead><tbody>'+
+   rows.map(name=>'<tr><td>'+name+'</td><td></td><td></td></tr>').join('')+'</tbody></table>';
+ $('panels').append(element);
+ return {canvas:element.querySelector('canvas'),status:element.querySelector('output'),rows:element.querySelectorAll('tbody tr')};
+});
+let record, index=0, events, featured, turn, playing=false, start, position, series, bounds;
+
+function delta(frames,i,side,key){
+ if(!i)return null;
+ return frames[i].legs[side][key]-frames[i-1].legs[side][key];
+}
+function releases(r){
+ const result=[];
+ r.panels[1].forEach((frame,i)=>frame.legs.forEach((l,n)=>{
+  if(l.rise)result.push({i,n,active:unlocked||Math.abs(l.offx)>1e-6,distance:Math.abs(delta(r.panels[0],i,n,'ballx'))});
+ }));
+ return result;
+}
+function highlight(r,all){
+ return all.filter(e=>e.active&&e.i>=r.command&&e.i<=r.command+.7*r.hz).sort((a,b)=>b.distance-a.distance)[0];
+}
+function initial(){
+ const hz=Math.max(...data.map(t=>t.hz));
+ const runs=data.filter(r=>r.scenario==='run'&&r.mode==='VR'&&r.hz===hz);
+ const score=r=>highlight(r,releases(r))?.distance??-1;
+ return runs.sort((a,b)=>score(b)-score(a))[0]??data[0];
+}
+function openRecord(r,frame){
+ pause();
+ record=r;
+ const [frames]=r.panels;
+ for(const key of ['scenario','hz','mode'])$(key).value=r[key];
+ const takes=data.filter(t=>t.mode===r.mode&&t.scenario===r.scenario&&t.hz===r.hz);
+ $('take').replaceChildren(...takes.map(t=>new Option('Дубль '+(t.take+1)+' · '+percent(t.panels[0][t.command-1]?.phase),t.take)));
+ $('take').value=r.take;
+ $('take').hidden=takes.length<2;
+ $('seek').max=$('at').max=frames.length-1;
+ events=releases(r);
+ const nearest=events.reduce((a,b)=>!a||Math.abs(b.i-r.command)<Math.abs(a.i-r.command)?b:a,null);
+ featured=highlight(r,events)??nearest;
+ const stopping=r.scenario==='stop';
+ const reverse=r.scenario==='run'||r.scenario==='walk';
+ turn=frames.findIndex((f,i)=>i>=r.command&&(reverse?f.vx<0:stopping&&Math.abs(f.vx)<1));
+ $('command').textContent='Команда · '+r.command;
+ const peak=frames.reduce((p,f,i)=>i>=r.command&&Math.abs(f.pelz-frames[i-1].pelz)>Math.abs(frames[p].pelz-frames[p-1].pelz)?i:p,r.command);
+ $('pelvisPeak').textContent='Пик таза A · '+peak;
+ $('pelvisPeak').onclick=()=>seek(peak);
+ $('steady').hidden=!unlocked||!reverse;
+ $('steady').textContent=(r.scenario==='walk'?'Шаг':'Бег')+' назад · '+(frames.length-r.hz);
+ $('steady').onclick=()=>seek(frames.length-r.hz);
+ $('turn').hidden=turn<0;
+ $('turn').textContent=(stopping?'Остановка':'Разворот')+' · '+turn;
+ $('release').hidden=!featured;
+ if(featured)$('release').textContent='Отрыв '+names[featured.n]+' · '+featured.i;
+ bounds=fit(r.panels);
+ plot();
+ render(frame??featured?.i??r.command);
+}
+function navigate(){
+ const [scenario,take,hz,mode,frame]=location.hash.slice(1).split('/');
+ const r=data.find(t=>t.scenario===scenario&&t.take===+take&&t.hz===+hz&&t.mode===mode);
+ openRecord(r??initial(),r&&/^\d+$/.test(frame)?+frame:undefined);
+}
+let pendingLink;
+function remember(){
+ const hash=['#'+record.scenario,record.take,record.hz,record.mode,index].join('/');
+ // Coalesce scrubbing events so a long drag cannot exhaust the browser's history update limit.
+ clearTimeout(pendingLink);
+ if(location.hash!==hash)pendingLink=setTimeout(()=>history.replaceState(null,'',hash),100);
+}
+function canvas(node){
+ const scale=devicePixelRatio||1,w=node.clientWidth,h=node.clientHeight;
+ const width=Math.round(w*scale),height=Math.round(h*scale);
+ if(node.width!==width||node.height!==height){node.width=width;node.height=height}
+ const c=node.getContext('2d');
+ c.setTransform(scale,0,0,scale,0,0);c.clearRect(0,0,w,h);
+ return [c,w,h];
+}
+function path(c,points,color,width=1,dash=[]){
+ c.beginPath();c.setLineDash(dash);c.strokeStyle=color;c.lineWidth=width;
+ for(const [x,y] of points)c.lineTo(x,y);
+ c.stroke();c.setLineDash([]);
+}
+function circle(c,[x,y],r,fill,stroke,width=1.5){
+ c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=fill;c.fill();
+ if(stroke){c.lineWidth=width;c.strokeStyle=stroke;c.stroke()}
+}
+// Both panels use the same fixed scale. Only the horizontal origin follows the capsule.
+function fit(group){
+ let radius=65,low=-10,high=90,foot=32;
+ for(const frames of group)for(const f of frames){
+  high=Math.max(high,f.pelz);
+  for(const l of f.legs)for(const name of ['ball','ankle','aim','c','hip','knee']){
+   radius=Math.max(radius,Math.abs(l[name+'x']-f.x));
+   const z=l[name+'z'];
+   low=Math.min(low,z);high=Math.max(high,z);
+   if(name!=='hip'&&name!=='knee')foot=Math.max(foot,z);
+  }
+ }
+ return {radius:radius+9,low:low-6,high:high+12,foot:foot+8};
+}
+function scene(s,f){
+ const {canvas:node,status,rows}=panels[s];
+ const [c,w,h]=canvas(node), frames=record.panels[s];
+ const top=$('zoom').checked?bounds.foot:bounds.high;
+ const k=Math.min(h/(top-bounds.low),w/(2*bounds.radius));
+ const base=(h+(top+bounds.low)*k)/2;
+ const P=(x,z)=>[w/2+(x-f.x)*k,base-z*k];
+ const span=w/k/2;
+ c.fillStyle='#1f3146';c.fillRect(0,base,w,h-base);
+ for(let x=Math.floor((f.x-span)/20)*20;x<f.x+span;x+=20){
+  const u=P(x,0)[0];path(c,[[u,0],[u,h]],'#263549');
+  path(c,[[u,base],[u,base+6]],'#a7bed8',1.5);
+ }
+ for(let z=20;z<base/k;z+=20)path(c,[[0,P(0,z)[1]],[w,P(0,z)[1]]],'#203044');
+ path(c,[[0,base],[w,base]],'#9fb7cd',1.6);
+ path(c,[[w/2,0],[w/2,base]],'#62758b',1,[3,6]);
+ c.lineCap=c.lineJoin='round';
+ const line=Math.max(4,Math.min(16,6*k));
+ const pelvis=P(f.pelx,f.pelz);
+ const order=f.legs[0].hold?[1,0]:[0,1];
+ for(const n of order){
+  const l=f.legs[n],col=colors[n];
+  if($('trail').checked){
+   const track=frames.slice(Math.max(0,index-Math.round(.2*record.hz)),index+1);
+   path(c,track.map(t=>P(t.legs[n].ballx,t.legs[n].ballz)),col+'bb',2,[2,4]);
+  }
+  const bone=['hip','knee','ankle','ball'].map(key=>P(l[key+'x'],l[key+'z']));
+  path(c,[pelvis,bone[0]],'#8094ae',5);
+  path(c,bone,'#07101b',line+5);path(c,bone,col,line);path(c,bone.slice(0,3),'#12223799',line*.44);
+  bone.forEach((point,j)=>circle(c,point,j===1?line*.65:j===3?3:line*.46,'#101c2b',col,2));
+  const aim=P(l.aimx,l.aimz), [a,b]=aim;
+  if(l.hold&&f.applied)path(c,[[a-9,b],[a,b-9],[a+9,b],[a,b+9],[a-9,b]],col,2);
+  circle(c,aim,5.4,'transparent',col,1.5);
+  if($('ghost').checked){
+   const [x,y]=P(l.cx,l.cz);
+   if(Math.hypot(a-x,b-y)>7)path(c,[[x,y],aim],col+'cc',1.7,[5,4]);
+   for(const d of [1,-1]){
+    const stroke=[[x-5,y-5*d],[x+5,y+5*d]];
+    path(c,stroke,'#0b1119',4);path(c,stroke,'#fff',1.8);
+   }
+  }
+  const state=!f.applied?'Штатный IK':l.land?'Постановка':l.rise?'Отрыв':l.hold?'Опора':'Перенос';
+  const change=key=>signed(delta(frames,index,n,key));
+  const held=l.hold&&frames[index-1]?.legs[n].hold;
+  const measure=unlocked?(held?fmt(Math.hypot(delta(frames,index,n,'ballx'),delta(frames,index,n,'bally'))):'—'):signed(l.offx);
+  const values=[state,change('cx'),change('aimx'),change('ballx'),measure,fmt(l.pre,1)+' → '+fmt(l.post,1),change('post')];
+  values.push(signed(l.aimx-l.cx),(f.applied?percent(l.weight):'—')+' · '+percent(l.reach));
+  rows.forEach((row,j)=>{
+   const cell=row.cells[n+1];
+   cell.textContent=values[j];
+   if(j===0)cell.className=n?'r':'l';
+  });
+ }
+ circle(c,pelvis,5,'#ecf2fa','#0b1119');
+ status.textContent='Таз ΔZ '+signed(delta(frames,index,0,'pelz'))+' см';
+}
+const margin=42;
+function xAt(i){
+ return margin+($('chart').clientWidth-margin-5)*i/(record.panels[0].length-1);
+}
+function plot(){
+ const [c,w,h]=canvas($('chart'));
+ const key=$('metric').value, side=$('side').value;
+ $('side').disabled=key==='pelz';
+ series=record.panels.map(frames=>frames.map((f,i)=>{
+  const d=n=>Math.abs(delta(frames,i,n,key));
+  return side==='both'?Math.max(d(0),d(1)):d(+side);
+ }));
+ const top=Math.max(1,...series.flat()), y=v=>h-9-v/top*(h-19);
+ c.font='12px Segoe UI,sans-serif';c.fillStyle='#b8c5d5';c.textAlign='right';
+ for(const v of [0,top/2,top]){
+  path(c,[[margin,y(v)],[w-5,y(v)]],'#314358');
+  c.fillText(fmt(v,v===0?0:1),margin-6,y(v)+4);
+ }
+ const markers=[[record.command,'#ffbb69'],[turn,'#51e2c2']];
+ for(const [i,col] of markers)if(i>=0)path(c,[[xAt(i),0],[xAt(i),h]],col,1.6,[5,3]);
+ series.forEach((values,s)=>{
+  const color=s?'#c4a0ff':'#87baff', name=s?'B':'A';
+  const peak=values.reduce((best,v,i)=>i>=record.command&&v>values[best]?i:best,record.command);
+  const button=$('peak'+name);
+  button.textContent=name+' · '+peak+' · '+fmt(values[peak]);
+  button.onclick=()=>seek(peak);
+  path(c,values.map((v,i)=>[xAt(i),y(v)]),color,s?2:2.5,s?[6,4]:[]);
+  circle(c,[xAt(peak),y(values[peak])],s?3:5,color);
+ });
+}
+function render(i){
+ const frames=record.panels[0];
+ index=Math.min(frames.length-1,Math.max(0,Math.round(i)));
+ const f=frames[index];
+ $('seek').value=index;
+ if(document.activeElement!==$('at'))$('at').value=index;
+ $('clock').textContent='из '+(frames.length-1)+' · '+fmt(index/record.hz,3)+' с';
+ $('input').textContent=signed(f.input,0)+' см/с';
+ $('velocity').textContent=signed(f.vx,1)+' см/с';
+ $('phase').textContent=percent(f.phase);
+ $('balance').textContent=f.valid?signed(f.direct,3):'—';
+ $('timing').textContent=index===record.command?'Смена команды':signed((index-record.command)*1000/record.hz,0)+' мс от команды';
+ $('back').disabled=index===0;$('step').disabled=index===frames.length-1;
+ $('prev').disabled=!events.some(e=>e.i<index);$('next').disabled=!events.some(e=>e.i>index);
+ $('status').textContent=f.legs.map((l,n)=>l.rise?'Отрыв '+names[n]:l.land?'Постановка '+names[n]:'').filter(Boolean).join(' · ');
+ $('focusHint').textContent=record!==example?'':index===126?'Взгляни на таз и вытяжение левой ноги.':
+                            index===232?'Сравни движение правого носка при отрыве.':'';
+ for(const [id,n] of [['command',record.command],['turn',turn],['release',featured?.i]]){
+  if(index===n)$(id).setAttribute('aria-current','true');else $(id).removeAttribute('aria-current');
+ }
+ record.panels.forEach((panel,s)=>{
+  scene(s,panel[index]);
+  $(s?'b':'a').textContent=(s?'B ':'A ')+(index?fmt(series[s][index]):'—');
+ });
+ $('cursor').style.left=xAt(index)+'px';
+ if(!playing)remember();
+}
+let animation;
+function pause(){
+ cancelAnimationFrame(animation);
+ playing=false;
+ $('play').textContent='▶ Пуск';
+}
+function seek(i){
+ pause();
+ render(Number.isFinite(i)?i:index);
+}
+function tick(now){
+ if(!playing)return;
+ const count=record.panels[0].length;
+ position+=Math.max(0,now-start)/1000*record.hz*Number($('speed').value);
+ start=now;
+ if(position>=count){
+  if(!$('loop').checked)return seek(count-1);
+  position%=count;
+ }
+ if(Math.floor(position)!==index)render(Math.floor(position));
+ animation=requestAnimationFrame(tick);
+}
+$('play').onclick=()=>{
+ if(playing)return seek(index);
+ if(index===record.panels[0].length-1)render(0);
+ position=index;start=performance.now();playing=true;
+ $('play').textContent='Ⅱ Пауза';
+ animation=requestAnimationFrame(tick);
+};
+$('back').onclick=()=>seek(index-1);
+$('step').onclick=()=>seek(index+1);
+$('at').onfocus=()=>seek(index);
+$('at').onchange=()=>{
+ seek($('at').valueAsNumber);
+ $('at').value=index;
+};
+$('at').onkeydown=e=>{if(e.key==='Enter')$('at').blur()};
+$('seek').oninput=()=>seek(+$('seek').value);
+$('command').onclick=()=>seek(record.command);
+$('turn').onclick=()=>seek(turn);
+$('release').onclick=()=>seek(featured.i);
+$('prev').onclick=()=>seek(events.findLast(e=>e.i<index).i);
+$('next').onclick=()=>seek(events.find(e=>e.i>index).i);
+for(const key of ['scenario','take','mode','hz'])$(key).onchange=()=>{
+ const group=data.filter(r=>r.mode===$('mode').value&&r.hz===+$('hz').value&&r.scenario===$('scenario').value);
+ openRecord(group.find(r=>r.take===+$('take').value)??group[0]);
+};
+for(const key of ['trail','ghost','zoom'])$(key).onchange=()=>render(index);
+for(const key of ['metric','side'])$(key).onchange=()=>{plot();render(index)};
+function scrub(e){
+ const x=e.clientX-$('chart').getBoundingClientRect().left;
+ seek((x-margin)/(xAt(1)-margin));
+}
+$('chart').onpointerdown=e=>{
+ $('chart').setPointerCapture(e.pointerId);
+ scrub(e);
+};
+$('chart').onpointermove=e=>{if($('chart').hasPointerCapture(e.pointerId))scrub(e)};
+window.onresize=()=>{plot();render(index)};
+window.onhashchange=navigate;
+document.onkeydown=e=>{
+ if(e.target.matches('select,input,summary')||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.code==='Space'&&e.target.matches('button'))return;
+ if(['ArrowRight','ArrowLeft','Space'].includes(e.code)){
+  e.preventDefault();
+  if(e.code==='Space')$('play').click();else seek(index+(e.code==='ArrowRight'?1:-1));
+ }
+};
+for(const opt of [...$('hz').options])if(!data.some(t=>t.hz===+opt.value))opt.remove();
+const example=unlocked&&data.find(r=>r.mode==='VR'&&r.hz===90&&r.scenario==='run'&&r.take===0);
+$('examples').hidden=!example;
+$('exampleBody').onclick=()=>openRecord(example,126);
+$('exampleFoot').onclick=()=>openRecord(example,232);
+navigate();
+</script>
+</body>
+</html>

@@ -1,12 +1,12 @@
 # Desktop observer and player selection
 
-Updated 2026-12-15.
+Updated 2026-12-22.
 
 ## VR hand poses
 
 `BP_VRPlayer` owns one Palm Animator per hand. Each has a Manny hand preview,
-a free pose slot, channels and a Grab fallback for the free thumb. The existing
-`ABP_Locomotion` uses two independent linked instances of
+a free pose slot, channels and a Grab fallback for the free thumb. The shared
+`ABP_LocomotionReworked` uses two independent linked instances of
 `/Game/PlayerAnimation/Hands/ABP_Palm` tagged `LeftPalm` and `RightPalm`.
 Keep those tags when editing the graph. The linked nodes affect only the
 19 finger joints of their respective hands. They use Manny's reference offsets
@@ -19,11 +19,10 @@ the original skin weights, including forearm influences. The preview and body
 match under the same final bone transforms. The static item viewport has no
 live elbow tracking or character post-process to drive wrist corrections.
 
-The old XR sequences remain on disk. Their assignments were cleared from
-both free hands and item previews. The channel bindings, masks and modes
-remain configured. Until a base is assigned, a free hand passes the incoming
-body animation through. Controller input affects fingers only after the
-corresponding animations have been assigned.
+Free hands and item sockets can keep their channel bindings, masks and modes
+while animation slots are empty. Until a base is assigned,
+a free hand passes the incoming body animation through. Desktop players
+always pass through the incoming finger pose. Author new clips on `SK_Mannequin`.
 
 ### Fit a new grip
 
@@ -32,9 +31,15 @@ corresponding animations have been assigned.
    for that side. Position the component under the intended interaction
    point. The mesh stores its own wrist offset. Keep the socket pivot at
    the grip and use a separate socket for each side.
+   The open pose window follows location, rotation and scale when you finish a
+   Blueprint viewport drag or commit a value in Details. Blueprint Undo and
+   Redo also update placement in Edit and Preview. An unfinished drag leaves
+   the last placement visible. Save your pose work before compiling or changing
+   the component structure. Compilation reloads the bound animation.
 2. Assign a non-additive Anim Sequence on `SK_Mannequin` as **Base Pose**,
-   or choose **Edit Hand Pose** and start from **Base**. The first frame supplies
-   the grip. Leaving the socket base empty preserves the free-hand result.
+   or choose **Edit Hand Pose** and start from **Base**. Author the complete grip
+   here. Attachment blends into that first frame even with zero channels.
+   Leaving the socket base empty preserves the free-hand result.
 3. For a responsive grip add a channel, select its fingers, then assign that
    hand's Boolean or Axis1D **Input Action** and optional Boolean **Touch Action**.
    Use actions with continuous mappings in the active context. A threshold
@@ -45,19 +50,51 @@ corresponding animations have been assigned.
    a touch pose the curl starts at base. Choose **Sequence Time** to sample
    **Animation** from the first frame at contact to the last at full pressure.
    Any positive pressure requests contact even without a touch sensor.
-5. In **Edit Hand Pose**, choose **Base**, **Touch Pose** or **Channel**. In
-   **Edit**, step through the selected joints, rotate with the viewport widget
-   or the numeric fields and press **Set Key** before changing frames. New clips start with
-   one frame interval. Set the interval count before the first key for a longer
-   motion. Scrubbing only reads the clip. **Undo key** removes the latest key.
+5. In **Edit Hand Pose**, choose **Base**, **Touch Pose** or **Channel**.
+   Static poses have one editable position. For an interpolated **Sequence Time**
+   motion, enter **Target intervals** beside the timeline and choose a command.
+   **Extend** keeps all existing frames and holds the last pose through the added
+   range. **Rescale** spreads or compresses keys across the new range. Rescaling
+   from 1 to 20 moves the end key to frame 20 and gives 21 samples, frames
+   0 through 20. Use 19 intervals for exactly 20 samples. Changing the number
+   alone leaves the clip untouched. A collision between two keys of one bone
+   cancels the operation and identifies the source frames. Frame rate
+   stays fixed. Older frame-local clips and clips with additional timed data
+   keep their normal editing options and cannot be resized here.
+6. In **Edit**, pick a joint in the **Bone Tree** on the right. Dimmed bones
+   are outside the target or cannot be rotated. Use the viewport gizmo or the
+   local rotation fields. Changing joint or frame, entering **Preview** or saving
+   records a pending rotation in the working copy. **Set Key** can also pin an
+   unchanged rotation. Scrubbing alone adds no keys.
+7. Drag the playhead below the viewport, enter a frame or click a diamond.
+   **Hand** summarizes keys across the active mask. The lower row shows the
+   selected joint. **Delete Key** removes only its current key. **Undo** cancels
+   a pending rotation first, then reverses the latest key operation.
+   **Ctrl+Z** does the same once per press in the active Edit Hand Pose window.
+   Undoing a resize also restores the original cursor, keys and pending rotation.
+   While typing, it undoes text edits. In **Preview** or with an empty pose
+   history, it leaves the pose and Blueprint alone.
    **Discard** reloads the bound animation. Closing drops unsaved edits.
-6. Use **Preview** to combine pressure sliders and touch checkboxes. **Reset
-   preview** clears them. **Save As** creates a clip and changes only the chosen
-   property. Save the item Blueprint to persist that binding. **Update original**
-   affects every user of the animation. Reopen after structural changes to the
-   Blueprint. Compiling reloads the selection from the Blueprint.
+8. A new **Interpolated** motion starts and ends at the initial pose unless those
+   frames have explicit keys. **Extend** remembers the previous final pose
+   without adding visible keys. Key the last frame to keep the finger curled at
+   full pressure. **Frame by frame** preserves neighboring samples in older
+   clips. Deleting a key there restores the original rotation at that frame.
+9. In **Preview**, combine pressure sliders and touch checkboxes. **Reset
+   preview** clears them. Return to **Edit** to resume at the same joint and
+   frame. **Save As** suggests an editable name based on the socket and target.
+   For `GripHandleRight`, **Base** suggests `AS_GripHandleRight_BasePose`.
+   Channel numbers start at zero and match the buttons. **Channel 0** suggests
+   `AS_GripHandleRight_Channel0Pose`. On a socket with a second channel,
+   **Channel 1** uses the suffix `_Channel1Pose` and its **Touch Pose** uses
+   `_Channel1TouchPose`.
+   Choose an unused path. Only the selected property gets the new clip.
+   Save the item Blueprint to persist that binding. **Update original** writes
+   to the existing animation for all its users, including length-only changes.
+   Either save clears local undo. A failed write keeps the working copy for retry.
 
-The two handle sockets on `BP_SemiAutoRevoler` retain their index channels.
+On `BP_SemiAutoRevoler`, `GripHandleRight` gets its grip from the existing
+Base Pose. Its only channel is the index motion. Both sides retain their index bindings.
 Reuse these channels when assigning new clips. The free hand maps the three lower
 fingers to Grab, the index to the action axis and the thumb to stick touch.
 With no supported binding the thumb follows Grab. Tune controller profiles
@@ -70,8 +107,10 @@ state. No finger input is sent to other players.
 
 `AFlatScreenPlayer` derives directly from `ABasicPlayer`. Its configured asset is
 `/Game/Player/BP_FlatScreenPlayer`. It shares the Manny mesh, locomotion actions
-and landing curve with BP_VRPlayer. The desktop pawn uses ABP_LocomotionReworked
-and the VR pawn uses ABP_Locomotion.
+and landing curve with `BP_VRPlayer`. Both use `ABP_LocomotionReworked`.
+VR measures its standing and crouching eye heights from `AS_Neutral_Pose`
+and `AS_CrouchLF_Pose` in [LocomotionReworked/Poses](../../../Content/PlayerAnimation/LocomotionReworked/Poses).
+The three aim sweeps and the `AO_Normal` preview also use `AS_Neutral_Pose`.
 
 Select **Legs IK** in either player Blueprint to tune that pawn independently.
 **Limits** controls maximum foot height difference and leg reach. **Support**
@@ -82,26 +121,42 @@ speeds. **Pose** sets the pelvis offset. The two Blueprints inherit the
 The legacy `BodyIKHelper` has its own settings. The visual height limit does
 not change the movement component's step height.
 
-With two valid boxes in motion, the signed `FootSupportBalance` curve mixes
-both world heights throughout swing. Only the heavier planted leg constrains
-the pelvis. Its reach correction fades to zero at equal shares using smoothstep
-on the absolute balance. Local VR applies the same weight to additional pelvis
-travel for eye alignment. Both legs retain the final reach limit. At rest the
-lower box sets the height and both planted legs constrain the pose when feasible.
+The moving solve follows the centered animated foot in XY. Each foot gets
+one oriented box sweep. A walkable surface can support a foot. A side face
+only provides clearance and retains that foot's last filtered ground height.
+The split guard suspends terrain above 53% of the shorter leg for VR and
+65% for Flat. At rest the lower valid surface sets the support height.
 
-While moving on two valid boxes, the lighter planted foot can start lifting
-before swing if its box is lower and the solved hip already puts it out of
-reach. Each frame tests the ankle at the box with the current leg limit.
-The same smoothstep weight closes the gap from that limited sole to smoothed
-body support in world Z. A higher interpolated sole stays higher. A reachable
-box never triggers lift through interpolation lag alone. Swing immediately
-preserves the full animated minimum before the final reach limit. When reach
-returns, load reverses or movement stops, interpolation continues from the
-last limited height. This correction leaves the pelvis and eye targets intact.
+**Project Settings → Game → Locomotion → Foot Support** controls transfer timing.
+The animation instance reads `FootSupportBalance` from the clips contributing
+to the current pose, with `BodyPosition` as a fallback per clip. Missing tracks
+carry no weight. Authored zero keeps its weight. A foot releases on leaving
+the scaled 1 cm band or after rising and unloading for **Support Release
+Seconds** (0.020 s). Landing requires a level or descending sole in the band
+after rearming above it. At release, the previous solved toe height eases
+toward the animated lift over support. The higher of this request and box
+clearance sets the swing target. The last filtered world Z advances toward
+the new target once per update at speed 20. The rig then limits reach to 99%.
+The target can lag the surface. Both feet can slide during stance.
+
+Each leg uses its filtered ankle height to propose a reachable pelvis height.
+The same range constrains the mix during stance, with full influence at half
+load. Both players use pelvis speed 17 for ground response and correction.
+
+The terrain shift in source frames is the negative signed angle between
+walkable contacts along travel divided by **Support Degrees Per Frame** (10).
+It eases at the pelvis rate, returning toward zero during a side contact.
+A sustained 30° ascent delays the balance by three frames. The same descent
+advances it by three. **Support Offset Frames** adds a manual shift immediately
+and defaults to zero. Only the sampling time for load sharing changes.
+Contact detection, clip playback and events keep their original timing.
 
 For local VR, the Body rig aligns `VRViewPoint` and the camera to
 `ViewSupportZ + min(TrackedEyeHeight, StandingEyeHeight)` in world units.
 The accepted standing calibration limits height above the smoothed support.
+During active movement, the torso absorbs the eye adjustment and preserves
+the solved pelvis. The view uses the original unshifted animation curve
+and follows terrain at the same pelvis rate of 17.
 On a continuous ramp the support follows the plane under the character center.
 On steps it follows the boxes and weight transfer in both directions. The camera
 moves the shared tracking origin once before physics. Repeated camera reads
@@ -113,13 +168,14 @@ The head and camera can intersect low overhead geometry until the separate
 In either locomotion AnimBP, open **Class Defaults → Play Rate Settings**.
 `C_WalkingStrideBySpeed` and `C_RunningStrideBySpeed` supply the base stride.
 `/Game/PlayerAnimation/Curves/C_StrideScaleBySlope` then multiplies it by
-1.00 at 0°, 0.95 at 15°, 0.80 at 30° and 0.70 from 45° onward. The angle
+1.00 at 0°, 0.82333333 at 15°, 0.58666667 at 30° and 0.42 from 45° onward. The angle
 follows actual horizontal travel over the face under the mesh pivot. Uphill
 and downhill share the same response. Contour travel targets 1.
 **Slope Half Life** smooths only this factor in seconds (0.06 by default,
 zero for immediate response). Stop, fall, teleport or loss of the walkable
 surface resets it. Standing and Crouch share the final stride and playback
-rate. The pose offset uses the same stride. Gameplay speed stays unchanged.
+rate. All twelve directional Blend Spaces receive Stride directly. WalkRun
+keeps its own smoothing. Gameplay speed stays unchanged.
 
 The existing GM_VR retains BP_FlatScreenPlayer as its Default Pawn Class fallback
 and selects a configured VR/Flat Blueprint per connection. It retains

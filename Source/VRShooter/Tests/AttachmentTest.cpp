@@ -429,7 +429,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReleaseCollisionGeometryTest, "VRShooter.Inter
 bool FReleaseCollisionGeometryTest::RunTest(const FString& Parameters)
 {
 	FAttachmentWorld Scene;
-	USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/XRMannequins/Meshes/SKM_MannyXR_left.SKM_MannyXR_left"));
+	USkeletalMesh* Mesh = PalmFixture::LeftPreview();
 	if (!TestTrue(TEXT("Two-bone skeletal fixture loads"), Mesh && Mesh->GetRefSkeleton().GetNum() >= 2))
 		return false;
 	UPhysicsAsset* Asset = NewObject<UPhysicsAsset>();

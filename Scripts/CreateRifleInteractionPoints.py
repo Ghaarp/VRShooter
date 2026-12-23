@@ -1,6 +1,6 @@
 """Add grip frames to BP_Rifle; --verify-only checks saved data.
 
-Socket components show the corresponding XR hand mesh in the editor and are
+Socket components show the corresponding Manny hand mesh in the editor and are
 hidden in game. These are initial wrist frames, not authored finger poses.
 Creation stages root-relative components; the saved Blueprint additionally has
 an SCS bone binding for the foreend, authored through the native editor API.
@@ -47,7 +47,7 @@ def create(bp):
                                               relative_rotation=unreal.Rotator(roll=side * 90)))
             socket.set_collision_profile_name('NoCollision')
             socket.set_simulate_physics(False)
-            mesh = unreal.load_asset('/Game/XRMannequins/Meshes/SKM_MannyXR_' + suffix.lower())
+            mesh = unreal.load_asset('/Game/PlayerAnimation/Hands/SKM_MannyHand_' + suffix)
             assert isinstance(mesh, unreal.SkeletalMesh)
             socket.set_skeletal_mesh_asset(mesh)
             socket.set_visibility(True)

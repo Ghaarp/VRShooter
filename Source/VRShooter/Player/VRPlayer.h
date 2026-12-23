@@ -153,8 +153,8 @@ protected:
 	void InitializeLocalTracking();
 	mutable FTransform LastHMDTransform = FTransform(FQuat::Identity, FVector(0., 0., 170.));
 	
-	// Properties ---------------------------------------
-	UPROPERTY(Config, EditDefaultsOnly, Category = "VRSettings|Height", meta = (ClampMin = "0", Units = "cm"))
+	// Eye height above the floor at spawn. XR Recenter can recalibrate the current pawn.
+	UPROPERTY(EditDefaultsOnly, Category = "VRSettings|Height", meta = (DisplayName = "Default Standing Eye Height", ClampMin = "0", Units = "cm"))
 	float StandingEyeHeightCm;
 
 	UPROPERTY(EditAnywhere, Category = "VRSettings")
@@ -271,7 +271,7 @@ private:
 	void CommitStandingHeight(float Height);
 	bool ApplyStandingScale(float Ratio, bool bPreserveCapsuleBase, bool bCheckCollision);
 
-	void ApplyCapsuleHeight(float HalfHeight, bool bPreserveBase);
+	void ApplyCapsuleHeight(float HalfHeight, bool bPreserveBase, ETeleportType Teleport = ETeleportType::None);
 	float GetClearHalfHeight(float Target) const;
 	float GetPostureHalfHeight(float EyeHeight, double StandingEyeHeight) const;
 

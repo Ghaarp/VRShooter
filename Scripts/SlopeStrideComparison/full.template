@@ -1,0 +1,1073 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Баланс опоры · Legs IK</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1119;--card:#131d2b;--rule:#28364a;--fg:#e9f1fb;--mute:#a5b5c9;--blue:#85baff;--l:#51e2c2;--r:#ffbb69;--red:#ff8890}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1500px,100%);margin:auto;padding:16px clamp(10px,2vw,32px) 36px}
+header,.row,.bar,nav,fieldset,.keys,.head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.bar,.head{justify-content:space-between}
+h1,h2,p{margin:0}h1{font-size:clamp(22px,2vw,29px);letter-spacing:-.7px;font-weight:650}h2{font-size:15px;font-weight:600}
+small,label,.keys,#message,#pending{color:var(--mute);font-size:12px}
+button,input,select{font:inherit;color:var(--fg);background:#1b2a3e;border:1px solid #34465c;border-radius:7px;min-height:32px;padding:4px 8px;max-width:100%;min-width:0}
+button,select,summary,input[type=range],input[type=checkbox]{cursor:pointer}
+button:hover,select:hover{background:#2b3c54;border-color:#58749b}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+:disabled{opacity:.5;cursor:default}
+input{width:77px;accent-color:var(--l)}
+label input,label select{display:block;color:var(--fg);font-size:14px;margin-top:3px}
+article,details,form,.plot,nav{background:var(--card);border-radius:11px;border:1px solid var(--rule);overflow:hidden}
+header>div{max-width:100%}#records{max-width:min(400px,100%)}#example{color:#bbd9ff}
+#pivotReplay{color:var(--blue)}
+#lockPivotReplay{padding:5px 9px;border-radius:7px;background:#183a40;color:var(--l);font-weight:600;text-decoration:none}
+#lockPivotReplay:hover{text-decoration:underline}
+form,nav,.plot{margin-top:10px;padding:10px 12px}
+fieldset{padding:0;margin:0;border:0;min-width:0;align-items:end}
+#fields{gap:9px}#offset{width:108px}#gear,.range{display:flex;gap:4px;align-items:end;flex-wrap:wrap}
+#inputs{display:flex;flex-wrap:wrap;gap:9px;align-items:end;flex:1}
+#inputs:has(#seed0){order:2;flex:1 1 100%;padding-top:7px;border-top:1px solid var(--rule)}
+@media(max-width:1300px){#inputs:has(#down){order:2;flex:1 1 100%;padding-top:7px;border-top:1px solid var(--rule)}}
+#gear{margin-left:auto}
+#variant{color:#bbd9ff}
+#factors{display:block;color:var(--mute);font-size:12px;margin-top:6px}
+#submit,#play{color:#0a2133;background:var(--l);border-color:transparent;font-weight:650;padding-inline:14px}
+#submit:hover,#play:hover{background:#84efd5}
+#message{margin-top:6px;overflow-wrap:anywhere}
+#pending{margin-top:5px}
+#current{font-size:14px}
+#active{margin:13px 0 8px}
+.keys{gap:14px}
+.keys label{display:flex;align-items:center;gap:4px}
+.keys input{width:auto;min-height:0;margin:0}
+#boxKeys{padding:7px 10px;margin-bottom:8px;gap:8px 18px;background:var(--card);border-radius:8px}
+#boxKeys strong{font-weight:500;color:var(--fg)}
+#route{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:12px}
+#route button,#route select{padding:3px 6px;min-height:28px}
+#route [aria-current]{background:var(--l);border-color:transparent;color:#0a2133;font-weight:600}
+#route select option{background:var(--card);color:var(--fg)}
+#route .grades{display:flex;align-items:center;gap:3px;flex:1}
+#route .grades button{flex:1}
+#route .grades small{margin:0 3px}
+@media(max-width:1100px){#route .grades{order:1;flex:1 1 100%}}
+@media(max-width:510px){#route button,#route select{padding-inline:3px}#route .grades small{display:none}}
+.outline{display:inline-block;width:19px;height:10px;border:1.5px solid var(--l);border-radius:2px;transform:rotate(-12deg);margin:0 3px}
+.dashed{border-style:dashed;border-color:white}
+.l{color:var(--l)}.r{color:var(--r)}
+.warn,#message.warn,.warn td{color:var(--red)}
+#panels{display:grid;grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:12px}
+.head{padding:9px 12px;gap:5px}
+.head b,.label{color:var(--accent);font-weight:650}
+.head b{margin-right:7px}.head output{color:var(--accent);font-family:Consolas,monospace}
+.timing{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;padding:0 12px 8px;color:var(--mute);font-size:12px}
+.timing b{font-weight:600;color:var(--fg)}
+.scene{height:clamp(224px,30vh,355px);background:#101927;border-block:1px solid var(--rule);position:relative}
+canvas{display:block;width:100%;height:100%}
+.badge,.scale{position:absolute;background:#0b1524dd;padding:3px 7px;border-radius:5px;font-size:12px;max-width:94%;overflow-wrap:anywhere}
+.badge{top:7px;left:8px}.scale{bottom:7px;right:8px;color:#c2d1e5}
+.metrics{padding:7px 10px 0;font-size:12px}
+.share{height:4px;border-radius:5px;overflow:hidden;background:var(--r);margin:6px 0 4px}
+.share i{display:block;height:100%;background:var(--l)}
+table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:13px;text-align:right}
+th{font-size:12px;color:var(--mute);font-weight:500;line-height:1.35}
+th,td{padding:6px 10px;border-top:1px solid var(--rule)}
+th:first-child,td:first-child{text-align:left}
+tbody tr:hover{background:#18283c}
+.scroll{overflow:auto}
+article th,article td{padding:4px 7px;font-size:12px}
+article th{font-size:11px}
+nav{gap:8px;padding:9px 12px}
+#seek{flex:1;min-width:100px;padding:0}
+#clock{min-width:142px;font-size:13px;text-align:right}
+#play{min-width:92px}
+#event{max-width:190px}
+#curve{height:92px;position:relative;touch-action:none;cursor:crosshair;margin-left:20px}
+#cursor{position:absolute;inset:0 auto 0 0;width:1px;background:white;pointer-events:none}
+#curve small{position:absolute;left:-20px;top:50%;transform:translateY(-50%)}
+#curve small:first-of-type{top:8px}#curve small:last-of-type{top:calc(100% - 8px)}
+#eventInfo{margin-top:6px;color:#b9d1f6;min-height:18px;font-size:13px}
+details{margin-top:9px}summary{cursor:pointer;padding:11px 13px;font-weight:600}
+.notes{padding:3px 13px 10px;font-size:13px;line-height:1.6;color:var(--mute)}
+.notes p+p{margin-top:5px}
+[hidden]{display:none!important}
+@media(min-width:1001px) and (max-width:1220px){article th,article td{padding:4px;font-size:11px}.head h2{font-size:13px}#panels{gap:6px}}
+@media(max-width:1000px){#panels{grid-template-columns:100%;gap:8px}.scene{height:232px}nav{position:sticky;bottom:2px;z-index:3;box-shadow:0 -4px 14px #080c1488}#seek{order:6;flex:1 1 100%}#clock{margin-left:auto}article th,article td{padding-inline:10px}}
+@media(max-width:600px){main{padding:10px 7px 32px}.keys,.row,.bar,nav{gap:6px}#records{width:100%}form,nav,.plot{padding:8px}label input,label select{font-size:13px}.head{padding:8px}.head h2{font-size:13px}#play{min-width:68px;padding-inline:6px}#clock{min-width:0;font-size:12px}article th,article td{padding:4px;font-size:11px}#event{max-width:150px}.metrics{padding:6px 6px 0}article .bar{font-size:11px}}
+</style>
+</head>
+<body><main>
+<header>
+<h1>Баланс опоры</h1>
+<div class="row"><a href="/lockpivot#run/0/90/VR/126" id="lockPivotReplay" hidden>Фиксация · разворот 180° ↗</a>
+<a href="/pivot" id="pivotReplay" hidden>Компенсация · 180° ↗</a></div>
+<div class="row">
+<select id="example" aria-label="Перейти к моменту">
+<option value="">Разобрать момент…</option>
+<option value="lock" id="lockExample" hidden>Фиксация стоп · бег · препятствия и гора</option>
+<option value="lockWalk" id="lockWalkExample" hidden>Фиксация стоп · шаг · препятствия и гора</option>
+<option value="stride" id="strideExample" hidden>Stride · Бег · левая стопа · 1591 → 1592</option>
+<option value="strideWalk" id="strideWalkExample" hidden>Stride · Шаг · правая стопа · 3057 → 3058</option>
+<option value="hill" id="hillExample" hidden>15 препятствий · подъём и спуск · VR</option>
+<option value="z" id="zExample" hidden>252 → 253 · Правая стопа · VR · блоки</option>
+<option value="reach" id="reachExample" hidden>94 → 95 · Таз и отрыв · VR +35°</option>
+<optgroup id="boxExamples" label="Box Trace · VR" hidden>
+<option value="box944">Колено на краю · 943–944</option>
+<option value="box324">Проникновение · 324</option>
+<option value="box1080">Постановка и касание · 1080–1084</option>
+<option value="box1144">Контакт с торцом · 1144–1146</option>
+<option value="box1378">Поворот на опоре · 1378</option>
+<option value="box2059">Торец без фиксации · 2059–2099</option>
+<option value="box287">Бег · высота маха · 287</option>
+</optgroup>
+<option value="upBox" id="upBox" hidden>Box Max · подъём VR +15° · 324–325</option>
+<option value="downBox" id="downBox" hidden>Box Max · спуск Flat −30° · 237–238</option>
+<option value="trace" id="traceExample" hidden>Трассировка · VR · блоки 1144–1146</option>
+<option value="drop">Спуск · Flat −35° · шаг 27–28</option>
+<option value="walk">Подъём · VR +35° · шаг 55–56</option>
+<option value="knee">Колено · Flat −35° · бег 82–83</option>
+<option value="peak">Пик опоры · VR −35° · бег</option>
+</select>
+<select id="records" aria-label="Открыть запись"><option value="">Записи Unreal</option></select>
+</div>
+</header>
+<form id="request" novalidate>
+<fieldset id="fields" disabled>
+<label>Сравнение<select id="variant"><option value="lock">Фиксация стоп</option><option value="stride" selected>Stride · Blend Space</option><option value="lead">Опережение и шаг</option><option value="z">Стопа · Сглаживание Z</option><option value="reach">Таз и длина шага</option><option value="boxes">Стопа · Box Trace</option><option value="balance">Баланс · C / C+ / C++</option></select></label>
+<label id="shortenField">Короче при 45°, %<input id="shorten" type="number" min="1" max="45" step="1" value="30" required aria-describedby="factors"></label>
+<label id="filterField">Скорость Z<input id="filterRate" type="number" min="1" max="60" step="1" value="25" required></label>
+<label id="degreesField">° на кадр клипа<input id="degrees" type="number" min="1" max="90" step="any" value="10" required></label>
+<label>Игрок<select id="mode"><option>Flat</option><option value="VR">VR · 174 см</option></select></label>
+<label>Движение, см/с<select id="speed"><option value="150">Шаг · 150</option><option value="300">Бег · 300</option></select></label>
+<label>Частота, Гц<select id="hz"><option>60</option><option>90</option></select></label>
+<label>Трасса<select id="terrain"><option id="hillOption" value="course">Блоки и гора</option><option value="slope">Склон</option><option value="stairs">Лестница</option><option value="blocks">Препятствия</option></select></label>
+<div id="inputs"></div>
+<div id="gear"><label><span id="offsetTitle">Сдвиг кривой</span><input id="offset" type="text" inputmode="decimal" autocomplete="off" value="0" placeholder="± кадры" aria-describedby="hint"></label>
+<label id="clockField">Единицы<select id="clockUnit"><option value="clip">Кадры клипа</option><option value="game">Кадры игры</option></select></label></div>
+<button id="submit">Симулировать</button>
+</fieldset>
+<output id="factors"></output>
+<div class="bar" id="pending" hidden><span id="job"></span><button type="button" id="cancel">Остановить расчёт</button></div>
+<div id="message" role="status" aria-live="polite">Подключаюсь к локальному стенду…</div>
+</form>
+<section id="recording" hidden>
+<div class="bar" id="active">
+<div class="row"><select id="revision" aria-label="Версия трассировки" hidden><option>После исправления</option><option>До исправления</option></select><h2 id="current"></h2></div>
+<div class="keys"><b class="l">● Левая</b><b class="r">● Правая</b><span>◇ Опора</span><span>○ Цель</span>
+<label><input id="ghost" type="checkbox" checked> × До IK</label><label><input id="trail" type="checkbox">След</label></div>
+</div>
+<div class="keys" id="boxKeys" hidden>
+<strong>Проекция XZ</strong>
+<label><input id="sweepBox" type="checkbox" checked><i class="outline dashed"></i> Бокс при контакте</label>
+<label><input id="finalBox" type="checkbox" checked><i class="outline"></i> Бокс после IK</label>
+<label><input id="normal" type="checkbox" checked>●↗ Точка и нормаль</label>
+<label><input id="zoom" type="checkbox">Крупно</label>
+<span>Зазоры в см · минус означает проникновение</span>
+<strong id="syncHint" hidden>Сравнение по времени и дистанции. Фазы шага могут различаться.</strong>
+<strong id="zHint" hidden>У всех трёх одинаковый шаг. Линия над целью или под ней показывает запрос Z до фильтра.</strong>
+<strong id="leadHint" hidden>Угол между опорами задаёт сдвиг кривой. На подъёме он отрицательный, на спуске положительный.</strong>
+<strong id="strideHint" hidden>Вариант 3 в обеих панелях. Справа Stride сглаживается только в C++. ΔX за кадр измерен в мире.</strong>
+<strong id="lockHint" hidden>◇ В A точка опоры сохраняется. В B она следует за позой и поверхностью. Обе панели сглаживают только Z стопы.</strong>
+</div>
+<div id="route" role="group" aria-label="Участки трассы" hidden></div>
+<div id="panels"></div>
+<nav aria-label="Просмотр">
+<button id="play" title="Пробел">▶ Пуск</button>
+<button id="back" aria-label="Назад на кадр">◀</button><button id="next" aria-label="Вперёд на кадр">▶</button>
+<select id="rate" aria-label="Скорость воспроизведения"><option value=".1">0,1×</option><option value=".25" selected>0,25×</option><option value=".5">0,5×</option><option value="1">1×</option></select>
+<input type="range" min="0" value="0" id="seek" aria-label="Кадр записи"><output id="clock"></output>
+</nav>
+<div class="plot">
+<div class="bar">
+<div class="row"><strong>FootSupportBalance</strong><span id="values" class="row"></span></div>
+<div class="row"><select id="panel" aria-label="Вариант для перехода"></select>
+<select id="event" aria-label="Тип события"></select><button id="prevEvent" aria-label="Предыдущее событие">←</button><button id="nextEvent" aria-label="Следующее событие">→</button></div>
+</div>
+<p id="eventInfo"></p>
+<div id="curve"><canvas></canvas><small>+1</small><small>0</small><small>−1</small><i id="cursor"></i></div>
+</div>
+<details id="clips" open><summary>Источники кривой · <span id="sample"></span></summary>
+<div class="scroll"><table><thead><tr><th>Клип</th><th>Кривая</th><th>Доля позы</th><th>Доля баланса</th><th>Гц</th><th>C+ · мс</th><th>C++ · мс</th><th>Δ клипа, мс</th><th>Δ игры, мс</th><th>C+</th><th>C++</th></tr></thead><tbody id="sources"></tbody></table></div>
+<div class="notes" id="hint">Положительный сдвиг читает кривую вперёд по ходу анимации, отрицательный — назад. При нулевом итоговом сдвиге значение совпадает с C+. Время клипа учитывает переход через границу цикла. Скорость просмотра на расчёт не влияет.</div>
+</details>
+<details id="measurements"><summary>Трассировка, положение ног и смещение таза в выбранном кадре</summary>
+<div class="scroll"><table><thead><tr><th>Измерение</th></tr></thead><tbody id="numbers"></tbody></table></div></details>
+<details id="course"><summary>Геометрия трассы · <span id="layoutInfo"></span></summary>
+<div class="scroll"><table><thead><tr><th>Поверхность</th><th>Начало X, см</th><th>Конец X, см</th><th>Глубина, см</th><th>Z в начале, см</th><th>Z в конце, см</th><th>Наклон</th><th>Промежуток, см</th></tr></thead><tbody id="surfaces"></tbody></table></div></details>
+<details id="comparison" open><summary>Итоги прохода</summary>
+<div class="scroll"><table><thead><tr><th>Показатель</th></tr></thead><tbody id="summary"></tbody></table></div>
+<div class="notes"><span id="compareHint"></span> На склонах ход таза отсчитан от наклонной поверхности, на других трассах — в мировых координатах. Изменение высоты пола приведено отдельно. Подсветка значения означает выход за предел проверки.</div>
+</details>
+<details><summary>Как читать стенд</summary>
+<div class="notes">
+<p>Кнопка «Симулировать» запрашивает расчёт в Unreal. Совместимые записи стенд берёт из кеша. При смене сдвига могут повторно использоваться проходы C и C+. Для VR имитируется шлем на высоте 174 см.</p>
+<p>В C показан сигнал после смешивания поз. C+ учитывает только клипы с авторской кривой, включая её нулевые значения. C++ читает те же кривые со сдвигом. В кадрах клипа сдвиг зависит от частоты исходника, в кадрах игры — от фактического продвижения клипа за один такт.</p>
+<p>Фаза ноги задана анимацией. Касание означает зазор до 0,1 см по модулю над поверхностью под фактической костью ball. Попадание в опору проверяется отдельно по XY и Z. Горизонтальная ошибка включает боковое смещение, хотя на рисунке видны только X и Z. Доли левой и правой ноги показаны цветной полосой. Красная область графика отмечает возврат к штатному IK.</p>
+<p>Объёмная проверка стопы может задеть край блока, пока вертикальный луч находит опору в другой точке. В C++ на блоках и лестницах при таком контакте опору определяет луч. На махе над наклонным торцом его высота задаёт только просвет стопы. Таз сохраняет предыдущую высоту опоры этой ноги. В старых записях причина отклонения контакта и нормаль не сохранены.</p>
+<p id="boxHelp" hidden>У всех трёх вариантов общий сигнал C++ с одним сдвигом. Box и Box Max используют по одной объёмной проверке на ногу при движении по земле. В махе Box прибавляет подъём из анимации к высоте под боксом. Box Max отсчитывает этот подъём от общей сглаженной опоры и выбирает большее из двух значений — полученный минимум или высоту под боксом.</p>
+<p id="reachHelp" hidden>Слева — исходный Box Max. В центре таз учитывает досягаемость опоры, а стопа плавнее начинает мах. Справа к этим изменениям добавлено сокращение шага. Процент задаёт дополнительное снижение множителя при 45°. Между изменёнными ключами применяется линейная интерполяция. На ровном полу множитель остаётся прежним. Фактический Stride показан на каждой панели.</p>
+<p id="zHelp" hidden>За основу взят третий вариант из «Таз и длина шага». Все панели используют Box Max, коррекцию таза, плавный отрыв и одинаковое сокращение шага. В центре и справа XY сразу берутся из точки опоры или позы в махе. Справа на каждом кадре цель по Z проходит часть пути от предыдущей цели к запросу, в том числе при постановке и возврате к штатному IK. Фильтр может задерживать контакт и подъём над препятствием. Положение стопы после IK также зависит от предела разгибания 99%.</p>
+<p id="leadHelp" hidden>Все три варианта берут XY напрямую и сглаживают Z каждый кадр. Слева сохранён прежний вариант «Фильтр Z». В центре и справа угол задаёт прямая между точками контакта двух боксов. Ведущая точка расположена дальше по направлению движения. Делим угол на число градусов на кадр и вычитаем результат из ручного сдвига. Если одной из опор нет, остаётся ручной сдвиг. Справа также меняются скорость фильтра и длина шага. Сравнивай по времени и расстоянию, фазы шага могут различаться.</p>
+<p id="strideHelp" hidden>Слева и справа взят вариант 3 из «Опережение и шаг». Обе панели используют Box Max, сглаживание Z, динамический сдвиг баланса, одинаковые настройки длины шага и сглаживание Stride в C++. Справа отключён только фильтр оси Stride в Blend Space. Фильтр WalkRun сохранён. Сравни вход из C++ и фактическую координату Blend Space, а также перемещения цели и носка после IK за кадр. Фазы шага могут различаться.</p>
+<p id="lockHelp" hidden>Обе панели используют одинаковые метки постановки и отрыва, Box Max и динамический сдвиг баланса. Stride сглаживается в C++, фильтр оси Stride в Blend Space отключён. В A при постановке сохраняется точка опоры XYZ. В B каждый кадр XY берутся из анимации, а высота опоры — из текущей проверки боксом. «В точке» и ошибка XY относятся к опоре данного кадра. Смещение носка по XY измерено в мире от первого кадра непрерывной опоры после IK. При потере опоры или возврате к штатному IK отсчёт сбрасывается. Фактическое касание проверяй по зазору бокса.</p>
+<p id="phaseHelp" hidden>Время и пройденное по X расстояние отсчитываются от начала записи. Для просмотра источников кривой и перехода к событиям выбери вариант рядом с графиком. На склонах моменты контакта для короткого шага определяются отдельно при 270 Гц. Во время плавного отрыва стопа может временно оставаться ниже общей опоры с подъёмом из позы. Проверяй зазор бокса.</p>
+<p id="boxContact" hidden>Пунктир показывает бокс в момент удара. Цветной контур — тот же объём после IK с нижней точкой на высоте кости ball. Это приближение формы стопы без геометрии обуви. Касание боксом засчитывается в пределах 0,1 см у верхней грани. Один торец опорой служить не может. Точка ball и бокс могут касаться разных поверхностей. Нормаль спроецирована на XZ.</p>
+<p>Пробел запускает или останавливает воспроизведение. Стрелки перемещают на один кадр. Для перемотки нажми на график или перетащи курсор.</p>
+</div></details>
+</section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const appliedBalance=f=>Math.max(-1,Math.min(1,f.used));
+const colors=['#85baff','#d6a5ff','#ffdb79'],legs=['#51e2c2','#ffbb69'];
+let labels;
+const fmt=(n,d=2)=>Number.isFinite(n)?n.toFixed(d).replace(/^-0(\.0+)?$/,'0$1').replace('.',','):'—';
+const signed=(n,d=2)=>(Number.isFinite(n)&&+n.toFixed(d)>0?'+':'')+fmt(n,d);
+const pct=(n,d=1)=>Number.isFinite(n)?fmt(n*100,d)+' %':'—';
+const hillDefaults={terrain:'course',mode:'VR',speed:150,hz:90,clock:'clip',offset:'0',boxes:true,finalz:true,lead:true,
+ shorten:40,rate:25,baseline:30,section:300,degrees:10,count:15,seed:1,depth:[35,60],height:[10,27],gap:[45,120],tilt:[-12,12]};
+const strideDefaults={...hillDefaults,strideab:true,speed:300};
+const pairExamples={
+ lock:[{...hillDefaults,lockab:true,speed:300},0],lockWalk:[{...hillDefaults,lockab:true},0],
+ stride:[strideDefaults,1592],strideWalk:[{...strideDefaults,speed:150},3058]
+};
+const paired=p=>!!(p.strideab||p.lockab);
+let baseline=hillDefaults.baseline,section=hillDefaults.section;
+const desc=p=>[
+ p.lead?(p.lockab?'Фиксация · ':p.strideab?'Stride · ':'')+'Z '+p.rate+' · шаг −'+p.shorten+'% · '+p.degrees+'°/кадр':p.shorten?(p.finalz?'Фильтр Z · ':'')+'Шаг −'+p.shorten+'% при 45°':p.boxes?'Box':'Баланс',
+ p.mode,p.speed===150?'шаг':'бег',p.hz+' Гц',
+ p.terrain==='slope'?p.grade?signed(p.grade,0)+'°':'пол':p.terrain==='stairs'?(p.down?'спуск':'подъём')+' '+p.count+' × '+p.height[0]+' / '+p.depth[0]+' см':
+   p.count+' шт. · seed '+p.seed+(p.terrain==='course'?' · гора ±45° · секции по '+p.section+' см':''),
+ (p.lead?'Добавка ':'C++ ')+String(p.offset).replace('.',',')+' '+(p.clock==='game'?'кадр. игры':'кадр. клипа')
+].join(' · ');
+function notice(t,error=false){$('message').textContent=t;$('message').className=error?'warn':''}
+function row(values){
+ const tr=document.createElement('tr');
+ for(const value of values)tr.insertCell().textContent=value;
+ return tr;
+}
+function fields(p={}){
+ const terrain=$('terrain').value, inputs=$('inputs');
+ inputs.replaceChildren();
+ function select(id,title,list,selected){
+   const label=document.createElement('label'), el=document.createElement('select');
+   el.id=id;label.textContent=title;
+   for(const [v,t] of list)el.add(new Option(t,v,false,v===selected));
+   label.append(el);inputs.append(label);
+ }
+ function range(id,title,min,max,vals){
+   const box=document.createElement('div');box.className='range';
+   vals.forEach((v,i)=>{
+     const input=document.createElement('input'),label=document.createElement('label');
+     Object.assign(input,{id:id+i,type:'number',step:['count','seed'].includes(id)?1:'any',min,max,required:true,value:v});
+     label.textContent=vals.length===1?title:i?'до':title+' от';label.append(input);box.append(label);
+   });
+   inputs.append(box);
+ }
+ if(terrain==='slope'){
+   select('grade','Уклон',[-35,-30,-25,-15,0,15,25,30,35].map(v=>[v,v?signed(v,0)+'°':'Пол']),p.grade??-35);
+   return;
+ }
+ const stairs=terrain==='stairs';
+ if(stairs)select('down','Направление',[[false,'Подъём'],[true,'Спуск']],!!p.down);
+ range('count',stairs?'Ступени':'Блоки',1,50,[p.count??(terrain==='course'?hillDefaults.count:6)]);
+ range('height','Высота, см',1,45,stairs?[p.height?.[0]??15]:p.height??[10,27]);
+ range('depth','Глубина, см',5,200,stairs?[p.depth?.[0]??35]:p.depth??[35,60]);
+ if(stairs)return;
+ range('gap','Промежуток, см',0,500,p.gap??[45,120]);
+ range('tilt','Наклон, °',-44,44,p.tilt??[-12,12]);
+ range('seed','Seed',0,2147483647,[p.seed??1]);
+ $('seed0').style.width='118px';
+ const roll=document.createElement('button');roll.type='button';roll.textContent='Новый seed';roll.id='roll';
+ roll.onclick=()=>{
+   const seed=crypto.getRandomValues(new Uint32Array(1))[0]>>>1;
+   $('seed0').value=seed===+$('seed0').value?(seed+1)%2147483648:seed;
+   edit();
+ };
+ inputs.append(roll);
+}
+function adjustStride(changed=false){
+ const variant=$('variant').value,z=variant==='z',pair=variant==='stride'||variant==='lock',lead=pair||variant==='lead',hidden=!lead&&!z&&variant!=='reach',input=$('shorten');
+ if(changed){
+   if(lead&&$('filterRate').disabled)input.value=hillDefaults.shorten;
+   if(!lead&&!$('filterRate').disabled)input.value=baseline;
+   if(!lead&&$('terrain').value==='course')$('terrain').value='blocks';
+ }
+ $('filterField').hidden=$('degreesField').hidden=$('filterRate').disabled=$('degrees').disabled=!lead;
+ $('hillOption').hidden=$('hillOption').disabled=!lead;
+ $('offsetTitle').textContent=lead?'Добавка, кадры клипа':'Сдвиг кривой';
+ $('clockField').hidden=lead;
+ if(lead)$('clockUnit').value='clip';
+ $('shortenField').hidden=$('factors').hidden=input.disabled=hidden;
+ if(hidden)return;
+ $('factors').textContent=input.validity.valid?(pair?'Скорость Z и сокращение шага общие для обеих панелей. Множители':lead?'Скорость Z и сокращение шага меняют панель 3. Множители':'Дополнительные множители на ключах для '+(z?'всех панелей':'третьей панели'))+' · '+
+   [0,15,30,45].map(a=>a+'° × '+fmt(1-input.valueAsNumber*a/4500,3)).join(' · '):'Нужно целое число от 1 до 45%.';
+}
+function request(){
+ const offset=$('offset').value.trim(),terrain=$('terrain').value;
+ if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(offset)||!Number.isFinite(Number(offset.replace(',','.'))))
+   throw Error('Укажи конечное число кадров сдвига. Можно использовать точку или запятую.');
+ const p={mode:$('mode').value,speed:+$('speed').value,hz:+$('hz').value,terrain,offset,clock:$('clockUnit').value};
+ if($('variant').value!=='balance')p.boxes=true;
+ if($('variant').value==='stride')p.strideab=true;
+ if($('variant').value==='lock')p.lockab=true;
+ if(paired(p)||$('variant').value==='lead'){
+   Object.assign(p,{lead:true,finalz:true,rate:$('filterRate').valueAsNumber,degrees:$('degrees').valueAsNumber,section,baseline});
+   if(!Number.isInteger(p.rate)||p.rate<1||p.rate>60)throw Error('Скорость сглаживания Z задаётся целым числом от 1 до 60.');
+   if(!(p.degrees>=1&&p.degrees<=90))throw Error('Укажи от 1 до 90 градусов на кадр клипа.');
+ }else if($('variant').value==='z')p.finalz=true;
+ if(p.finalz||$('variant').value==='reach'){
+   p.shorten=$('shorten').valueAsNumber;
+   if(!Number.isInteger(p.shorten)||p.shorten<1||p.shorten>45)throw Error('Сокращение при 45° задаётся целым числом от 1 до 45%.');
+ }
+ if(terrain==='slope')return {...p,grade:+$('grade').value};
+ p.count=+$('count0').value;
+ if(terrain==='stairs')p.down=$('down').value==='true';else p.seed=+$('seed0').value;
+ for(const id of terrain==='stairs'?['height','depth']:['height','depth','gap','tilt']){
+    const a=+$(id+'0').value,b=+($(id+'1')??$(id+'0')).value;
+    if(a>b)throw Error('Нижняя граница диапазона больше верхней.');
+    p[id]=[a,b];
+ }
+ return p;
+}
+let token,records=[],serial=0,wanted,record,frame=0,clock=0,base,when,centers,events,footWindow;
+const examples={drop:['Flat',150,-35,60,28],walk:['VR',150,35,90,56],knee:['Flat',300,-35,60,83],peak:['VR',300,-35,60,null]};
+function clear(){
+ stop();record=null;$('recording').hidden=true;$('records').value='';serial++;
+ $('revision').onchange=null;
+}
+function edit(){
+ clear();history.replaceState(null,'',location.pathname);
+ notice('Параметры изменены. Нажми «Симулировать» или выбери сохранённую запись.');
+}
+$('request').oninput=e=>{
+ if(e.target.id==='terrain')fields();
+ if(['variant','shorten'].includes(e.target.id))adjustStride(e.target.id==='variant');
+ edit();
+};
+function lock(busy){
+ $('fields').disabled=$('example').disabled=$('records').disabled=busy;
+ $('pending').hidden=!busy;
+}
+async function api(url,body){
+ const res=await fetch('/api/'+url,body?{method:'POST',headers:{'X-Token':token,'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
+ const data=await res.json();
+ if(!res.ok||data.error&&url!=='state')throw Error(data.error||'Ошибка локального стенда '+res.status);
+ return data;
+}
+function same(p,q){
+ return Object.keys(p).length===Object.keys(q).length&&Object.keys(p).every(k=>k==='offset'?Number(String(p[k]).replace(',','.'))===Number(String(q[k]).replace(',','.')):JSON.stringify(p[k])===JSON.stringify(q[k]));
+}
+async function openRecord(r,jump=0,feedback=''){
+ clear();const stamp=serial;
+ if(!r){notice('Подходящей записи нет. Выбери параметры и запусти расчёт.',true);return}
+ notice('Загрузка записи…');
+ try{
+   const data=await api('record/'+encodeURIComponent(r.id));
+   if(stamp!==serial)return;
+   if(r.params&&!same(r.params,data.params))throw Error('Параметры записи не совпали с выбранными.');
+   if(jump!=null&&jump>=data.panels[0].frames.length)throw Error('В этой записи нет кадра '+jump+'.');
+   const revision=$('revision');
+   let archive;
+   revision.hidden=!r.baseline;revision.disabled=false;revision.selectedIndex=0;
+   if(r.baseline)revision.onchange=async()=>{
+     stop();revision.disabled=true;
+     const before=revision.selectedIndex===1;
+     try{
+       if(before&&!archive){
+         notice('Загрузка записи до исправления…');
+         const old=await api('record/'+encodeURIComponent(r.baseline));
+         if(stamp!==serial)return;
+         const frames=data.panels[0].frames,prior=old.panels[0].frames;
+         if(!same(data.params,old.params)||JSON.stringify(data.layout)!==JSON.stringify(old.layout)||
+            frames.length!==prior.length||frames.some((f,i)=>f.x!==prior[i].x||f.y!==prior[i].y||f.base!==prior[i].base))
+           throw Error('Трасса или движение отличаются. Покадровое сравнение недоступно.');
+         archive=old;
+       }
+       show(before?archive:data,frame);
+       notice(before?'Архивная запись до исправления.':'Запись после исправления.');
+     }catch(e){if(stamp===serial){revision.selectedIndex=0;notice(e.message,true)}}
+     finally{if(stamp===serial)revision.disabled=false}
+   };
+   show(data,jump);
+   if(!r.params){
+     records.push({id:r.id,params:data.params});
+     $('records').add(new Option('Архив · '+desc(data.params),r.id));
+   }
+   $('records').value=r.id;
+   notice(feedback||'Открыта проверенная запись Unreal.');
+ }catch(e){if(stamp===serial){clear();notice(e.message,true)}}
+}
+function traceRecord(boxes,run=false){
+ const p={terrain:'blocks',mode:'VR',speed:run?300:150,hz:90,clock:'game',offset:run?'3':'-3.5',
+    count:run?6:30,seed:1,depth:[35,60],height:[10,27],gap:[45,120],tilt:[-12,12]};
+ if(boxes)p.boxes=true;
+ return records.find(r=>(boxes||r.baseline)&&same(p,r.params));
+}
+function boxSlope(name){
+ const up=name==='upBox';
+ return records.find(({params:p})=>p.boxes&&!p.shorten&&p.terrain==='slope'&&p.speed===150&&p.clock==='clip'&&+p.offset===2.5
+   &&p.mode===(up?'VR':'Flat')&&p.grade===(up?15:-30)&&p.hz===(up?90:60));
+}
+function reachRecord(){
+ return records.find(({params:p})=>!p.finalz&&p.boxes&&p.shorten===30&&p.terrain==='slope'&&p.speed===150&&p.clock==='clip'
+   &&+p.offset===-3.5&&p.mode==='VR'&&p.grade===35&&p.hz===90);
+}
+function zRecord(){
+ const p={terrain:'blocks',mode:'VR',speed:150,hz:90,clock:'clip',offset:'0',boxes:true,shorten:30,finalz:true,
+    count:6,seed:1,depth:[35,60],height:[10,27],gap:[45,120],tilt:[-12,12]};
+ return records.find(r=>same(p,r.params));
+}
+function hillRecord(){
+ return records.find(r=>same(hillDefaults,r.params));
+}
+function pairRecord(name){
+ return records.find(r=>same(pairExamples[name][0],r.params));
+}
+function example(name){
+ if(Object.hasOwn(pairExamples,name))return openRecord(pairRecord(name),pairExamples[name][1]);
+ if(name==='hill')return openRecord(hillRecord());
+ if(name==='z')return openRecord(zRecord(),253);
+ if(name==='reach')return openRecord(reachRecord(),94);
+ if(name==='upBox'||name==='downBox')return openRecord(boxSlope(name),name==='upBox'?325:238);
+ if(name==='trace')return openRecord(traceRecord(),1144);
+ if(name.startsWith('box')){
+   const r=traceRecord(true,name==='box287'),i=Number(name.slice(3));
+   return record&&r&&$('records').value===r.id?seek(i):openRecord(r,i);
+ }
+ const [mode,speed,grade,hz,i]=examples[name], hits=records.filter(({params:p})=>!p.boxes&&p.terrain==='slope'&&p.mode===mode&&p.speed===speed&&p.grade===grade&&p.hz===hz);
+ if(name==='peak'){$('panel').selectedIndex=0;$('event').value='peak'}
+ const lead=$('offset').value.trim().replace(',','.');
+ return openRecord(hits.find(({params:p})=>p.clock===$('clockUnit').value&&lead&&+p.offset===+lead)??hits[0],i);
+}
+$('records').onchange=e=>{
+ if(!e.target.value)return;
+ history.replaceState(null,'',location.pathname);
+ openRecord(records.find(r=>r.id===e.target.value));
+};
+$('example').onchange=e=>{
+ const name=e.target.value;e.target.value='';
+ if(name){history.replaceState(null,'','#'+name);example(name)}
+};
+const hasExample=name=>name&&Array.from($('example').options).some(o=>o.value===name&&!o.hidden);
+function linkedRecord(){
+ const name=location.hash.slice(1);
+ if(hasExample(name))return example(name);
+ if(!name.startsWith('record/'))return;
+ const match=/^record\/([a-f0-9]{64})\/(\d{1,9})$/.exec(name);
+ if(!match){clear();notice('Проверь код записи и номер кадра в ссылке.',true);return Promise.resolve()}
+ const [,id,index]=match;
+ return openRecord(records.find(r=>r.id===id)??{id},Number(index));
+}
+window.onhashchange=()=>{if(!$('fields').disabled)linkedRecord()};
+async function refresh(first=false){
+ try{
+   const data=await api('state');
+   $('pivotReplay').hidden=!data.pivot;
+   $('lockPivotReplay').hidden=!data.lockpivot;
+   token=data.token;lock(data.busy);
+   if(data.busy){notice(data.status||'Расчёт в Unreal…');setTimeout(()=>refresh(first),800);return}
+   records=data.records;
+   const stride=pairRecord('stride'),hill=hillRecord(),z=zRecord(),reach=reachRecord();
+   for(const name of Object.keys(pairExamples))$(name+'Example').hidden=!pairRecord(name);
+   $('hillExample').hidden=!hill;
+   $('zExample').hidden=!z;
+   $('reachExample').hidden=!reach;
+   for(const name of ['upBox','downBox'])$(name).hidden=!boxSlope(name);
+   $('traceExample').hidden=!traceRecord();
+   const walk=traceRecord(true),run=traceRecord(true,true);
+   $('boxExamples').hidden=!walk&&!run;
+   for(const o of $('boxExamples').children)o.hidden=o.value==='box287'?!run:!walk;
+   $('records').replaceChildren(new Option('Записи Unreal · '+records.length,''));
+   const sections=new Map();
+   for(const r of records){
+     const p=r.params, key=(p.lockab?'Фиксация стоп · ':p.strideab?'Stride · ':p.lead?'Опережение · ':p.finalz?'Сглаживание Z · ':p.shorten?'Таз и шаг · ':p.boxes?'Box Trace · ':'Баланс · ')+(p.terrain==='course'?'Блоки и гора':p.terrain==='blocks'?'Препятствия':p.terrain==='stairs'?'Лестницы':
+       'Склоны · '+p.mode+' · '+p.hz+' Гц · '+(p.clock==='game'?'кадры игры':'кадры клипа'));
+     if(!sections.has(key)){
+       const section=document.createElement('optgroup');section.label=key;
+       sections.set(key,section);$('records').append(section);
+     }
+     sections.get(key).append(new Option((r.archived?'Архив до/после · ':'')+desc(p),r.id));
+   }
+   if(data.error&&!first)throw Error(data.error);
+   if(first&&!location.hash&&hasExample('lock'))history.replaceState(null,'','#lock');
+   const linked=first&&linkedRecord();
+   if(linked)return linked;
+   if(first&&!records.length){notice(data.error||'Укажи сдвиг и запусти первый расчёт.',!!data.error);return}
+   const r=first?stride??hill??z??reach??walk??records.find(({params:p})=>!p.boxes&&p.terrain==='slope'&&p.mode==='Flat'&&p.speed===150&&p.grade===-35&&p.hz===60):records.find(x=>x.id===data.result);
+   if(wanted&&(!r||!same(wanted,r.params)))throw Error('Нет результата для выбранных параметров.');
+   wanted=null;
+   await openRecord(r??records[0],first&&r?(stride?pairExamples.stride[1]:hill?0:z?253:reach?94:walk?944:28):0,first?'':data.status);
+   if(data.error)notice(data.error,true);
+ }catch(e){
+   lock(false);wanted=null;notice('Ошибка стенда. '+e.message+' Повтори расчёт или обнови страницу.',true);
+ }
+}
+$('request').onsubmit=async e=>{
+ e.preventDefault();
+ if($('fields').disabled||!$('request').reportValidity())return;
+ clear();
+ try{
+   wanted=request();$('job').textContent=desc(wanted);lock(true);notice('Запрашиваю расчёт в Unreal…');
+   await api('run',wanted);await refresh();
+ }catch(err){lock(false);wanted=null;notice(err.message,true)}
+};
+$('cancel').onclick=async()=>{try{await api('cancel',{});notice('Останавливаю расчёт…')}catch(e){notice(e.message,true)}};
+
+const reasons=['','Нет меток','Нет фазы','В воздухе','Объёмная проверка отклонена','Нет опоры по вертикали','Перепад высот','Нет точки опоры','Без коррекции'];
+const sweepStates=['Принято','Нет контакта','Начальное пересечение','Непроходимая поверхность','За пределом высоты','Неизвестный объект'];
+const rejected=l=>l.sweepstate!=null?l.sweepstate>1:l.sweepid>=0&&l.hit===0;
+const edge=l=>l.edgeid>=0;
+const hasImpact=l=>l.sweeps>0&&l.sweepstate!==1&&l.sweepstate!==2;
+let panels=[];
+function createPanel(color){
+ const el=document.createElement('article');
+ el.style.setProperty('--accent',color);
+ el.innerHTML='<div class="head"><h2><b></b><span></span></h2><output></output></div>'+
+ '<div class="timing" hidden><span>Stride<span class="cpp" hidden> C++</span> <b></b></span><span class="blend" hidden>Stride Blend Space <b></b></span><span>Фаза <b></b></span><span>Путь X <b></b></span></div>'+
+ '<div class="timing lead" hidden><span>Угол опор <b></b></span><span>Сдвиг <b></b></span></div>'+
+ '<div class="scene"><canvas></canvas><span class="badge"></span><span class="scale">Сетка 20 см</span></div>'+
+ '<div class="metrics"><div class="bar"><span class="left l"></span><span class="right r"></span></div><div class="share"><i></i></div></div>'+
+ '<div class="timing height" hidden><span>Запрос → цель Z, см</span><span class="l"></span><span class="r"></span></div>'+
+ '<div class="timing dx" hidden><span>ΔX цели / носка, см за кадр</span><span class="l"></span><span class="r"></span></div>'+
+ '<div class="timing drift" hidden><span>Смещение носка XY с начала опоры, см</span><span class="l"></span><span class="r"></span></div>'+
+ '<div class="scroll"><table><thead><tr><th>Фаза</th><th>Касание</th><th>Зазор, см</th><th>В точке</th><th>Колено</th></tr></thead><tbody></tbody></table></div>';
+ $('panels').append(el);
+ return q=>el.querySelector(q);
+}
+function canvas(node){
+ const scale=window.devicePixelRatio || 1,w=node.clientWidth,h=node.clientHeight;
+ const W=Math.round(w*scale), H=Math.round(h*scale);
+ if(node.width!==W||node.height!==H){node.width=W;node.height=H}
+ const c=node.getContext('2d');
+ c.setTransform(scale,0,0,scale,0,0);c.clearRect(0,0,w,h);
+ return [c,w,h];
+}
+function path(c,points,color,width=1,dash=[]){
+ c.beginPath();c.setLineDash(dash);c.strokeStyle=color;c.lineWidth=width;
+ for(const [x,y] of points)c.lineTo(x,y);
+ c.stroke();c.setLineDash([]);
+}
+function circle(c,[x,y],r,fill,stroke,width=1.5){
+ c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=fill;c.fill();
+ if(stroke){c.lineWidth=width;c.strokeStyle=stroke;c.stroke()}
+}
+// The XZ silhouette is the sum of three projected line segments.
+// Orient the half-axes into one half-plane and walk their edges in polar order.
+function outline(l,key,P){
+ const [x,y,z,w]=Array.from('xyzw',a=>l[key+'q'+a]);
+ const axes=[
+   [(1-2*(y*y+z*z))*l.ex,2*(x*z-y*w)*l.ex],
+   [2*(x*y-z*w)*l.ey,2*(y*z+x*w)*l.ey],
+   [2*(x*z+y*w)*l.ez,(1-2*(x*x+y*y))*l.ez]
+ ].map(([u,v])=>v<0||(!v&&u<0)?[-u,-v]:[u,v]);
+ axes.sort(([a,b],[d,e])=>Math.atan2(b,a)-Math.atan2(e,d));
+ let u=l[key+'x'],v=l[key+'z'];
+ for(const [a,b] of axes){u-=a;v-=b}
+ const points=[P(u,v)];
+ for(const sign of [2,-2])for(const [a,b] of axes){
+   u+=sign*a;v+=sign*b;
+   points.push(P(u,v));
+ }
+ return points;
+}
+function drawBoxes(c,P,l,color,k){
+ if($('finalBox').checked){
+   const points=outline(l,'final',P);
+   path(c,points,'#091625',4);
+   c.fillStyle=color+'38';c.fill();
+   path(c,points,color,2.4);
+ }
+ if(!hasImpact(l))return;
+ if($('sweepBox').checked){
+   const points=outline(l,'box',P);
+   path(c,points,'#101927',3,[4,4]);
+   path(c,points,'#fff',1.45,[4,4]);
+ }
+ if($('normal').checked){
+   const start=P(l.impactx,l.impactz),end=P(l.impactx+17*l.nx,l.impactz+17*l.nz);
+   const [x,y]=end,angle=Math.atan2(-l.nz,l.nx);
+   if(Math.hypot(l.nx,l.nz)*17*k>5){
+     const wing=a=>[x-6*Math.cos(angle+a),y-6*Math.sin(angle+a)];
+     const arrow=[start,end,wing(.6),end,wing(-.6)];
+     path(c,arrow,'#0b1119',4);
+     path(c,arrow,'white',1.5);
+   }
+   circle(c,start,3.8,'#101927','white');
+   circle(c,start,2.2,color);
+ }
+}
+// One fixed framing for the whole replay. Fast trailing feet can extend far behind the capsule.
+function fitFeet(group){
+ let left=0,right=0,low=-44,high=72;
+ for(const panel of group)panel.frames.forEach((f,i)=>{
+   for(const l of f.legs){
+     const radius=Math.hypot(l.ex,l.ey,l.ez)+4;
+     for(const key of hasImpact(l)?['final','box']:['final']){
+       const x=l[key+'x']-f.x,z=l[key+'z']-centers[i];
+       left=Math.min(left,x-radius);right=Math.max(right,x+radius);
+       low=Math.min(low,z-radius);high=Math.max(high,z+radius);
+     }
+   }
+ });
+ return {dx:(left+right)/2,dz:(low+high)/2,width:Math.max(166,right-left),height:high-low};
+}
+function scene(s,f){
+ const el=panels[s], [c,w,h]=canvas(el('canvas'));
+ const boxes=record.params.boxes,zoom=boxes&&$('zoom').checked;
+ const x=record.panels[0].frames[frame].x+(zoom?footWindow.dx:0),z=centers[frame]+(zoom?footWindow.dz:0);
+ const k=Math.min(h/(zoom?footWindow.height:238),panels[0]('canvas').clientWidth/(zoom?footWindow.width:246));
+ const P=(u,v)=>[w/2+(u-x)*k,h*(zoom ? .5 : .68)-(v-z)*k], span=w/k/2+5;
+ for(let a=Math.floor((x-span)/20)*20;a<=x+span;a+=20)path(c,[P(a,z-110),P(a,z+200)],'#1c2a3d');
+ for(let a=Math.floor((z-110)/20)*20;a<=z+200;a+=20)path(c,[P(x-span,a),P(x+span,a)],'#1c2a3d');
+ for(const {x0,x1,z0,z1,id,extent,left,right} of record.layout){
+   if((right??x1)<x-span||(left??x0)>x+span)continue;
+   const block=isBlock(record.params,id),tilt=block?Math.atan2(z1-z0,x1-x0):0;
+   const dx=block?Math.sin(tilt)*extent[2]*2:0,dz=block?Math.cos(tilt)*extent[2]*2:0;
+   if(x1+Math.abs(dx)<x-span||x0-Math.abs(dx)>x+span)continue;
+   if(block){c.save();c.beginPath();c.rect(0,0,w,Math.max(0,P(x,0)[1]));c.clip()}
+   const a=P(x0,z0),b=P(x1,z1),d=block?P(x0+dx,z0-dz):[a[0],h],e=block?P(x1+dx,z1-dz):[b[0],h];
+   c.beginPath();c.moveTo(...a);c.lineTo(...b);c.lineTo(...e);c.lineTo(...d);c.closePath();
+   c.fillStyle=id?'#2a4256':'#21334a';c.fill();
+   path(c,[a,b],'#9fb7cd',1.8);
+   if(id){
+     if(block)path(c,[d,a,b,e],'#7e9ab4',1.5);
+     else if(record.params.terrain==='stairs')path(c,[a,P(x0,record.layout[id-1].z1)],'#7e9ab4',1.5);
+   }
+   if(block)c.restore();
+ }
+ c.lineJoin='round';c.lineCap='round';
+ const pelvis=P(f.pelx,f.pelz);
+ for(const n of f.used<0?[1,0]:[0,1]){
+   const l=f.legs[n],col=legs[n],b=P(l.ballx,l.ballz);
+   const leg=[P(l.hipx,l.hipz),P(l.kneex,l.kneez),P(l.footx,l.footz),b];
+   if($('trail').checked){
+     const track=record.panels[s].frames.slice(Math.max(0,frame-Math.round(record.params.hz*.24)),frame+1);
+     path(c,track.map(t=>P(t.legs[n].ballx,t.legs[n].ballz)),col+'bb',1.8,[2,4]);
+   }
+   path(c,[pelvis,leg[0]],'#8094ad',5);
+   path(c,leg,'#07101b',12*k);path(c,leg,col,8*k);path(c,leg.slice(0,3),'#12223799',3.3*k);
+   for(const [m,p] of leg.entries())circle(c,p,(m===1?5.4:m===3?2.7:3.9)*k,'#101c2b',col,1.9);
+   if(boxes)drawBoxes(c,P,l,col,k);
+   if($('ghost').checked){
+     const [a,v]=P(l.cx,l.cz);
+     path(c,[[a-4,v-4],[a+4,v+4]],col,1.5);path(c,[[a-4,v+4],[a+4,v-4]],col,1.5);
+   }
+   if(l.anchored){
+     const [a,v]=P(l.anchorx,l.anchorz);
+     path(c,[[a-6,v],[a,v-6],[a+6,v],[a,v+6],[a-6,v]],col,2);
+   }
+   const aim=P(l.aimx,l.aimz);
+   if(l.filterz){
+     const [a,v]=P(l.aimx,l.desiredz);
+     path(c,[aim,[a,v]],col,1.3,[2,3]);
+     path(c,[[a-8,v],[a+8,v]],'#091625',4);
+     path(c,[[a-8,v],[a+8,v]],col,2);
+   }
+   if(Math.hypot(aim[0]-b[0],aim[1]-b[1])>5)path(c,[aim,b],col+'bb',1.3,[2,4]);
+   circle(c,aim,5.4,'transparent',col,1.3);
+   if(Math.abs(l.gap)>.1)path(c,[P(l.ballx,l.ballz-l.gap),b],l.gap<0?'#ff808c':'#f1f5ff',2,[3,3]);
+ }
+ circle(c,pelvis,4*k,'#ecf2fa');
+ const note=f.reason?(f.legs[0].filterz?'Штатный IK + фильтр Z · ':'Штатный IK · ')+(reasons[f.reason]??f.reason):!f.sources.some(v=>v.curve)?'Нет кривой · равные доли':
+   boxes&&f.legs.some(l=>l.boxgap<-.1)?'Проникновение бокса':
+   f.legs.some(l=>edge(l)&&l.hold&&!l.anchored)?'Торец · нет опоры':
+   f.legs.some(l=>l.hold&&!l.hitpoint)?'Вне опорной точки':f.legs.some(edge)?'Контакт с торцом':
+   f.legs.some(rejected)?(boxes&&(s||record.params.shorten)?'Контакт отклонён':'Опора по вертикали'):f.split?'Одна плоскость':'Опора по кривой';
+ el('.badge').textContent=note;el('.badge').classList.toggle('warn',!!f.reason||note==='Вне опорной точки'||note==='Проникновение бокса');
+ el('output').textContent='Δ таза '+signed(f.pelz-f.inputpelvis)+' см';
+ if(record.params.shorten){
+   const [stride,blend,phase,distance]=el('.timing').querySelectorAll('b');
+   stride.textContent=fmt(f.stride,4);
+   if(paired(record.params))blend.textContent=fmt(f.blendstride,4);
+   phase.textContent=f.phase>=0?pct(f.phase):'—';
+   distance.textContent=fmt(f.x-record.panels[s].frames[0].x,1)+' см';
+ }
+ if(record.params.lead){
+   const [angle,offset]=el('.lead').querySelectorAll('b');
+   angle.textContent=signed(f.leadangle,1)+'°';
+   offset.textContent=signed(f.leadoffset)+' кадр. клипа';
+ }
+ el('.share').style.visibility=f.applied?'visible':'hidden';
+ el('.share i').style.width=100*f.legs[0].weight+'%';
+ el('tbody').replaceChildren(...f.legs.map((l,n)=>{
+   el(n?'.right':'.left').textContent=(n?'П ':'Л ')+(f.applied?pct(l.weight)+' · '+signed(l.contribution)+' см':'—');
+   const contact=boxes?signed(l.boxgap):l.gap==null?'—':l.touch?'Да':l.gap<0?'Ниже':'Нет';
+   let knee=fmt(l.post,1)+'°';
+   if(record.params.finalz){
+     el(n?'.height .r':'.height .l').textContent=fmt(l.desiredz)+' → '+fmt(l.aimz);
+     const prev=record.panels[s].frames[frame-1]?.legs[n];
+     if(prev)knee+=' · '+signed(l.post-prev.post,1)+'°';
+     if(paired(record.params))el(n?'.dx .r':'.dx .l').textContent=prev?signed(l.aimx-prev.aimx)+' / '+signed(l.ballx-prev.ballx):'—';
+     if(record.params.lockab)el(n?'.drift .r':'.drift .l').textContent=fmt(l.drift);
+   }
+   const tr=row([l.land?'Вход':l.rise?'Отрыв':l.hold?'Опора':f.reason===2?'—':'Мах',contact,signed(l.gap),l.anchored?l.hitpoint?'Да':'Нет':'—',knee]);
+   tr.cells[0].className=n?'r':'l';
+   if(boxes&&((l.hold&&!l.boxtouch)||l.boxgap<-.1))tr.cells[1].className='warn';
+   if((l.hold&&!l.touch)||l.gap<-.1)tr.cells[boxes?2:1].className='warn';
+   return tr;
+ }));
+}
+function details(frames){
+ const p=record.params,index=p.shorten?$('panel').selectedIndex:2,f=frames[index],total=f.sources.reduce((a,s)=>a+(s.curve?s.w:0),0);
+ const offset=p.lead?f.leadoffset:Number(String(p.offset).replace(',','.'));
+ $('sample').textContent=(p.shorten?labels[index]+' · ':'')+(total?'':'Нет кривой · равные доли · ')+'Stride '+fmt(f.stride,4)+' · фаза '+(f.phase>=0?pct(f.phase):'—')+' · вход IK '+signed(f.balance,4)+(p.lead?' · сдвиг '+signed(offset,3)+' кадр. клипа':'');
+ if($('clips').open)$('sources').replaceChildren(...f.sources.map(s=>{
+   const shift=offset*(p.clock==='game'?s.delta:Math.sign(s.delta)/s.hz);
+   const tr=row([s.clip.split('.').at(-1)+' · '+s.player,s.curve||'Нет',pct(s.w,3),s.curve?pct(s.w/total,3):'—',fmt(s.hz,2),
+     fmt(s.time*1000),s.curve?fmt(s.shiftedTime*1000):'—',s.curve?signed(1000*shift):'—',
+     s.curve&&s.delta?signed(1000*shift/(s.delta*p.hz)):'—',
+     s.curve?signed(s.value,4):'—',s.curve?signed(s.shifted,4):'—']);
+   tr.title=s.clip;return tr;
+ }));
+ if(!$('measurements').open)return;
+ const items=[
+   ...(p.shorten?[
+     ...(paired(p)?[]:[['Stride',t=>fmt(t.stride,4)]]),['Фаза шага',t=>t.phase>=0?pct(t.phase):'—'],
+     ['Множитель кривой',t=>fmt(t.factor,4)],['Скорость клипа',t=>fmt(t.rate,4)],
+     ['Коррекция таза по досягаемости, см',t=>t.applied?signed(t.pelvisadjust):'—'],
+     ['Сглаживание отрыва · остаток Z, см',(t,l)=>t.applied?signed(l.releasez):'—']
+   ]:[]),
+   ['Поверхность опоры',(_,l)=>l.surface>=0?l.surface:'—'],['Высота по анимации, см',(_,l)=>fmt(l.inputlift)],
+   ['Доля опоры',(t,l)=>t.applied?pct(l.weight):'—'],['Запрос таза, см',(t,l)=>t.applied?signed(l.offset):'—'],
+   ['Точка достижима',(_,l)=>!l.anchored?'—':l.reachable?'Да':'Нет'],
+   ['Возврат в предел досягаемости',(_,l)=>!l.recovery?'—':l.recovered?'В точке':'Промах'],
+   ['Вклад в смещение, см',(_,l)=>signed(l.contribution)],
+   [p.shorten?'Итоговый запрос таза, см':'Сумма запросов, см',t=>t.applied?signed(t.shift):'—'],['Таз после IK, см',t=>signed(t.pelz-t.inputpelvis)],
+   ['Таз в мире, см',t=>fmt(t.pelz)],['Коррекция корпуса, см',t=>signed(t.appliedtorso)],
+   ['Носок X / Z, см',(_,l)=>fmt(l.ballx)+' / '+fmt(l.ballz)],['Цель X / Z, см',(_,l)=>fmt(l.aimx)+' / '+fmt(l.aimz)],
+   ['Опора X / Z, см',(_,l)=>l.anchored?fmt(l.anchorx)+' / '+fmt(l.anchorz):'—'],
+   ['Ошибка XY, см',(_,l)=>l.anchored?fmt(Math.hypot(l.ballx-l.anchorx,l.bally-l.anchory),4):'—'],
+   ['Ошибка Z, см',(_,l)=>l.anchored?signed(l.ballz-l.anchorz,4):'—'],
+   p.lockab?['Смещение носка XY с начала опоры, см',(_,l)=>fmt(l.drift,4)]:['Скольжение с постановки, см',(_,l)=>fmt(l.slip)],
+   ...(p.boxes?[]:[['Недобор от суммы поверхности и маха, см',(_,l)=>fmt(l.deficit)]]),
+   ['Проникновение ball, см',(_,l)=>fmt(l.penetration)],
+   ['Отклонение от 99%, см',(_,l)=>signed(l.reach,4)],['Колено до IK, °',(_,l)=>fmt(l.pre)],
+   ['Колено после IK, °',(_,l)=>fmt(l.post)],['Угол за кадр, °',(_,l,s,j)=>frame?signed(l.post-record.panels[s].frames[frame-1].legs[j].post):'—'],
+   ['Изменение высоты пола, см',t=>signed(t.groundChange)],['Ход таза в мире, см',t=>signed(t.worldChange)],
+   ['Камера VR · ошибка, см',t=>p.mode==='VR'?fmt(t.eye,6):'—']
+ ];
+ if(p.boxes||p.terrain!=='slope')items.unshift(
+   ['Объёмная проверка',(_,l)=>l.sweeps===0?'Без запроса':sweepStates[l.sweepstate]??(rejected(l)?'Контакт отклонён':l.hit?'Принято':'Нет данных')],
+   ['Объект объёмной проверки',(_,l)=>l.sweepid>=0?l.sweepid:'—'],
+   ['Нормаль контакта Z',(_,l)=>l.sweepstate===1?'—':fmt(l.sweepnz,4)],
+   ['Торец под стопой',(_,l)=>edge(l)?l.edgeid:'—']
+ );
+ if(p.boxes)items.unshift(
+   ['Запросы · бокс / луч',(_,l)=>l.sweeps+' / '+l.rays],
+   ['Центр бокса при ударе X / Z, см',(_,l)=>hasImpact(l)?fmt(l.boxx)+' / '+fmt(l.boxz):'—'],
+   ['Точка удара X / Z, см',(_,l)=>hasImpact(l)?fmt(l.impactx)+' / '+fmt(l.impactz):'—'],
+   ['Центр бокса после IK X / Z, см',(_,l)=>fmt(l.finalx)+' / '+fmt(l.finalz)],
+   ['Низ бокса при ударе, см',(_,l)=>l.hit?fmt(l.bottom):l.boxmode&&l.sweepstate===3?fmt(l.surfacez):'—'],
+   ['Общая сглаженная опора, см',(t,l)=>t.applied?fmt(l.body):'—'],
+   [p.shorten?'Общая опора + подъём из позы, см':'Минимум по анимации, см',(t,l)=>t.applied&&!l.hold?fmt(l.body+Math.max(0,l.inputlift)):'—'],
+   ['Зазор бокса после IK, см',(_,l)=>signed(l.boxgap)],
+   ['Касание боксом',(_,l)=>l.boxtouch?'Да':'Нет'],
+   ['Зазор ball после IK, см',(_,l)=>signed(l.gap)],
+   [p.shorten?'Недобор до общей опоры + подъёма из позы, см':'Недобор до минимума анимации, см',(_,l)=>fmt(l.liftDeficit)]
+ );
+ if(p.finalz)items.unshift(
+   ['Запрос Z до фильтра, см',(_,l)=>fmt(l.desiredz)],
+   ['Предыдущая цель Z, см',(_,l)=>fmt(l.previousz)],
+   ['Доля пути к запросу Z за кадр',(_,l)=>l.filterz?pct(l.feetalpha):'Без фильтра'],
+   ['Цель Z перед IK, см',(_,l)=>fmt(l.aimz)],
+   ['Высота ball после IK, см',(_,l)=>fmt(l.ballz)]
+ );
+ if(p.lead)items.unshift(
+   ['Угол между опорами, °',(_,l)=>signed(l.leadangle,3)],
+   ['Итоговый сдвиг, кадры клипа',(_,l)=>signed(l.leadoffset,3)],
+   ['Скорость сглаживания Z',(_,l)=>fmt(l.feetalpha*p.hz,1)]
+ );
+ if(paired(p))items.unshift(
+   ['Stride C++',t=>fmt(t.stride,4)],
+   ['Stride в Blend Space',t=>fmt(t.blendstride,4)],
+   ['Stride в Blend Space − Stride C++',t=>t.blendstride==null?'—':signed(t.blendstride-t.stride,4)],
+   ['ΔX цели за кадр, см',(_,l,s,j)=>frame?signed(l.aimx-record.panels[s].frames[frame-1].legs[j].aimx):'—'],
+   ['ΔX носка после IK за кадр, см',(_,l,s,j)=>frame?signed(l.ballx-record.panels[s].frames[frame-1].legs[j].ballx):'—']
+ );
+ $('numbers').replaceChildren(...items.map(([name,fn])=>row([name,...frames.flatMap((t,s)=>t.legs.map((l,j)=>fn(t,l,s,j)))])));
+}
+function summary(group){
+ $('comparison').hidden=!group.every(t=>t.stats);
+ if($('comparison').hidden)return;
+ const stats=[
+   ['support','Пиковая доля одной ноги',4],['fallback','Кадры со штатным IK',0],
+   ['distinct','Кадры на разных поверхностях',0],['lost','Без касания точкой ball, кадров обеих ног в опоре',0],
+   ['missed','Полные опоры без касания',0],['noPoint','Полные опоры без попадания в точку',0],
+   ['missedReachable','Промахи при достижимой точке',0],
+   ['activeMissedReachable','Из них при расчёте по кривой',0],['fallbackMissedReachable','Из них при штатном IK',0],
+   ['recoveryMiss','Промахи при возврате в зону досягаемости',0],
+   ['lateMs','Максимальная задержка попадания в точку, мс'],
+   ['gap','Отклонение от поверхности в опоре, см'],['slip',record.params.lockab?'Ошибка XY относительно точки текущего кадра, см':'Скольжение с постановки, см'],
+   ['penetration','Проникновение ball, см'],
+   ...(record.params.boxes?[]:[['deficit','Недобор от суммы поверхности и маха, см']]),
+   ['knee','Ход колена, °/кадр'],['kneeTransfer','Ход колена при передаче опоры, °/кадр'],['kneeRate','Колено, °/с'],
+   ['pelvis','Ход таза, см/кадр'],['pelvisTransfer','Ход таза при передаче опоры, см/кадр'],['pelvisRate','Таз, см/с'],
+   ['world','Ход таза в мире, см/кадр'],['ground','Изменение высоты пола, см/кадр'],['drops','Падения таза больше 5 см за кадр',0],
+   ['torsoPeak','Коррекция корпуса, см'],['torso','Ход корпуса, см/кадр'],['torsoRate','Корпус, см/с'],
+   ['reach','Отклонение от предела 99%, см',5],['shiftError','Ошибка смещения таза, см',5],
+   ['torsoError','Ошибка коррекции корпуса, см',5],['eye','Ошибка камеры VR, см',5]
+ ];
+ if(record.params.boxes)stats.unshift(
+   ['stance','Всего кадров обеих ног в опоре',0],
+   ['maxBoxGap','Максимальный просвет под боксом в опоре, см'],
+   ['boxLost','Нарушение контакта бокса, кадров обеих ног в опоре',0],
+   ['boxPenetration','Проникновение бокса по вертикали, см'],
+   ['liftDeficit',record.params.shorten?'Недобор до общей опоры + подъёма из позы, см':'Недобор до минимума анимации, см']
+ );
+ if(record.params.lockab)stats.unshift(['drift','Максимальное смещение носка XY с начала опоры, см']);
+ $('summary').replaceChildren(...stats.filter(([key])=>(key!=='eye'||record.params.mode==='VR')&&group.some(t=>key in t.stats)).map(([key,title,d=2])=>{
+   const v=group.map(t=>t.stats[key]);
+   const delta=i=>Number.isFinite(v[i])&&Number.isFinite(v[i-1])?signed(v[i]-v[i-1],d):'—';
+   const tr=row([title,...v.map(x=>fmt(x,d)),...v.slice(1).map((_,i)=>delta(i+1))]);
+   group.forEach((t,s)=>{if(t.stats.issues.includes(key))tr.cells[s+1].className='warn'});
+   return tr;
+ }));
+}
+const eventNames={transfer:'Передача опоры',land:'Постановка',rise:'Отрыв',miss:'Мимо точки',loss:'Потеря контакта',sweep:'Контакт отклонён',edge:'Торец под стопой',fallback:'Штатный IK',drop:'Падение > 5 см',peak:'Пик опоры',knee:'Пик угла за кадр',pelvis:'Пик хода таза',gap:'Пик зазора в опоре',depth:'Пик проникновения'};
+Object.assign(eventNames,{drift:'Пик смещения XY в опоре',boxLoss:'Бокс без опоры',boxGap:'Пик просвета под опорным боксом',boxDepth:'Пик проникновения бокса',lift:'Недобор до минимума'});
+for(const [k,v] of Object.entries(eventNames))$('event').add(new Option(v,k));
+function findEvents({frames,stats}){
+ const result=Object.fromEntries(Object.keys(eventNames).map(k=>[k,[]])), peaks={};
+ const start=[null,null];
+ frames.forEach((f,i)=>{
+   const prev=frames[i-1],legs=f.legs;
+   for(const k of ['land','rise'])if(legs.some(l=>l[k]))result[k].push(i);
+   if(f.transfer)result.transfer.push(i);
+   for(const [k,fn] of [['miss',l=>l.hold&&!l.hitpoint],['loss',l=>l.hold&&!l.touch],['sweep',rejected],['edge',edge],['boxLoss',l=>l.hold&&l.boxtouch===false]]){
+     if(legs.some((l,n)=>fn(l)&&(!prev||!fn(prev.legs[n])||l.land)))result[k].push(i);
+   }
+   if(f.reason&&f.reason!==prev?.reason)result.fallback.push(i);
+   if(f.drop)result.drop.push(i);
+   const peak=(k,v)=>{if(v>(peaks[k]??-1)){peaks[k]=v;result[k]=[i]}};
+   if(f.applied)peak('peak',Math.abs(appliedBalance(f)));
+   if(prev)peak('pelvis',Math.abs(f.pelvisChange));
+   legs.forEach((l,n)=>{
+     // In the unlocked panel the support target moves. Measure the solved toe from its own stance origin.
+     if(record.params.lockab){
+       if(!f.applied||!l.hold||!l.anchored)start[n]=null;
+       else if(l.land||!start[n])start[n]=l;
+       l.drift=start[n]?Math.hypot(l.ballx-start[n].ballx,l.bally-start[n].bally):null;
+       if(l.drift!=null)peak('drift',l.drift);
+     }
+     if(prev)peak('knee',Math.abs(l.post-prev.legs[n].post));
+     if(l.hold&&l.gap>0)peak('gap',l.gap);
+     if(l.hold&&l.boxgap>0)peak('boxGap',l.boxgap);
+     if(l.penetration>0)peak('depth',l.penetration);
+     if(l.boxgap<0)peak('boxDepth',-l.boxgap);
+     if(l.liftDeficit>0)peak('lift',l.liftDeficit);
+   });
+ });
+ if(record.params.lockab&&stats)stats.drift=peaks.drift;
+ return result;
+}
+function options(){
+ const s=$('panel').selectedIndex;
+ for(const o of $('event').options)o.disabled=!events[s][o.value].length;
+ if($('event').selectedOptions[0].disabled)$('event').value=Array.from($('event').options).find(o=>!o.disabled)?.value??'peak';
+ const k=$('event').value,list=events[s][k];
+ $('eventInfo').textContent=labels[s]+' · '+eventNames[k]+' · '+(list.length===1?'кадр '+list[0]:'событий '+list.length);
+ return list;
+}
+function jump(forward){
+ const list=options();
+ seek(forward?list.find(i=>i>frame)??list[0]:list.findLast(i=>i<frame)??list.at(-1));
+}
+function plot(){
+ const [c,w,h]=canvas($('curve').querySelector('canvas')),x=i=>w*i/Math.max(1,last()),y=b=>h/2-(h/2-8)*b;
+ for(const v of [-1,0,1])path(c,[[0,y(v)],[w,y(v)]],'#465b77',1,[3,3]);
+ c.fillStyle='#91314266';
+ record.panels[$('panel').selectedIndex].frames.forEach((f,i)=>{
+   if(f.reason)c.fillRect(x(i-.5),0,x(1)+.5,h);
+   if(f.legs.some(l=>l.land||l.rise))path(c,[[x(i),0],[x(i),h]],'#526a82',1,[1,4]);
+ });
+ record.panels.forEach((p,s)=>path(c,p.frames.map((f,i)=>[x(i),y(appliedBalance(f))]),colors[s],2.7-s*.45,[[],[8,3],[3,2]][s]));
+}
+const last=()=>record.panels[0].frames.length-1;
+const isBlock=(p,id)=>id>0&&(p.terrain==='blocks'||p.terrain==='course'&&id<=p.count);
+let route=[],currentSegment;
+function buildRoute(p,layout,frames){
+ const bar=$('route');
+ bar.replaceChildren();
+ route=[];currentSegment=null;
+ bar.hidden=p.terrain!=='course';
+ if(bar.hidden)return;
+ // Resolve all section starts in one forward pass. Scrubbing only looks up the selected frame.
+ let i=0;
+ function mark(x,node){
+   while(i<frames.length&&frames[i].x<x)i++;
+   const segment={node,index:i};
+   if(i<frames.length)route[i]=segment;
+   return segment;
+ }
+ function button(parent,title,x){
+   const el=document.createElement('button'),{index}=mark(x,el);
+   el.textContent=title;el.disabled=index===frames.length;
+   el.title=el.disabled?'Участок не пройден':'Кадр '+index;
+   el.onclick=()=>seek(index);
+   parent.append(el);
+ }
+ button(bar,'Старт',frames[0].x);
+ const blocks=document.createElement('select');
+ blocks.setAttribute('aria-label','Перейти к препятствию');
+ blocks.add(new Option('Препятствия',''));blocks.options[0].disabled=true;
+ for(const face of layout.slice(1,p.count+1)){
+   const {index}=mark(face.x0,blocks),o=new Option('Блок '+face.id,index);
+   o.disabled=index===frames.length;blocks.add(o);
+ }
+ blocks.onchange=()=>seek(+blocks.value);bar.append(blocks);
+ for(const j of [p.count+1,p.count+11]){
+   const group=document.createElement('div'),label=document.createElement('small');
+   label.textContent=j===p.count+1?'Подъём':'Спуск';
+   group.className='grades';group.append(label);bar.append(group);
+   for(const face of layout.slice(j,j+9))
+     button(group,signed(face.pitch,0)+'°',face.x0);
+   button(bar,j===p.count+1?'Вершина':'Финиш',layout[j+9].x0);
+ }
+ for(let j=1;j<frames.length;j++)route[j]??=route[j-1];
+}
+function highlightRoute(){
+ const segment=route[frame];
+ if(!segment||segment===currentSegment)return;
+ const previous=currentSegment?.node;
+ previous?.removeAttribute('aria-current');
+ if(previous?.tagName==='SELECT')previous.value='';
+ segment.node.setAttribute('aria-current','location');
+ if(segment.node.tagName==='SELECT')segment.node.value=segment.index;
+ currentSegment=segment;
+}
+function render(i){
+ if(!record)return;
+ frame=Math.min(last(),Math.max(0,i));$('seek').value=frame;
+ highlightRoute();
+ $('clock').value=frame+' / '+last()+' · '+fmt(frame/record.params.hz,3)+' с';
+ $('back').disabled=frame===0;$('next').disabled=frame===last();
+ $('cursor').style.left=frame/Math.max(1,last())*100+'%';
+ const frames=record.panels.map(t=>t.frames[frame]);
+ frames.forEach((f,s)=>{scene(s,f);$('values').children[s].textContent=labels[s]+' '+signed(appliedBalance(f),4)});
+ details(frames);
+}
+function comparison(p){
+ const boxes=!!p.boxes,reach=!!p.shorten,z=!!p.finalz,lead=!!p.lead,stride=!!p.strideab;
+ labels=p.lockab?['A · С фиксацией','B · Без фиксации']:stride?['Было','Без фильтра Stride']:lead?['Было','Сдвиг','Сдвиг + настройки']:z?['Было','Прямые XY','Фильтр Z']:reach?['Box Max','Коррекция','Короткий шаг']:boxes?['C++','Box','Box Max']:['C','C+','C++'];
+ const titles=p.lockab?['Опора в точке постановки','XY позы и высота бокса']:stride?['C++ и Blend Space',' в Blend Space']:lead?record.panels.map((panel,s)=>'Z '+fmt(panel.frames[0].legs[0].feetalpha*p.hz,0)+' · шаг −'+(s===2?p.shorten:p.baseline)+'%'):
+   z?['Вариант 3 · Box Max','Прежний расчёт Z','Прямые XY · Z каждый кадр']:reach?['Исходный','Таз и отрыв','−'+p.shorten+'% при 45°']:
+   boxes?[p.terrain==='slope'?'Плоскость':'Бокс и луч','Поверхность + мах','Минимум по позе']:['После смешивания','Исходная кривая','Со сдвигом'];
+ $('variant').value=p.lockab?'lock':stride?'stride':lead?'lead':z?'z':reach?'reach':boxes?'boxes':'balance';
+ baseline=p.baseline??hillDefaults.baseline;section=p.section??hillDefaults.section;
+ $('filterRate').value=p.rate??hillDefaults.rate;$('degrees').value=p.degrees??hillDefaults.degrees;
+ $('shorten').value=p.shorten??$('shorten').defaultValue;adjustStride();
+ $('boxKeys').hidden=$('boxContact').hidden=!boxes;
+ $('boxHelp').hidden=!boxes||reach;
+ $('phaseHelp').hidden=!reach;
+ $('reachHelp').hidden=$('syncHint').hidden=!reach||z;
+ $('zHelp').hidden=$('zHint').hidden=!z||lead;
+ $('leadHelp').hidden=$('leadHint').hidden=!lead||paired(p);
+ $('strideHelp').hidden=$('strideHint').hidden=!stride;
+ $('lockHelp').hidden=$('lockHint').hidden=!p.lockab;
+ $('event').querySelector('[value=drift]').hidden=!p.lockab;
+ $('compareHint').textContent=p.lockab?'В B опорная точка обновляется каждый кадр. Для оценки скольжения смотри смещение носка XY с начала опоры и зазор бокса.':
+   stride?'Разница рассчитана как результат без фильтра оси Stride в Blend Space минус исходный вариант 3. Сглаживание Stride в C++ сохранено.':
+   lead?'Вторая панель меняет только сдвиг баланса. Третья дополнительно меняет скорость сглаживания Z и длину шага при наклоне. Фазы могут различаться.':
+   z?'Вторая панель показывает эффект отключения сглаживания XY. Третья добавляет фильтр Z для всех целей стоп. Проверь задержку попадания в точку и проникновение бокса.':
+   reach?'Вторая панель показывает влияние коррекции таза и отрыва. Третья добавляет сокращение шага. При смене фазы число опор на той же дистанции может измениться.':
+   boxes?'Box сравнивается с C++ при том же сдвиге, Box Max — с Box. Зазоры бокса и точки ball измеряются отдельно.':'Сравни C+ с C для оценки прямого чтения и C++ с C+ для оценки сдвига.';
+ const headings=(section,names)=>{
+   const tr=$(section).querySelector('thead tr');
+   tr.replaceChildren(tr.firstElementChild,...names.map(textContent=>Object.assign(document.createElement('th'),{textContent})));
+ };
+ headings('comparison',[...labels,...labels.slice(1).map((label,i)=>label+' − '+labels[i])]);
+ headings('measurements',labels.flatMap(label=>[label+' · Л',label+' · П']));
+ if(panels.length!==labels.length){
+   $('panels').replaceChildren();
+   $('panels').style.setProperty('--columns',labels.length);
+   panels=colors.slice(0,labels.length).map(createPanel);
+   $('panel').replaceChildren(...labels.map((label,i)=>new Option(label,i,false,i===labels.length-1)));
+ }
+ panels.forEach((el,s)=>{
+   $('panel').options[s].textContent=el('h2 b').textContent=labels[s];
+   el('h2 span').textContent=titles[s];
+   el('.timing').hidden=!reach;
+   el('.blend').hidden=el('.cpp').hidden=el('.dx').hidden=!paired(p);
+   el('.drift').hidden=!p.lockab;
+   el('.height').hidden=!z;
+   el('.lead').hidden=!lead;
+   el('th:nth-child(5)').textContent=z?'Колено · Δ за кадр':'Колено';
+   el('th:nth-child(2)').textContent=boxes?'Бокс, см':'Касание';
+   el('th:nth-child(3)').textContent=boxes?'ball, см':'Зазор, см';
+ });
+}
+function show(data,i){
+ const {params:p,panels:group,layout}=data;
+ if(group.some(t=>t.outcome==='diverged'))throw Error('Траектории разошлись. Записи нельзя сравнить покадрово.');
+ if(group.length!==(paired(p)?2:3)||!layout.length||!group[0].frames.length||group.some(t=>t.frames.length!==group[0].frames.length))
+   throw Error('Записи неполные. Сравнение недоступно.');
+ stop();record=data;
+ comparison(p);
+ if(i===null)$('panel').selectedIndex=0;
+ for(const key of ['mode','speed','hz','terrain','offset'])$(key).value=p[key];
+ $('clockUnit').value=p.clock;fields(p);
+ const frames=group[0].frames, radius=Math.round(p.hz*.17);
+ buildRoute(p,layout,frames);
+ centers=frames.map((f,j)=>{
+   const window=frames.slice(Math.max(0,j-radius),j+radius+1);
+   return window.reduce((a,t)=>a+t.base,0)/window.length;
+ });
+ footWindow=p.boxes?fitFeet(group):null;
+ const blocked=group.some(t=>t.outcome==='blocked');
+ $('current').classList.toggle('warn',blocked);
+ $('current').textContent=desc(p)+(blocked?' · Капсула остановилась на X = '+fmt(frames.at(-1).x)+' см':'');
+ $('layoutInfo').textContent=layout.length+' поверхн.'+(p.seed==null?'':' · seed '+p.seed);
+ $('surfaces').replaceChildren(...layout.map(({id,x0,x1,z0,z1,left})=>row([id,fmt(x0),fmt(x1),fmt(x1-x0),fmt(z0),fmt(z1),
+   signed(Math.atan2(z1-z0,x1-x0)*180/Math.PI)+'°',isBlock(p,id)?fmt(left-(id===1?-layout[0].x0:layout[id-1].right)):'—'])));
+ events=group.map(findEvents);
+ if(p.boxes)group.forEach((panel,s)=>{
+   const peak=panel.frames[events[s].boxGap[0]];
+   if(panel.stats)panel.stats.maxBoxGap=peak?Math.max(...peak.legs.filter(l=>l.hold).map(l=>l.boxgap)):0;
+ });
+ summary(group);
+ $('values').replaceChildren(...group.map((_,s)=>{const el=document.createElement('b');el.style.color=colors[s];return el}));
+ $('recording').hidden=false;$('seek').max=last();options();render(i??events[0].peak[0]);plot();
+}
+function stop(){cancelAnimationFrame(clock);clock=0;$('play').textContent='▶ Пуск'}
+function seek(i){stop();render(i)}
+function run(now){
+ const i=Math.floor((now-when)*.001*record.params.hz*Number($('rate').value)+base)%(last()+1);
+ if(i!==frame)render(i);
+ clock=requestAnimationFrame(run);
+}
+$('play').onclick=()=>{
+ if(clock)return stop();
+ base=frame;when=performance.now();$('play').textContent='Ⅱ Пауза';clock=requestAnimationFrame(run);
+};
+$('back').onclick=()=>seek(frame-1);$('next').onclick=()=>seek(frame+1);
+$('seek').oninput=e=>seek(Number(e.target.value));
+$('rate').onchange=()=>{base=frame;when=performance.now()};
+for(const id of ['ghost','trail','sweepBox','finalBox','normal','zoom'])$(id).onchange=()=>render(frame);
+$('measurements').ontoggle=$('clips').ontoggle=()=>render(frame);
+$('panel').onchange=()=>{options();plot();render(frame)};$('event').onchange=$('nextEvent').onclick=()=>jump(true);$('prevEvent').onclick=()=>jump(false);
+const curve=$('curve');
+function point(e){
+ const b=curve.getBoundingClientRect();
+ seek(Math.round((e.clientX-b.left)/b.width*last()));
+}
+curve.onpointerdown=e=>{curve.setPointerCapture(e.pointerId);point(e)};
+curve.onpointermove=e=>{if(curve.hasPointerCapture(e.pointerId))point(e)};
+window.onresize=()=>{if(record){render(frame);plot()}};
+document.onkeydown=e=>{
+ if(!record||e.target.matches('select,input,summary')||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.code==='Space'&&e.target.matches('button'))return;
+ if(['ArrowRight','ArrowLeft','Space'].includes(e.code)){
+   e.preventDefault();
+   if(e.code==='Space')$('play').click();else seek(frame+(e.code==='ArrowRight'?1:-1));
+ }
+};
+for(const key of ['mode','speed','hz','terrain','offset','shorten'])$(key).value=strideDefaults[key];
+fields(strideDefaults);adjustStride();
+refresh(true);
+</script>
+</body></html>

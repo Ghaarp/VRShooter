@@ -69,6 +69,10 @@ public:
 	float BodyBalance = 0.f;
 
 	float Stride = 0.f;
+	// Valid only during the current mesh-owned pose evaluation.
+	const class ULocomotionAnimation* SupportAnimation = nullptr;
+	bool bHasMovementPhase = false;
+	TOptional<double> PreviousSoleZ[2];
 	bool bUseFlatBodyPolicy = false;
 	bool bResetLegInterpolation = false;
 	TOptional<double> AnimatedRootZ;
@@ -86,9 +90,15 @@ struct FPelvisTravel
 	double MinZ;
 	double MaxZ;
 	double Weight;
+#if WITH_DEV_AUTOMATION_TESTS
+	double RetainedTorsoZ = 0.;
+#endif
 
 	double Constrain(double DeltaZ) const
 	{
+#if WITH_DEV_AUTOMATION_TESTS
+		DeltaZ -= RetainedTorsoZ;
+#endif
 		return FMath::Lerp(DeltaZ, FMath::Clamp(DeltaZ, MinZ, MaxZ), Weight);
 	}
 };
@@ -118,8 +128,16 @@ public:
 	TOptional<double> GroundedReachFraction;
 	TOptional<double> ViewSupportZ;
 	TOptional<FPelvisTravel> PelvisTravel;
+	double TerrainRemaining = 0.;
+	bool bRestartTerrainTransfer = false;
+	// Fraction of the previous correction still fading after the dominant ankle released.
+	double ReleaseFraction = 0.;
+	double SwingReachBand = 0.;
 	double RequestedSupportZ = 0.;
 	bool bTerrainSuspended = false;
+#if WITH_DEV_AUTOMATION_TESTS
+	TOptional<FVector2D> AnchoredXY[2];
+#endif
 };
 
 USTRUCT()

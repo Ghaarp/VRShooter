@@ -13,6 +13,7 @@
 #include "Animation/UE5Skeleton/ControlRig/FullBodyControlRig.h"
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/Palms/PalmAnimInstance.h"
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -29,7 +30,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLocomotionVRModeTest, "VRShooter.Player.Locomo
 
 bool FLocomotionVRModeTest::RunTest(const FString& Parameters)
 {
-	UClass* AnimClass = LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_Locomotion.ABP_Locomotion_C"));
+	UClass* AnimClass = LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_LocomotionReworked.ABP_LocomotionReworked_C"));
 	UClass* FlatClass = LoadClass<AFlatScreenPlayer>(nullptr, TEXT("/Game/Player/BP_FlatScreenPlayer.BP_FlatScreenPlayer_C"));
 	UClass* VRClass = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
 	if (!TestNotNull(TEXT("Locomotion AnimBP loads"), AnimClass)
@@ -63,8 +64,18 @@ bool FLocomotionVRModeTest::RunTest(const FString& Parameters)
 
 		TestFalse(TEXT("Player has yet to begin play"), Player->HasActorBegunPlay());
 		const UAnimInstance* Animation = Player->GetMesh()->GetAnimInstance();
-		if (TestNotNull(TEXT("Spawn initialized an AnimInstance"), Animation) && TestTrue(TEXT("Both graphs use the locomotion instance"), Animation->IsA<ULocomotionAnimation>()))
-			TestEqual(TEXT("Unpossessed player's mode is set at initialization"), Mode->GetPropertyValue_InContainer(Animation), bExpected);
+		if (!TestNotNull(TEXT("Spawn initialized an AnimInstance"), Animation)
+			|| !TestTrue(TEXT("Player uses the shared graph"), Animation->GetClass() == AnimClass))
+			return;
+		TestEqual(TEXT("Unpossessed player's mode is set at initialization"), Mode->GetPropertyValue_InContainer(Animation), bExpected);
+		for (FName Tag : {FName("LeftPalm"), FName("RightPalm")})
+		{
+			const auto* Linked = Cast<UPalmAnimInstance>(Animation->GetLinkedAnimGraphInstanceByTag(Tag));
+			if (!TestNotNull(TEXT("Linked palm instance"), Linked))
+				continue;
+			bool bLeft = false;
+			TestEqual(TEXT("Only VR drives finger animation"), Linked->ResolvePalm(bLeft) != nullptr, bExpected);
+		}
 	};
 	CheckMode(FlatClass, FVector::ZeroVector, false);
 	CheckMode(VRClass, FVector(500.f, 0.f, 0.f), true);
@@ -124,8 +135,7 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Shared locomotion mesh"), FlatDefaults->GetMesh()->GetSkeletalMeshAsset() == VRDefaults->GetMesh()->GetSkeletalMeshAsset());
 	TestTrue(TEXT("Desktop uses the reworked graph"), FlatDefaults->GetMesh()->GetAnimClass() ==
 		LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_LocomotionReworked.ABP_LocomotionReworked_C")));
-	TestTrue(TEXT("VR keeps the original graph"), VRDefaults->GetMesh()->GetAnimClass() ==
-		LoadClass<ULocomotionAnimation>(nullptr, TEXT("/Game/PlayerAnimation/ABP_Locomotion.ABP_Locomotion_C")));
+	TestTrue(TEXT("VR shares the desktop graph"), VRDefaults->GetMesh()->GetAnimClass() == FlatDefaults->GetMesh()->GetAnimClass());
 	const auto* FlatMeshDefaults = Cast<UFlatBodyMeshComponent>(FlatDefaults->GetMesh());
 	TestTrue(TEXT("The saved desktop Mesh owns Body IK"), FlatMeshDefaults && FlatMeshDefaults->UsesMeshBodyRig());
 	for (const FName Name : {FName("WalkAction"), FName("JumpAction"), FName("LandPredictionCurve")})
@@ -327,7 +337,7 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 		Tick();
 		TestTrue(TEXT("Only the vertical mesh displacement changes the camera orbit"), CameraFromRoot().Equals(Orbit, 0.02));
 
-		auto* Walk = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/PlayerAnimation/Locomotion/Loop/ALS_N_Walk_B.ALS_N_Walk_B"));
+		auto* Walk = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/PlayerAnimation/LocomotionReworked/Loop/AS_Neutral_Walk_B.AS_Neutral_Walk_B"));
 		if (TestNotNull(TEXT("A standalone base animation loads"), Walk))
 		{
 			Mesh->PlayAnimation(Walk, true);

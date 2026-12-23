@@ -46,6 +46,19 @@ struct VRSHOOTER_API FRigUnit_LimitGroundedLegEffector : public FRigUnitMutable
 	FTransform LimitedEffector;
 };
 
+struct FBodyViewSplit
+{
+	double EyeDeltaZ = 0.;
+	double PelvisZ = 0.;
+
+	double Resolve(double DeltaZ, double Remaining, const TOptional<FPelvisTravel>& Range, double ReleasedTorsoZ) const
+	{
+		// The root and view reference already include the old height. Split only the new part.
+		const double Incoming = DeltaZ - Remaining * EyeDeltaZ;
+		return Remaining * PelvisZ + (Range.IsSet() ? Range->Constrain(Incoming) : Incoming - ReleasedTorsoZ);
+	}
+};
+
 UCLASS(Blueprintable)
 class VRSHOOTER_API UBodyControlRig : public UControlRig
 {
@@ -60,6 +73,8 @@ public:
 	bool CenteredCurrentPose() const { return LastCenteredSolveFrame == GFrameCounter; }
 #if WITH_DEV_AUTOMATION_TESTS
 	const FVector& GetUncenteredViewLocation() const { return UncenteredViewLocation; }
+	double GetReleasedTorsoZ() const { return Centering.ReleasedTorsoZ; }
+	double GetAppliedTorsoZ() const { return Centering.TorsoZ; }
 #endif
 
 protected:
@@ -121,6 +136,10 @@ private:
 		TOptional<double> BoundedViewHeight;
 		TOptional<double> SupportZ;
 		TOptional<FPelvisTravel> PelvisTravel;
+		FBodyViewSplit ViewSplit;
+		double TerrainRemaining = 0.;
+		double ReleasedTorsoZ = 0.;
+		double TorsoZ = 0.;
 		bool bHasFootTargets = false;
 		bool bApplied = false;
 	};
@@ -153,6 +172,7 @@ private:
 	FName PelvisBone = TEXT("pelvis");
 
 	FBodyRigLegReference LegReferences[2];
+	TOptional<double> SolvedSoleZ[2];
 	FIKParams PrepareLegsIKParams(const USkeletalMeshComponent& Mesh, float BodyBalance);
 	void PrepareCenteredSweeps(FIKParams& Params, const USkeletalMeshComponent& Mesh, const FName& InEventName);
 	TOptional<FVector> GetCenteringViewLocation() const;
@@ -160,6 +180,10 @@ private:
 	void ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewHeight, int32 LeftControl, int32 RightControl);
 	void SetLegTargets(const FLegsIKData& Legs);
 	FCentering Centering;
+	FBodyViewSplit PreviousViewSplit;
+	FBodyViewSplit TransferStart;
+	double PreviousTorsoZ = 0.;
+	double SwingReachBand = 0.;
 	TOptional<double> GroundedReachFraction;
 	bool bResetLegInterpolation = true;
 	uint64 LastSolveFrame = MAX_uint64;

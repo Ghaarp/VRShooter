@@ -11,6 +11,7 @@
 
 class ILocomotionAnimCompatible;
 class UCurveFloat;
+namespace FootSupport { struct FPoseBalance; }
 
 USTRUCT(BlueprintType)
 struct FSpeedComponents
@@ -41,11 +42,21 @@ class VRSHOOTER_API ULocomotionAnimation : public ULocomotionAnimationBase, publ
 public:
 	virtual void NativeBeginPlay() override;
 	virtual void NativeInitializeAnimation() override;
+	virtual void NativeLinkedAnimationLayersInitialized() override;
+	virtual void NativePostEvaluateAnimation() override;
 	virtual void NativeUpdateAnimation(float DeltaSeconds) override;
 	virtual void NativeThreadSafeUpdateAnimation(float DeltaSeconds) override;
 	float GetStride() const { return Stride; }
+	bool HasMovementPhase() const;
+	float GetSupportBalanceAtOffset(float SignedFrames, float EvaluatedBalance) const;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	bool HasCurrentSupportSources() const;
+	const FootSupport::FPoseBalance& GetSupportSources() const;
+#endif
 
 protected:
+	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
 
 	// Props -----------------------------------------------------
 

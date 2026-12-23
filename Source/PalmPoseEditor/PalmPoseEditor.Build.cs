@@ -8,7 +8,7 @@ public class PalmPoseEditor : ModuleRules
 		PrivateIncludePaths.Add("VRShooter");
 		PrivateDependencyModuleNames.AddRange(new[] {
 			"Core", "CoreUObject", "Engine", "VRShooter", "AnimGraphRuntime", "AnimGraph",
-			"BlueprintGraph", "UnrealEd", "PropertyEditor", "Slate", "SlateCore", "InputCore",
+			"BlueprintGraph", "Kismet", "UnrealEd", "PropertyEditor", "Slate", "SlateCore", "InputCore",
 			"EnhancedInput", "AssetRegistry", "ContentBrowser", "DeveloperSettings", "EditorFramework"
 		});
 	}

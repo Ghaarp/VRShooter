@@ -433,7 +433,7 @@ bool AVRPlayer::ApplyStandingScale(float Ratio, bool bPreserveCapsuleBase, bool 
 	if (bCheckCollision && GetClearHalfHeight(HalfHeight) < HalfHeight)
 		return false;
 	PlayerScaleRatio = Ratio;
-	ApplyCapsuleHeight(HalfHeight, bPreserveCapsuleBase);
+	ApplyCapsuleHeight(HalfHeight, bPreserveCapsuleBase, ETeleportType::TeleportPhysics);
 	return true;
 }
 
@@ -465,7 +465,7 @@ float AVRPlayer::GetClearHalfHeight(float Target) const
 	return Target;
 }
 
-void AVRPlayer::ApplyCapsuleHeight(float HalfHeight, bool bPreserveCapsuleBase)
+void AVRPlayer::ApplyCapsuleHeight(float HalfHeight, bool bPreserveCapsuleBase, ETeleportType Teleport)
 {
 	auto* Capsule = GetCapsuleComponent();
 	const double BaseShift = HalfHeight * Capsule->GetShapeScale() - Capsule->GetScaledCapsuleHalfHeight();
@@ -474,9 +474,10 @@ void AVRPlayer::ApplyCapsuleHeight(float HalfHeight, bool bPreserveCapsuleBase)
 	Capsule->SetCapsuleSize(AuthoredCapsuleRadius, HalfHeight, false);
 	if (bPreserveCapsuleBase)
 	{
-		SetActorLocation(Center, false, nullptr, ETeleportType::TeleportPhysics);
+		// Teleporting during continuous posture changes clears the controller targets' velocity in Chaos.
+		SetActorLocation(Center, false, nullptr, Teleport);
 		// Relative setters compare against the child world transform, which is stale inside the scope.
-		Capsule->UpdateChildTransforms(EUpdateTransformFlags::None, ETeleportType::TeleportPhysics);
+		Capsule->UpdateChildTransforms(EUpdateTransformFlags::None, Teleport);
 	}
 
 	// Keep the room-scale tracking anchor at the capsule base while changing collision height.

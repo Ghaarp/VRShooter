@@ -1,6 +1,9 @@
 #include "Player/Component/IK/LegsIKComponent.h"
 
 #include "Animation/UE5Skeleton/ControlRig/BodyRigSupport.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
+#include "Animation/UE5Skeleton/Locomotion/FootSupportBalance.h"
+#include "Player/Component/Locomotion/VRLocomotionSettings.h"
 #include "Components/BoxComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
@@ -13,7 +16,7 @@
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-DEFINE_LOG_CATEGORY_STATIC(LogLegsIK, Warning, All);
+#include "Tests/AnchoredSlopeIK.h"
 #endif
 
 namespace
@@ -51,12 +54,37 @@ namespace
 		FVector Ankle;
 		double Lift;
 		bool bContact;
+		bool bPlanted = false;
+		bool bReleased = false;
+		double RequestedZ = 0.;
+		double Share = 0.;
+		FPelvisReach Range;
 
 		FLegSample(const FSocketParams& In, double BaseZ, double Tolerance)
 			: Pose(In), Ankle(In.FootWorldTransform.GetLocation()),
 			  Lift(Ankle.Z + In.Geometry->AnkleToSole.Z - BaseZ), bContact(Lift <= Tolerance)
 		{}
 	};
+}
+
+bool ULegsIKComponent::FMovingFoot::UpdateContact(double Lift, double Share, double Band, double Delta, double Confirm)
+{
+	const bool bAbove = Lift > Band;
+	const bool bUnloading = bStance && Lift > Height && Share < Load;
+	RisingSeconds = bUnloading ? RisingSeconds + Delta : 0.;
+	const bool bRelease = bStance && (bAbove || (bUnloading && RisingSeconds >= Confirm));
+	if (bAbove)
+		bArmed = true;
+	if (bRelease)
+		bStance = false;
+	else if (bArmed && !bAbove && Lift <= Height)
+	{
+		bStance = true;
+		bArmed = false;
+	}
+	Height = Lift;
+	Load = Share;
+	return bRelease;
 }
 
 bool ULegsIKComponent::ExceedsHeightLimit(double LeftZ, double RightZ, double ShorterLeg, double Percent)
@@ -88,13 +116,25 @@ void ULegsIKComponent::Sweep(const FSocketParams& Foot, int32 Side, double BaseZ
 	Sample.Start = FVector(Center.X, Center.Y, Top + HalfZ);
 	Sample.End = FVector(Center.X, Center.Y, Bottom + HalfZ);
 	const FCollisionQueryParams Query(SCENE_QUERY_STAT(LegsIK), false, GetOwner());
+#if WITH_DEV_AUTOMATION_TESTS
+	if (SlopeTrial)
+	{
+		Sample.Start += SlopeTrial->SweepShift[Side];
+		Sample.End += SlopeTrial->SweepShift[Side];
+	}
+	++Sample.SweepCount;
+#endif
 	GetWorld()->SweepSingleByChannel(Sample.Hit, Sample.Start, Sample.End, Sample.Rotation, ECC_Visibility,
 		FCollisionShape::MakeBox(Sample.Extent), Query);
 	const double Z = Sample.Hit.Location.Z - HalfZ;
-	if (Sample.Hit.IsValidBlockingHit() && Movement.IsWalkable(Sample.Hit)
+	if (Sample.Hit.IsValidBlockingHit()
 		&& Z >= Bottom - UE_KINDA_SMALL_NUMBER
 		&& Z <= Top + UE_KINDA_SMALL_NUMBER)
-		Sample.Bottom = Z;
+	{
+		Sample.Clearance = Z;
+		if (Movement.IsWalkable(Sample.Hit))
+			Sample.Bottom = Z;
+	}
 
 #if ENABLE_DRAW_DEBUG
 	if (bDrawDebug)
@@ -145,6 +185,13 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 	const double ContactBand = AnimatedSoleContactTolerance * Scale;
 	FLegSample Legs[] = {{Params.LeftFoot, Base.Z, ContactBand}, {Params.RightFoot, Base.Z, ContactBand}};
 	FLegSweep Samples[2];
+#if WITH_DEV_AUTOMATION_TESTS
+	if (SlopeTrial && SlopeTrial->TraceMode != FAnchoredSlopeTrial::ETrace::Control)
+	{
+		const double Alpha = History.IsSet() ? FMath::Clamp(double(GetWorld()->GetDeltaSeconds()) * FeetInterpolationSpeed, 0., 1.) : 1.;
+		SlopeTrial->LocateBoxes(Params, *Player, Alpha, !History.IsSet());
+	}
+#endif
 	if (bGrounded)
 	{
 		Sweep(Params.LeftFoot, 0, Base.Z, Scale, *Movement, Samples[0]);
@@ -154,8 +201,14 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 	const auto& Left = Samples[0].Bottom;
 	const auto& Right = Samples[1].Bottom;
 	const double Shorter = FMath::Min(Params.LeftFoot.Geometry->NominalTraceLength, Params.RightFoot.Geometry->NominalTraceLength);
-	Result.bTerrainSuspended = Left.IsSet() && Right.IsSet()
-		&& ExceedsHeightLimit(*Left, *Right, Shorter * Scale, MaximumFootHeightDifferencePercent);
+	const auto* Locomotion = Cast<ILocomotionCompatible>(Player);
+	const FVector Velocity = Locomotion ? Locomotion->GetLocomotionVelocity() : Player->GetVelocity();
+	const double StationarySpeed = FootSupportStationarySpeed * Scale;
+	const bool bTravelling = Velocity.SizeSquared2D() > FMath::Square(StationarySpeed);
+	const bool bMoving = Params.bHasMovementPhase && bTravelling;
+	const bool bPair = Samples[0].Clearance.IsSet() && Samples[1].Clearance.IsSet();
+	Result.bTerrainSuspended = bPair && (bMoving || (Left.IsSet() && Right.IsSet()))
+		&& ExceedsHeightLimit(*Samples[0].Clearance, *Samples[1].Clearance, Shorter * Scale, MaximumFootHeightDifferencePercent);
 	const bool bActive = bGrounded && !Result.bTerrainSuspended;
 	const bool bUseLeft = bActive && Left.IsSet();
 	const bool bUseRight = bActive && Right.IsSet();
@@ -167,20 +220,12 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 	const auto& Floor = Movement->CurrentFloor;
 	const bool bFloor = Floor.IsWalkableFloor() && Floor.HitResult.ImpactNormal.Z > UE_SMALL_NUMBER;
 	const double FloorZ = bFloor ? FloorHeight(Floor.HitResult, Player->GetActorLocation()) : Base.Z;
+	const float Balance = FMath::IsFinite(Params.BodyBalance) ? FMath::Clamp(Params.BodyBalance, -1.f, 1.f) : 0.f;
 	double Support = bActive ? FloorZ : Base.Z;
-	bool bPrioritizeHeavierFoot = false;
-	double ReachWeight = 1.;
 	if (bUseLeft && bUseRight)
 	{
-		const auto* Locomotion = Cast<ILocomotionCompatible>(Player);
-		const FVector Velocity = Locomotion ? Locomotion->GetLocomotionVelocity() : Player->GetVelocity();
-		const bool bStill = Velocity.SizeSquared2D() <= FMath::Square(FootSupportStationarySpeed * Scale);
-		const double Balance = FMath::IsFinite(Params.BodyBalance) ? FMath::Clamp(Params.BodyBalance, -1.f, 1.f) : 0.;
-		Support = bStill ? FMath::Min(*Left, *Right) : FMath::Lerp(*Left, *Right, (1. + Balance) / 2.);
-		bPrioritizeHeavierFoot = !bStill;
-		if (!bStill)
-			ReachWeight = FMath::SmoothStep(0., 1., FMath::Abs(Balance));
-		const double Preference = bStill ? *Right - *Left : -Balance;
+		Support = bMoving ? FMath::Lerp(*Left, *Right, (1. + Balance) / 2.) : FMath::Min(*Left, *Right);
+		const double Preference = bMoving ? -Balance : *Right - *Left;
 		if (Preference != 0.)
 			State.bLeftPrimary = Preference > 0.;
 	}
@@ -189,18 +234,22 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		State.bLeftPrimary = bUseLeft;
 		Support = bUseLeft ? *Left : *Right;
 	}
-	Result.RequestedSupportZ = Support;
 	Result.Support.bLeftPrimary = State.bLeftPrimary;
 	const double Delta = GetWorld()->GetDeltaSeconds();
 	const double BodyAlpha = bInitial ? 1. : FMath::Clamp(Delta * PelvisInterpolationSpeed, 0., 1.);
-	const double FootAlpha = bInitial ? 1. : FMath::Clamp(Delta * FeetInterpolationSpeed, 0., 1.);
+	const double FootAlpha = FMath::Clamp(Delta * FeetInterpolationSpeed, 0., 1.);
 	const double Travel = bGrounded ? 0. : Base.Z - State.BaseZ;
-	State.BodyZ = FMath::Lerp(State.BodyZ + Travel, Support, BodyAlpha);
 	State.BaseZ = Base.Z;
 
+	// A side face can suspend the legs, but is never a second surface for the tracking reference.
+	const bool bViewActive = bGrounded && !(Left.IsSet() && Right.IsSet() && Result.bTerrainSuspended);
 	double ViewTarget = Support;
+	if (bViewActive && Left.IsSet() && Right.IsSet() && bTravelling)
+		ViewTarget = FMath::Lerp(*Left, *Right, (1. + Balance) / 2.);
+	else if (bViewActive && !bActive)
+		ViewTarget = Left.Get(Right.Get(FloorZ));
 	const double PlaneTolerance = FootSupportSurfaceTolerance * Scale;
-	if (bActive && (Left.IsSet() || Right.IsSet())
+	if (bViewActive && (Left.IsSet() || Right.IsSet())
 		&& bFloor
 		&& !FMath::IsNearlyEqual(Floor.HitResult.ImpactNormal.Z, 1.)
 		&& SharesRamp(Floor.HitResult, Samples[0], PlaneTolerance)
@@ -208,102 +257,225 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		ViewTarget = FloorZ;
 	State.ViewZ = FMath::Lerp(State.ViewZ + Travel, ViewTarget, BodyAlpha);
 	Result.ViewSupportZ = State.ViewZ;
-#if WITH_DEV_AUTOMATION_TESTS
-	UE_LOG(LogLegsIK, VeryVerbose, TEXT("%s dt=%.7f balance=%.5f valid=%d,%d contact=%d,%d boxes=%.5f,%.5f support=%.5f body=%.5f"),
-		*Player->GetPathName(), Delta, Params.BodyBalance, bUseLeft, bUseRight, Legs[0].bContact, Legs[1].bContact,
-		Left.Get(0.), Right.Get(0.), Support, State.BodyZ);
-#endif
 
+	// Keep the camera on the evaluated graph curve. Only the legs read normalized clip data.
+	const bool bSolveMoving = bActive && bMoving && bPair;
+	const bool bContinue = State.Moving.IsSet();
+	// A side face still gives clearance. Only a missing pair or the height guard interrupts moving support.
+	ETraceSupport Traces = ETraceSupport::None;
+	if (!bGrounded)
+		Traces = ETraceSupport::Air;
+	else if (Result.bTerrainSuspended)
+		Traces = ETraceSupport::Suspended;
+	else if (bPair)
+		Traces = ETraceSupport::Pair;
+	else if (Samples[0].Clearance.IsSet())
+		Traces = bUseLeft ? ETraceSupport::Left : ETraceSupport::LeftSide;
+	else if (Samples[1].Clearance.IsSet())
+		Traces = bUseRight ? ETraceSupport::Right : ETraceSupport::RightSide;
+
+	Result.bRestartTerrainTransfer = bGrounded && State.Traces != ETraceSupport::Air
+		&& (State.Traces != Traces || (State.Remaining > 0. && bSolveMoving != bContinue));
+	State.Traces = Traces;
+	if (Result.bRestartTerrainTransfer)
+	{
+		State.TransferStartZ = State.AppliedZ;
+		State.Remaining = 1.;
+		if (!bSolveMoving)
+			State.BodyZ = State.AppliedZ;
+	}
+	else if (!bGrounded && State.Remaining > 0.)
+	{
+		State.BodyZ = State.AppliedZ;
+		State.Remaining = 0.;
+	}
+	State.Remaining *= 1. - BodyAlpha;
+	if (State.Remaining < UE_DOUBLE_SMALL_NUMBER)
+		State.Remaining = 0.;
+	Result.TerrainRemaining = State.Remaining;
+	const double StrideOffset = FMath::IsFinite(Params.Stride) ? DefaultPelvisOffset * Scale * Params.Stride : 0.;
+	const double StartShift = State.TransferStartZ - Base.Z + StrideOffset;
+	const double Fraction = FMath::Clamp(MaximumLegIKReachPercent / 100., UE_SMALL_NUMBER, 1.);
+	if (bGrounded)
+		Result.GroundedReachFraction = Fraction;
+	double Direct = Balance;
+	double Shifted = Balance;
+	double Shift = 0.;
+	if (bSolveMoving)
+	{
+		if (!bContinue)
+			State.Moving.Emplace();
+		auto& Moving = *State.Moving;
+		const auto& Settings = *GetDefault<UVRLocomotionSettings>();
+		const double Angle = Left.IsSet() && Right.IsSet()
+			? FootSupport::TravelAngle(Samples[0].Hit.ImpactPoint, Samples[1].Hit.ImpactPoint, Velocity) : 0.;
+		const float Degrees = Settings.SupportDegreesPerFrame;
+		const double TargetFrames = FootSupport::FrameOffset(Angle, 0.f, Degrees);
+		Moving.TerrainOffsetFrames = bContinue && FMath::IsFinite(Degrees) && Degrees > 0.f
+			? FMath::Lerp(Moving.TerrainOffsetFrames, TargetFrames, BodyAlpha) : TargetFrames;
+		if (Params.SupportAnimation)
+		{
+			const float Offset = FootSupport::AddFrameOffset(Moving.TerrainOffsetFrames, Settings.SupportOffsetFrames);
+			const auto Read = [&](float Frames)
+			{
+				return FMath::Clamp(Params.SupportAnimation->GetSupportBalanceAtOffset(Frames, Params.BodyBalance), -1.f, 1.f);
+			};
+			Direct = Read(0.f);
+			Shifted = Offset == 0.f ? Direct : Read(Offset);
+		}
+		const double Confirm = FMath::IsFinite(Settings.SupportReleaseSeconds) ? FMath::Max(0.f, Settings.SupportReleaseSeconds) : 0.;
+		Support = State.BodyZ = 0.;
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			auto& Foot = Moving.Feet[Side];
+			auto& Leg = Legs[Side];
+			const double Ground = Samples[Side].Bottom.Get(bContinue ? Foot.GroundZ : FloorZ);
+			Foot.GroundZ = bContinue ? FMath::Lerp(Foot.GroundZ, Ground, BodyAlpha) : Ground;
+			Leg.Share = .5 * (1. + (Side ? Shifted : -Shifted));
+			Support += Leg.Share * Ground;
+			State.BodyZ += Leg.Share * Foot.GroundZ;
+			if (!bContinue)
+				Foot.Height = Leg.Lift;
+			const double Load = .5 * (1. + (Side ? Direct : -Direct));
+			Leg.bReleased = Foot.UpdateContact(Leg.Lift, Load, ContactBand, Delta, Confirm);
+			Leg.bPlanted = Foot.bStance && Samples[Side].Bottom.IsSet();
+		}
+
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			auto& Foot = Moving.Feet[Side];
+			auto& Leg = Legs[Side];
+			const double FreeZ = State.BodyZ + FMath::Max(0., Leg.Lift);
+			if (Foot.bStance || !bContinue)
+				Foot.ReleaseZ = Foot.ReleaseBase = 0.;
+			else
+			{
+				if (Leg.bReleased)
+					Foot.ReleaseZ = Params.PreviousSoleZ[Side].Get(FreeZ) - FreeZ;
+				else
+					Foot.ReleaseZ = Moving.PelvisAdjust + (Foot.ReleaseZ - Foot.ReleaseBase) * (1. - FootAlpha);
+				Foot.ReleaseBase = Moving.PelvisAdjust;
+			}
+			const double Surface = *Samples[Side].Clearance;
+			Leg.RequestedZ = Leg.bPlanted ? Surface : FMath::Max(Surface, FreeZ + Foot.ReleaseZ);
+		}
+	}
+	else
+	{
+		State.Moving.Reset();
+		State.BodyZ = FMath::Lerp(State.BodyZ + Travel, Support, BodyAlpha);
+		Shift = State.BodyZ - Base.Z + StrideOffset;
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			auto& Leg = Legs[Side];
+			const auto& Sample = Samples[Side];
+			Leg.bPlanted = bActive && Leg.bContact && Sample.Bottom.IsSet();
+			const double FreeZ = State.BodyZ + Leg.Lift;
+			Leg.RequestedZ = Leg.bPlanted ? *Sample.Bottom : bActive && Sample.Clearance.IsSet()
+				? FMath::Max(FreeZ, *Sample.Clearance) : FreeZ;
+		}
+	}
+	Result.RequestedSupportZ = Support;
+
+	// One world-space filter after all target selection. Neither the rig nor reach limiting feeds it back.
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
-		FLegSample& Leg = Legs[Side];
-		const auto& Surface = Samples[Side].Bottom;
-		const double FreeZ = State.BodyZ + Leg.Lift;
-		const bool bTraced = bActive && Surface.IsSet();
-		const bool bPlanted = bTraced && Leg.bContact;
-		const double Target = bPlanted ? *Surface : (bTraced ? FMath::Max(FreeZ, *Surface) : FreeZ);
-		if (bTraced)
-		{
-			State.SoleZ[Side] = FMath::Lerp(State.SoleZ[Side], Target, FootAlpha);
-			if (!bPlanted)
-				State.SoleZ[Side] = FMath::Max(State.SoleZ[Side], FreeZ);
-		}
-		else
-		{
-			const double Residual = State.SoleZ[Side] - State.FreeZ[Side];
-			State.SoleZ[Side] = FreeZ + Residual * (1. - FootAlpha);
-		}
-		State.FreeZ[Side] = FreeZ;
-		Leg.Ankle.Z = State.SoleZ[Side] - Leg.Pose.Geometry->AnkleToSole.Z;
-		if (bPlanted)
-			(Side == 0 ? Result.Support.LeftAnkle : Result.Support.RightAnkle) = Leg.Ankle;
-#if WITH_DEV_AUTOMATION_TESTS
-		FLegSweep& Probe = LastSweeps[Side] = Samples[Side];
-		Probe.AnimatedAnkle = Mesh.TransformPosition(Leg.Pose.FootLocalTransform.GetLocation());
-		Probe.AnkleTarget = Leg.Pose.FootWorldTransform.GetLocation();
-		Probe.SupportAnkle = Side == 0 ? Result.Support.LeftAnkle : Result.Support.RightAnkle;
-		Probe.Lift = Leg.Lift;
-		Probe.RequestedZ = Target;
-		Probe.SmoothedZ = State.SoleZ[Side];
-#endif
+		auto& Leg = Legs[Side];
+		const double SoleOffset = Leg.Pose.Geometry->AnkleToSole.Z;
+		const double Previous = bInitial ? Leg.Ankle.Z + SoleOffset : State.SoleZ[Side];
+		State.SoleZ[Side] = FMath::Lerp(Previous, Leg.RequestedZ, FootAlpha);
+		Leg.Ankle.Z = State.SoleZ[Side] - SoleOffset;
+		if (Leg.bPlanted)
+			(Side ? Result.Support.RightAnkle : Result.Support.LeftAnkle) = Leg.Ankle;
 	}
-
-	const double StrideOffset = FMath::IsFinite(Params.Stride) ? DefaultPelvisOffset * Scale * Params.Stride : 0.;
-	double Shift = State.BodyZ - Base.Z + StrideOffset;
-	if (bGrounded)
+	if (bSolveMoving)
 	{
-		const double Fraction = FMath::Clamp(MaximumLegIKReachPercent / 100., UE_SMALL_NUMBER, 1.);
-		Result.GroundedReachFraction = Fraction;
-		// The lighter foot still targets its box. Only the heavier planted foot can constrain the moving pelvis.
-		FFootSupportTargets PelvisTargets = Result.Support;
-		if (bPrioritizeHeavierFoot)
-			(State.bLeftPrimary ? PelvisTargets.RightAnkle : PelvisTargets.LeftAnkle).Reset();
-		const FPelvisReach Reach = BodyRigSupport::FindPelvisReach(PelvisTargets, Params.LeftFoot.Geometry,
-			Params.RightFoot.Geometry, Fraction);
-		const double Constrained = Reach.ClampToSupport(Shift);
-#if WITH_DEV_AUTOMATION_TESTS
-		UE_LOG(LogLegsIK, VeryVerbose, TEXT("%s reach=%.6f,%.6f,%.6f"), *Player->GetPathName(), Shift, Constrained, ReachWeight);
-#endif
-		Shift = FMath::Lerp(Shift, Constrained, ReachWeight);
-		const auto& Range = Reach.Both.IsSet() ? Reach.Both : Reach.Primary;
-		// A partial release can leave the pelvis outside the strict range. Zero view motion must keep that pose.
-		if (Range.IsSet() && ReachWeight > 0.)
-			Result.PelvisTravel = FPelvisTravel{FMath::Min(0., Range->X - Shift), FMath::Max(0., Range->Y - Shift), ReachWeight};
+		auto& Moving = *State.Moving;
+		// Reach follows the same filtered ankles as the rig, even on the first frame over a new surface.
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			auto& Leg = Legs[Side];
+			Leg.Range = BodyRigSupport::FindPelvisReach({Leg.Ankle, {}, true}, Leg.Pose.Geometry, {}, Fraction);
+			Shift += Leg.Share * Leg.Range.ClampToPrimary(Moving.Feet[Side].GroundZ - Base.Z + StrideOffset);
+		}
+		double Desired = 0.;
+		for (const FLegSample& Leg : Legs)
+			if (Leg.bPlanted)
+				Desired += (Leg.Range.ClampToPrimary(Shift) - Shift) * FMath::SmoothStep(0., .5, Leg.Share);
+		Moving.PelvisRequest = FMath::Min(Desired, FMath::Lerp(Moving.PelvisRequest, Desired, BodyAlpha));
+		Moving.PelvisAdjust = FMath::Lerp(Moving.PelvisAdjust, Moving.PelvisRequest, BodyAlpha);
+		Shift += Moving.PelvisAdjust;
+		if (State.Remaining > 0.)
+			Shift = FMath::Lerp(Shift, StartShift, State.Remaining);
+		Result.PelvisTravel = FPelvisTravel{0., 0., 1.};
 	}
+	else if (bGrounded)
+	{
+		const auto Reach = BodyRigSupport::FindPelvisReach(Result.Support, Params.LeftFoot.Geometry, Params.RightFoot.Geometry, Fraction);
+		const auto& Range = Reach.Both.IsSet() ? Reach.Both : Reach.Primary;
+		if (Range.IsSet())
+		{
+			// BodyZ is already filtering the new support. Ease only the bounds that could bypass it.
+			const FVector2D Bounds = State.Remaining > 0.
+				? FMath::Lerp(*Range, FVector2D(StartShift, StartShift), State.Remaining) : *Range;
+			Shift = FMath::Clamp(Shift, Bounds.X, Bounds.Y);
+			Result.PelvisTravel = FPelvisTravel{Bounds.X - Shift, Bounds.Y - Shift, 1.};
+		}
+	}
+	State.AppliedZ = Base.Z + Shift - StrideOffset;
 
 	const double LocalZ = Mesh.InverseTransformPosition(FVector(Base.X, Base.Y, RootZ + Shift)).Z;
 	Result.RootTransform.SetLocation(FVector(0., 0., LocalZ));
-	OwnerIK->SetIKOffset(LocalZ);
 #if WITH_DEV_AUTOMATION_TESTS
 	LastPelvisOffset = StrideOffset;
 #endif
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		auto& Leg = Legs[Side];
-		if (Result.GroundedReachFraction.IsSet())
+#if WITH_DEV_AUTOMATION_TESTS
+		FLegSweep& Probe = LastSweeps[Side] = Samples[Side];
+		Probe.AnimatedAnkle = Mesh.TransformPosition(Leg.Pose.FootLocalTransform.GetLocation());
+		Probe.AnimatedBall = Probe.AnimatedAnkle + Leg.Pose.Geometry->AnkleToSole;
+		Probe.AnkleTarget = Leg.Pose.FootWorldTransform.GetLocation();
+		// Centered sweeps translate both the hip and ankle, leaving the animated knee in place.
+		Probe.AnimatedHip = Leg.Pose.Geometry->Hip - (Probe.AnkleTarget - Probe.AnimatedAnkle);
+		Probe.AnimatedKnee = Leg.Pose.CalfWorldTransform.GetLocation();
+		Probe.SupportAnkle = Side == 0 ? Result.Support.LeftAnkle : Result.Support.RightAnkle;
+		Probe.bAnimatedContact = Leg.bContact;
+		Probe.bTerrainSuspended = Result.bTerrainSuspended;
+		Probe.ShorterLeg = Shorter * Scale;
+		Probe.FootAlpha = FootAlpha;
+		Probe.BodyAlpha = BodyAlpha;
+		Probe.RequestedBodyZ = Support;
+		Probe.RequestedViewZ = ViewTarget;
+		Probe.Lift = Leg.Lift;
+		Probe.RequestedZ = Leg.RequestedZ;
+		Probe.SmoothedZ = State.SoleZ[Side];
+		Probe.ControlBall = Leg.Ankle + Leg.Pose.Geometry->AnkleToSole;
+		Probe.PelvisOffset = Shift;
+		Probe.bMovingSolve = bSolveMoving;
+		Probe.Direct = Direct;
+		Probe.Shifted = Shifted;
+		if (State.Moving.IsSet())
+		{
+			const auto& Foot = State.Moving->Feet[Side];
+			Probe.bStance = Foot.bStance;
+			Probe.bReleased = Leg.bReleased;
+			Probe.TerrainOffsetFrames = State.Moving->TerrainOffsetFrames;
+			Probe.ReleaseZ = Foot.ReleaseZ;
+			Probe.GroundZ = Foot.GroundZ;
+			Probe.PelvisAdjust = State.Moving->PelvisAdjust;
+			Probe.PelvisRequest = State.Moving->PelvisRequest;
+		}
+		Probe.LimitedZ = State.SoleZ[Side];
+		if (bGrounded)
 		{
 			const auto& Geometry = *Leg.Pose.Geometry;
-			const double Maximum = (Geometry.UpperLength + Geometry.LowerLength) * *Result.GroundedReachFraction;
 			const FVector Hip = Geometry.Hip + FVector::UpVector * Shift;
-			if (bPrioritizeHeavierFoot
-				&& ReachWeight > 0.
-				&& Leg.bContact
-				&& Side == (State.bLeftPrimary ? 1 : 0)
-				&& *Samples[Side].Bottom < *Samples[1 - Side].Bottom)
-			{
-				// Test reach at the box itself. The interpolated ankle can still be high after a previous step.
-				FVector BoxAnkle = Leg.Ankle;
-				BoxAnkle.Z = *Samples[Side].Bottom - Geometry.AnkleToSole.Z;
-				const double ReachZ = BodyRigSupport::LimitEffectorReach(FTransform(BoxAnkle), Hip, Maximum).GetLocation().Z;
-				const double BodyAnkleZ = State.BodyZ - Geometry.AnkleToSole.Z;
-				if (ReachZ > BoxAnkle.Z && ReachZ < BodyAnkleZ)
-					Leg.Ankle.Z = FMath::Max(Leg.Ankle.Z, FMath::Lerp(ReachZ, BodyAnkleZ, ReachWeight));
-			}
-			const FVector Limited = BodyRigSupport::LimitEffectorReach(FTransform(Leg.Ankle), Hip, Maximum).GetLocation();
-			State.SoleZ[Side] = Limited.Z + Geometry.AnkleToSole.Z;
+			const double Maximum = (Geometry.UpperLength + Geometry.LowerLength) * Fraction;
+			Probe.LimitedZ = BodyRigSupport::LimitEffectorReach(FTransform(Leg.Ankle), Hip, Maximum).GetLocation().Z
+				+ Geometry.AnkleToSole.Z;
 		}
-#if WITH_DEV_AUTOMATION_TESTS
-		LastSweeps[Side].LimitedZ = State.SoleZ[Side];
 #endif
 		// The rig centers XY later and interprets each foot control relative to the solved root.
 		FTransform& Out = Side ? Result.RightFootTransform : Result.LeftFootTransform;
@@ -311,6 +483,20 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		Local.Z = Mesh.InverseTransformPosition(Leg.Ankle).Z - LocalZ;
 		Out.SetLocation(Local);
 	}
+#if WITH_DEV_AUTOMATION_TESTS
+	if (SlopeTrial)
+	{
+		SlopeTrial->Update(Params, *Player, bInitial, LastSweeps, Result, StrideOffset);
+		if (SlopeTrial->Terrain)
+			State.ViewZ = *Result.ViewSupportZ;
+		else if (SlopeTrial->bApplied)
+		{
+			State.BodyZ = SlopeTrial->Body;
+			State.ViewZ = *Result.ViewSupportZ;
+		}
+	}
+#endif
+	OwnerIK->SetIKOffset(Result.RootTransform.GetLocation().Z);
 	return Result;
 }
 

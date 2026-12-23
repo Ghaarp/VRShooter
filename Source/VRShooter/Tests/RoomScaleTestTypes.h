@@ -75,6 +75,8 @@ public:
 			return;
 
 		const auto* Defaults = Asset->GetDefaultObject<AVRPlayer>();
+		FindFieldChecked<FFloatProperty>(AVRPlayer::StaticClass(), GET_MEMBER_NAME_CHECKED(ARoomScaleTestPlayer, StandingEyeHeightCm))
+			->CopyCompleteValue_InContainer(this, Defaults);
 		auto* BodyMesh = GetVRBodyMesh();
 		auto* TemplateMesh = Defaults->GetVRBodyMesh();
 		BodyMesh->SetRelativeTransform(TemplateMesh->GetRelativeTransform());

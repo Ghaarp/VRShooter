@@ -17,6 +17,7 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Player/VRPlayer.h"
+#include "Tests/PalmPoseFixture.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "Engine/Blueprint.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -315,7 +316,7 @@ bool FChaosCollisionIgnoreSkeletalTest::RunTest(const FString& Parameters)
 	FCollisionIgnoreWorld Scene;
 	if (!TestNotNull(TEXT("A game-world collision registry exists"), Scene.Registry))
 		return false;
-	USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/XRMannequins/Meshes/SKM_MannyXR_left.SKM_MannyXR_left"));
+	USkeletalMesh* Mesh = PalmFixture::LeftPreview();
 	if (!TestTrue(TEXT("A skeletal fixture with two reference bones loads"), Mesh && Mesh->GetRefSkeleton().GetNum() >= 2))
 		return false;
 	UPhysicsAsset* Asset = NewObject<UPhysicsAsset>();

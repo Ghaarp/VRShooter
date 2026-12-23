@@ -9,6 +9,11 @@
 
 namespace PalmFixture
 {
+inline USkeletalMesh* LeftPreview()
+{
+	return LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/PlayerAnimation/Hands/SKM_MannyHand_Left.SKM_MannyHand_Left"));
+}
+
 // Use the actual controller bindings with independent, deliberately distinct test rotations.
 inline UAnimSequence* Clip(USkeletalMesh* Mesh, bool bLeft, int32 Mask, double Start, double End)
 {

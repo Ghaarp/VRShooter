@@ -6,6 +6,7 @@
 #include "Player/FlatScreenPlayer.h"
 #include "Player/Component/IK/FlatBodyMeshComponent.h"
 #include "Player/Component/IK/LegsIKComponent.h"
+#include "Animation/UE5Skeleton/ControlRig/BodyControlRig.h"
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimation.h"
 #include "Components/BoxComponent.h"
 #include "Editor.h"
@@ -80,7 +81,9 @@ public:
 			// Test fixture only: replace the remote default pawn with injected XR tracking.
 			// Pawn selection is covered separately; this fixture substitutes tracking only.
 			APawn* OldPawn = RemotePC->GetPawn();
-			AVRPoseTestPlayer* VR = Server->SpawnActor<AVRPoseTestPlayer>(OldPawn->GetActorLocation(), OldPawn->GetActorRotation());
+			auto* VR = Server->SpawnActor<AVRHeightTestPlayer>(OldPawn->GetActorLocation(), OldPawn->GetActorRotation());
+			if (!Test->TestNotNull(TEXT("VR client with configured Body"), VR))
+				return true;
 			RemotePC->Possess(VR);
 			OldPawn->Destroy();
 			State->StartLocation = Host->GetActorLocation();
@@ -96,6 +99,7 @@ public:
 		if (State->Stage == 1)
 		{
 			CastChecked<URoomScaleMovementComponent>(Owner->GetCharacterMovement())->SetRoomScaleEnabled(false);
+			CastChecked<UXRRecenterTestComponent>(Owner->GetXRRecenterComponent())->bTestHMDPositionTracked = true;
 			Owner->TrackingPose = FTransform(FRotator(15., 25., 0.), FVector(5., 8., 170.));
 			Owner->GetLeftMotionController()->SetRelativeLocation(FVector(35., -30., 135.));
 			Owner->GetRightMotionController()->SetRelativeLocation(FVector(40., 30., 140.));
@@ -125,6 +129,10 @@ public:
 		Test->TestTrue(TEXT("Mixed PIE peers retain their own pawn rates"),
 			BodySupportFixture::UsesTemplateRates(*Host) && BodySupportFixture::UsesTemplateRates(*Owner)
 			&& BodySupportFixture::UsesTemplateRates(*Observed));
+		const auto* LocalRig = Owner->GetVRBodyMesh()->GetMeshBodyRig();
+		const auto* RemoteRig = Observed->GetVRBodyMesh()->GetMeshBodyRig();
+		Test->TestTrue(TEXT("Only local VR aligns to the eye in mixed PIE"), LocalRig && RemoteRig
+			&& LocalRig->GetBoundedViewHeight().IsSet() && !RemoteRig->GetBoundedViewHeight().IsSet());
 		Test->TestFalse(TEXT("Desktop observer has no XR replicator"), Host->FindComponentByClass<UVRPoseReplicatorComponent>() != nullptr);
 		Test->TestTrue(TEXT("Desktop observer receives remote HMD"), Observed->GetHMDTransform().Equals(Owner->TrackingPose, 0.2f));
 		Test->TestTrue(TEXT("Desktop observer receives remote left controller"),
@@ -136,7 +144,11 @@ public:
 		{
 			const auto* Mesh = Cast<UFlatBodyMeshComponent>(Player.GetMesh());
 			const auto* IK = Player.FindComponentByClass<ULegsIKComponent>();
-			return Mesh && Mesh->GetMeshBodyRig() && IK && IK->GetLegSolveCount() > 0;
+			return Mesh
+				&& Mesh->GetMeshBodyRig()
+				&& !Mesh->GetMeshBodyRig()->GetBoundedViewHeight().IsSet()
+				&& IK
+				&& IK->GetLegSolveCount() > 0;
 		};
 		Test->TestTrue(TEXT("The locally controlled desktop mesh solves Body IK in PIE"), HasMeshBodySolve(*Host));
 		if (Test->TestNotNull(TEXT("VR client receives desktop observer pawn"), RemoteFlat))

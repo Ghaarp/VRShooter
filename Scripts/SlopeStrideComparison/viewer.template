@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Походка на склоне · Сравнение Stride</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1219;--panel:#171d27;--line:#303846;--soft:#aab6c9;--text:#f0f4fc;--left:#50e0c7;--right:#ffb36e;--accent:#bbcdff;--ui:#232b38}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);background:var(--bg);font:14px/1.45 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1360px,97%);margin:0 auto 32px}
+h1,h2,p{margin:0}h1{font-size:clamp(20px,2.1vw,30px);letter-spacing:-.7px;font-weight:650}h2{font-size:17px;font-weight:620}
+header,.row,.segment,.tools,.top,.transport,.events,.guide{display:flex;align-items:center;gap:8px}
+header{padding:18px 0 14px;gap:14px}header svg{width:44px}
+small,.meta,label,.guide,summary,.legend{color:var(--soft);font-size:12px}
+.sub{margin-left:auto;text-align:right}.sub b{color:var(--accent);font-weight:550}
+button,select{cursor:pointer;background:var(--ui);border:1px solid var(--line);border-radius:7px;color:var(--text);font:inherit;padding:6px 11px;transition:background .12s}
+button:hover,select:hover{background:#37465b}button:disabled,select:disabled{opacity:.42;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #fff;outline-offset:3px}
+button.active,button[aria-pressed=true]{color:#111a2b;background:var(--accent);border-color:transparent;font-weight:600}
+.segment{gap:2px;background:#0f151e;border-radius:8px;padding:3px;white-space:nowrap}
+.segment button{border:0;background:transparent;color:var(--soft);font-size:13px;border-radius:6px;padding:6px 11px}
+.segment button:hover{background:#283447;color:white}
+.segment button.active{background:#354563;color:#f4f8ff;font-weight:650}
+.segment button.active[data-value^="-"]{background:#284e67}
+.segment button.active[data-value^="+"]{background:#26514f}
+#slopes{flex:1}
+#slopes button{flex:1;padding-inline:5px}
+.tools,.transport,.box,.summary{background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.tools{flex-wrap:wrap;justify-content:space-between;padding:11px 14px;gap:10px 16px}
+.field{display:grid;gap:5px;flex-shrink:0}.field.grow{flex:auto}
+.spread{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.tools .meta{font-weight:500;letter-spacing:.2px}
+.transport{margin:12px 0;padding:10px 14px;gap:12px;flex-wrap:wrap}
+.transport .row{gap:5px}
+#play{background:var(--accent);color:#15213a;font-weight:650;width:96px}
+.ico{font-size:16px;line-height:20px;padding:6px 10px}
+input[type=range]{accent-color:var(--accent);cursor:pointer;min-width:105px;flex:1;margin:0;height:22px}
+#position{min-width:80px;text-align:center;font-size:13px}
+#message{font-size:12px;color:#ffcb90;margin:-4px 6px 8px;min-height:18px}
+#message:empty::after{content:"Бирюзовая — левая нога, оранжевая — правая. Цветное число у сгиба показывает изменение за кадр.";color:var(--soft)}
+.panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.box{min-width:0;overflow:hidden}
+.top{justify-content:space-between;padding:12px 14px}
+.top select{font-size:16px;font-weight:630;max-width:70%;border:0;background:transparent;padding:4px 3px}
+option{background:var(--panel);color:var(--text)}
+.timing{display:grid;text-align:right;font-size:13px;white-space:nowrap}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 155px;background:#101722;border-block:1px solid var(--line)}
+.view{position:relative;min-width:0;overflow:hidden;background:linear-gradient(180deg,#131c2a,#111923)}
+.view svg{width:100%;height:100%;display:block;position:absolute;inset:0}
+.view .caption{position:absolute;top:10px;left:14px;color:#90a4bf;font-size:12px;letter-spacing:.35px}
+.stage{min-height:262px}
+.live{border-left:1px solid var(--line);padding:10px 13px;background:#151c27;display:grid;gap:10px}
+.leg{display:grid;gap:3px;font-size:12px;min-width:0}
+.leg:first-child{border-bottom:1px solid var(--line);padding-bottom:10px}
+.leg strong{font-size:22px;font-weight:560}
+.leg b{font-size:12px;letter-spacing:.2px}.leg small{font-size:11.5px}
+.leg .badge{color:var(--tint)}
+.leg span{white-space:nowrap}.leg .bar{background:#303c4b;border-radius:4px;height:4px;overflow:hidden}
+.bar i{display:block;background:var(--tint);height:100%}
+.events button:first-child:hover{background:#405779}
+.stats{padding:8px 14px;display:flex;justify-content:space-between;gap:10px;font-size:14px;flex-wrap:wrap}
+.stats span{display:grid;gap:1px}.stats b{font-weight:580}
+.events{border-block:1px solid var(--line);padding:9px 13px;gap:6px;flex-wrap:wrap}
+.events button{font-size:12px;flex:auto;padding:5px 7px}.events button:first-child{background:#2c3b55;border-color:#485e82}
+.events button:hover{background:#3a4b64}
+.plotHead{padding:10px 14px 0;font-size:12px;color:var(--soft)}
+.plotHead .left,.plotHead .right{font-weight:600}.left{color:var(--left)}.right{color:var(--right)}
+.plot{display:block;width:100%;height:111px;cursor:crosshair;touch-action:none}
+.guide{justify-content:space-between;padding:9px 4px;flex-wrap:wrap}
+.guide label{cursor:pointer;display:flex;align-items:center;gap:4px}
+.guide input{accent-color:var(--accent)}
+.summary{padding:14px 16px;margin-top:3px}
+.summary h2{margin-bottom:5px}
+.summary-layout{display:grid;grid-template-columns:245px minmax(0,1fr);gap:20px;align-items:center}
+#curves{width:100%;display:block}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:7px}
+th{font-size:11px;font-weight:510;color:var(--soft)}
+th:first-child,td:first-child{text-align:left}
+tbody tr:last-child td{border-bottom:0}
+td:first-child{font-weight:650}
+td small{font-size:11px}
+tr.chosen{background:#202a39}
+.good{color:var(--left)}.bad{color:var(--right)}
+#insight{margin:10px 0 0;color:#d4def0;font-size:13px}
+details{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+summary{cursor:pointer;font-size:13px}
+details p{font-size:13px;color:var(--soft);margin:8px 0}
+#examples{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:12px 0}
+#examples button{font-size:12px;padding:5px 9px}
+.error{min-height:130px;padding:20px;color:#ffb36e}
+@media(min-width:1420px){.stage{min-height:307px}}
+@media(max-width:1120px){.stage{grid-template-columns:minmax(0,1fr) 133px}.live{padding:10px}.field.grow{order:4;flex-basis:100%}.tools{justify-content:flex-start}.field:not(.grow) .segment button{flex:1}.field:not(.grow){flex:auto}.summary-layout{grid-template-columns:195px minmax(0,1fr)}.events button{padding-inline:6px}.top{padding:8px}.top select{font-size:14px}}
+@media(max-width:930px){.stage{display:block}.view{height:250px;overflow:hidden}.view svg{min-height:0}.live{grid-template-columns:1fr 1fr;border:0;border-top:1px solid var(--line)}.leg:first-child{border:0;padding:0 10px 0 0;border-right:1px solid var(--line)}.summary-layout{display:block}#curves{max-width:275px}.timing{font-size:11px}.top select{max-width:59%}.stats{gap:5px;padding:8px;font-size:12px}.stats small{font-size:11px}.transport{gap:7px}.plotHead{padding-inline:6px}.sub{display:none}.meta,small{font-size:11px}}
+@media(max-width:720px){main{width:96%}.panels{grid-template-columns:1fr}.tools,.transport{padding:8px;gap:8px}.transport{position:sticky;top:0;z-index:5}.transport>.segment{order:2}.transport input{order:4;flex-basis:100%}#slopes{display:grid;grid-template-columns:repeat(5,1fr)}.segment button{padding:5px 7px}.tools .field{min-width:0}header{padding:12px 0}.summary{padding:12px}#position{min-width:0}#speed{max-width:85px}.top select{max-width:67%}.guide .meta{width:100%}}
+@media(max-width:500px){
+  .field:not(.grow){flex:1 1 auto}
+  .field #pace{min-width:150px}
+  .field:has(#pace){order:3;flex:1 0 100%}
+  #message:empty::after{content:"Бирюзовая — левая нога, оранжевая — правая."}
+  .transport>.segment{order:1}
+  .transport #position{order:2;margin-left:auto}
+  .top select{max-width:56%}
+  .stats span{min-width:50px}
+  .events{display:grid;grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 42 42" aria-hidden="true"><path d="M3 36L40 23" stroke="#7186ac" stroke-width="2.4"/><g fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 7L13 19L6 31L12 30" stroke="#ffb36e"/><path d="M17 7L28 13L30 24L36 22" stroke="#50e0c7"/></g><circle cx="17" cy="7" r="4" fill="#e1ecff"/></svg>
+<div><h1>Походка на склоне</h1><p class="meta">Влияние длины шага на передачу опоры</p></div>
+<div class="sub"><b id="total"></b><br><small>UE 5.7 · 4 секунды после разгона · имитация HMD 174 см</small></div>
+</header>
+<section class="tools" aria-label="Условия записи">
+<div class="field"><span class="meta">Персонаж</span><div class="segment" id="mode"></div></div>
+<div class="field"><span class="meta">Скорость, см/с</span><div class="segment" id="pace"></div></div>
+<div class="field grow"><div class="spread meta"><span>↘ Спуск</span><span id="grade"></span><span>Подъём ↗</span></div><div class="segment" id="slopes"></div></div>
+<div class="field"><span class="meta">Частота записи</span><div class="segment" id="hz"></div></div>
+</section>
+<section class="transport" aria-label="Управление воспроизведением">
+<div class="row"><button id="back" class="ico" aria-label="Предыдущий кадр" title="Стрелка влево">‹</button>
+<button id="play" title="Пробел">▶ Пуск</button><button id="next" class="ico" aria-label="Следующий кадр" title="Стрелка вправо">›</button></div>
+<select id="speed" aria-label="Скорость воспроизведения"><option value="0.1">0,1×</option><option value="0.25" selected>0,25×</option><option value="0.5">0,5×</option><option value="1">1×</option></select>
+<input type="range" id="slider" aria-label="Кадр" min="0" max="359" value="0" step="1">
+<span id="position"></span><div class="segment" id="sync"></div>
+</section>
+<p id="message" aria-live="polite"></p>
+<div class="panels" id="panels"></div>
+<div class="guide"><div class="row"><label><input id="ghost" type="checkbox" checked> Предыдущая поза</label><label><input id="trail" type="checkbox" checked> След стопы</label></div>
+<span class="meta">Пробел — пуск и пауза · ← → по кадру · клик по графику — переход</span></div>
+<section class="summary">
+<div class="spread"><h2>Все кривые на выбранном уклоне</h2><span class="meta" id="course"></span></div>
+<div class="summary-layout"><svg id="curves" role="img" aria-label="Множитель длины шага по абсолютному углу" viewBox="0 0 256 160"></svg>
+<div class="scroll"><table><thead><tr><th>Кривая</th><th>Множитель</th><th>Шагов/мин</th><th title="Максимальное изменение угла за кадр">Пик Δ°</th><th>К A</th><th title="Максимальное изменение угловой скорости в градусах за кадр в квадрате">Пик Δ²°</th><th>Отрыв Δ°</th><th>Касание Δ°</th><th>Таз, см</th><th>Скольж., см/с</th><th>Провал, см</th></tr></thead><tbody id="metrics"></tbody></table></div></div>
+<p id="insight"></p>
+<details><summary>Как читать графики и замеры</summary>
+<p>Кривые линейные. По горизонтали отложен угол вдоль движения, по вертикали — множитель исходного шага. Штрихи на склоне неподвижны относительно земли. Красная линия показывает глубину кости под плоскостью. Сгиб колена рассчитан в 3D, при полном разгибании он равен нулю. Вес показывает долю по кривой баланса, контакт — наличие опоры у IK.</p>
+<div class="scroll"><table><thead><tr><th>Ключи кривой</th><th>0°</th><th>15°</th><th>30°</th><th>45°</th></tr></thead><tbody id="keys"></tbody></table></div>
+<p>По времени оба персонажа идут с одинаковой скоростью на одном и том же кадре. По фазе проигрыватель совмещает полные циклы по порядку и выбирает ближайший реальный кадр второй записи. Выбранная сторона задаёт время. Если пик вне общих циклов, проигрыватель переходит к нему по времени. Смена ног, отрывы и касания определяются отдельно для каждой записи.</p>
+<p>Таблица показывает худшую из двух ног за 4 секунды. Δ° — модуль изменения сгиба за один кадр после IK. Δ²° — модуль разности двух последовательных изменений. «К A» сравнивает пик с исходной кривой. Темп вычислен по фактической фазе, два шага на цикл. Таз — максимальное изменение высоты относительно склона за кадр.</p>
+<p>Скольжение — среднеквадратичная скорость кости у основания пальцев вдоль плоскости за соседние кадры с контактом и весом больше 50%. Провал — максимальная глубина этой кости под плоскостью по вертикали во всех фазах. Точная поверхность обуви не измерялась. Для корректного сравнения Δ и Δ² выбирай одинаковую частоту.</p>
+</details>
+</section>
+<div id="examples"><small>Быстрый переход</small>
+<button data-case="Flat/150/15/90/A/B">Отрыв на +15° · Flat</button>
+<button data-case="VR/300/25/60/A/B">Бег на +25° · VR</button>
+<button data-case="VR/150/-35/90/A/C">Спуск −35° · VR</button>
+<button data-case="Flat/150/35/90/A/C">Подъём +35° · Flat</button></div>
+</main>
+<script id="data" type="application/json">__CAPTURE__</script>
+<script>
+'use strict';
+const {curves,trials}=JSON.parse(document.getElementById('data').textContent);
+const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
+const names={A:'Исходная',B:'Короче на 15°',C:'Все уклоны',D:'На 30° и 45°'};
+const colors={A:'#e1e9fa',B:'#85adff',C:'#df9fff',D:'#ffc875'};
+const tint=['#50e0c7','#ffb36e'], legs=['Левая','Правая'];
+const fmt=(x,n=1)=>x==null?'—':x.toFixed(n).replace('.',',');
+const signed=(x,n=1)=> (x>0?'+':'')+fmt(x,n);
+const config={mode:'VR',pace:150,slopes:15,hz:90,sync:'phase'};
+let picks=['A','B'], panels=[], group, pair, at=[0,0], driver=0, timer=0, baseTime=0, start=0, cycles=0;
+const condition=()=>[config.mode,config.pace,config.slopes,config.hz].join('/');
+const slopeText=()=>config.slopes===0?'Ровный пол':(config.slopes>0?'Подъём ':'Спуск ')+Math.abs(config.slopes)+'°';
+const maxLeg=(t,key)=>Math.max(...t.legs.map(m=>m[key]??-Infinity));
+const peakSide=t=>t.legs[0].post>=t.legs[1].post?0:1;
+const wholePeak=t=>t.legs[peakSide(t)].postFrame;
+const dataCount=Object.values(trials).flatMap(Object.values).filter(t=>!t.error).length;
+$('#keys').innerHTML=Object.entries(curves).map(([v,values])=>
+  '<tr><td style="color:'+colors[v]+'">'+v+' · '+names[v]+'</td>'+values.map(x=>'<td>'+fmt(x,2)+'</td>').join('')+'</tr>'
+).join('');
+$('#total').textContent=dataCount+' из '+Object.keys(trials).length*4+' проходов · 4 кривые';
+function segment(id,options){
+  const el=$('#'+id);
+  for(const [value,text] of options){
+    const b=document.createElement('button');
+    b.textContent=text;
+    b.dataset.value=id==='slopes'?signed(value,0):String(value);
+    b.onclick=()=>{
+      if(config[id]===value)return;
+      stop();
+      config[id]=value;
+      if(id==='sync') setSync(); else load();
+    };
+    el.append(b);
+  }
+}
+function selections(){
+  for(const [id,value] of Object.entries(config)){
+    $$('#'+id+' button').forEach(b=>{
+      const active=b.dataset.value===(id==='slopes'?signed(value,0):String(value));
+      b.classList.toggle('active',active);
+      b.setAttribute('aria-pressed',active);
+    });
+  }
+}
+segment('mode',[['VR','VR'],['Flat','Flat']]);
+segment('pace',[[150,'Ходьба 150'],[300,'Бег 300']]);
+segment('slopes',[-35,-30,-25,-15,0,15,25,30,35].map(x=>[x,signed(x,0)+'°']));
+segment('hz',[[60,'60 Гц'],[90,'90 Гц']]);
+segment('sync',[['time','По времени'],['phase','По фазе']]);
+function createPanel(side){
+  const el=document.createElement('section');
+  el.className='box';
+  el.innerHTML=`<div class="top"><select aria-label="Кривая ${side?'справа':'слева'}">
+   ${Object.keys(curves).map(k=>`<option value="${k}">${k} · ${names[k]}</option>`).join('')}</select><div class="timing"></div></div>
+   <div class="error" hidden></div>
+   <div class="content">
+     <div class="stage"><div class="view"><svg class="pose" role="img" aria-label="Вид ног сбоку" viewBox="-124 -123 228 162"></svg><div class="caption"></div></div>
+       <div class="live"></div></div>
+     <div class="stats"></div>
+     <div class="events"><button data-event="peak">К пику Δ</button><button data-event="off">Отрыв ›</button><button data-event="on">Касание ›</button><button data-event="transfer">Смена опоры ›</button></div>
+     <div class="plotHead spread"><span>Сгиб колена, °</span><span><span class="left">Л</span> · <span class="right">П</span> &nbsp; ┄ до IK &nbsp; ━ после IK</span></div>
+     <svg class="plot" viewBox="0 0 540 110" preserveAspectRatio="none" role="img" aria-label="Колени до и после IK"></svg>
+   </div>`;
+  $('#panels').append(el);
+  const q=s=>el.querySelector(s);
+  q('select').onchange=e=>{
+    const v=e.target.value;
+    if(v===picks[1-side])picks[1-side]=picks[side];
+    picks[side]=v;
+    load();
+  };
+  for(const btn of el.querySelectorAll('[data-event]'))btn.onclick=()=>jump(side,btn.dataset.event);
+  const plot=q('.plot');
+  function seek(e){
+    const box=plot.getBoundingClientRect();
+    const x=((e.clientX-box.left)*540/box.width-31)/499;
+    selectFrame(side,Math.round(Math.max(0,Math.min(1,x))*(pair[side].frames.length-1)));
+  }
+  plot.onpointerdown=e=>{plot.setPointerCapture(e.pointerId);seek(e)};
+  plot.onpointermove=e=>{if(plot.hasPointerCapture(e.pointerId))seek(e)};
+  return q;
+}
+panels=[createPanel(0),createPanel(1)];
+const line=(x,y,x2,y2,c,w=1,extra='')=>`<line x1="${x}" y1="${y}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="${w}" ${extra}/>`;
+const dot=(x,y,r,c,extra='')=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" ${extra}/>`;
+const poly=(points,c,w,extra='')=>`<polyline points="${points}" stroke="${c}" stroke-width="${w}" fill="none" stroke-linecap="round" stroke-linejoin="round" ${extra}/>`;
+const label=(x,y,s,color='#98a9c1',align='start')=>`<text x="${x}" y="${y}" fill="${color}" font-size="11" text-anchor="${align}">${s}</text>`;
+function scene(trial,i){
+  const a=trial.frames[i], slope=Math.tan(config.slopes*Math.PI/180);
+  let svg='';
+  for(let n=-13;n<=13;n++)svg+=line(n*20,-170,n*20,120,'#202c3d',.5);
+  for(let n=-8;n<=5;n++)svg+=line(-260,n*20,260,n*20,'#202c3d',.5);
+  svg+=`<path d="M-260 ${260*slope}L260 ${-260*slope}V260H-260Z" fill="#222f40"/>`+line(-260,260*slope,260,-260*slope,'#8397b3',1.25);
+  for(let x=-260-a[6]%20;x<260;x+=20)svg+=line(x,-x*slope,x-5,6-x*slope,'#55677f',.95);
+  const previous=trial.frames[i-1];
+  if(previous && $('#ghost').checked){
+    for(const l of previous.slice(4,6))
+      svg+=poly([[l[3],-l[4]],[l[5],-l[6]],[l[7],-l[8]],[l[9],-l[10]]].join(' '),'#90a1c1',5,'opacity=".32"');
+  }
+  const order=a[1]>0?[1,0]:[0,1];
+  for(const s of order){
+    const l=a[4+s],c=tint[s],loaded=l[2] && (s===0?a[1]:-a[1])>0;
+    const [,,contact,hx,hz,kx,kz,fx,fz,bx,bz]=l;
+    if($('#trail').checked){
+      const samples=trial.frames.slice(Math.max(0,i-Math.round(.22*config.hz)),i+1);
+      svg+=poly(samples.map(f=>[f[4+s][9],-f[4+s][10]]).join(' '),c,1.2,'opacity=".5" stroke-dasharray="1 3"');
+    }
+    const p0=[hx,-hz],p1=[kx,-kz],p2=[fx,-fz],p3=[bx,-bz];
+    if(contact)svg+=line(bx-8,-(bx-8)*slope,bx+8,-(bx+8)*slope,c,loaded?3.5:1.6,'stroke-linecap="round"');
+    svg+=`<g opacity="${loaded?1:.86}">`;
+    svg+=poly([p0,p1,p2,p3].join(' '),'#091424',8.5);
+    svg+=poly([p0,p1,p2,p3].join(' '),c,5.7);
+    svg+=poly([p0,p1,p2].join(' '),'#152c40',2.4,'opacity=".55"');
+    for(const [x,y,r] of [[hx,-hz,3.8],[kx,-kz,4.7],[fx,-fz,3.4],[bx,-bz,2.4]])
+      svg+=dot(x,y,r,'#101722',`stroke="${c}" stroke-width="1.8"`);
+    svg+=dot(kx,-kz,1.7,c);
+    if(bz<bx*slope-.05)svg+=line(bx,-bz,bx,-bx*slope,'#ff8480',1.5,'stroke-dasharray="2 1"');
+    svg+='</g>';
+  }
+  return svg+line(a[2],-a[3],a[4][3],-a[4][4],'#deebff',2.8)+line(a[2],-a[3],a[5][3],-a[5][4],'#deebff',2.8)+dot(a[2],-a[3],3,'#e1ebff');
+}
+function kneePlot(t){
+  const w=t.frames.length-1;
+  let svg='';
+  for(const y of [0,60,120]){
+    const v=90-y*.6;
+    svg+=line(31,v,530,v,'#354050',.85)+label(25,v+4,y,'#93a2bb','end');
+  }
+  for(const j of [0,1,2,3,4]){
+    const x=31+499*j/4;
+    svg+=label(x,105,j+' с','#8698b2',j===4?'end':'middle');
+  }
+  for(const index of t.events[0].transfer){
+    const x=31+499*index/w;
+    svg+=line(x,7,x,90,'#475369',1,'stroke-dasharray="2 3"');
+  }
+  for(const k of [0,1])for(const s of [0,1]){
+    const points=t.frames.map((a,i)=>[(31+i*499/w).toFixed(2),(90-a[4+s][k]*.6).toFixed(2)]).join(' ');
+    svg+=poly(points,tint[s],k?1.8:1.15,k?'':'stroke-dasharray="4 3" opacity=".65"');
+  }
+  return svg+'<g class="cursor"></g>';
+}
+function paint(side){
+  const q=panels[side],t=pair[side],i=at[side];
+  if(t.error)return;
+  const f=t.frames[i],x=31+499*i/(t.frames.length-1);
+  q('.timing').innerHTML=`<span>Кадр ${i} · ${fmt(i/config.hz,3)} с</span><small>Фаза ${fmt(f[0]*100)}%</small>`;
+  q('.pose').innerHTML=scene(t,i);
+  let cursor=line(x,5,x,91,'#e6edff',1.1);
+  q('.live').innerHTML=legs.map((name,s)=>{
+    const l=f[4+s],d=i?l[1]-t.frames[i-1][4+s][1]:null;
+    const weight=Math.max(0,Math.min(100,(1+(s?-1:1)*f[1])*50));
+    cursor+=dot(x,90-l[1]*.6,3,tint[s],'stroke="#101522"');
+    return `<div class="leg" style="--tint:${tint[s]}">
+      <div class="spread"><b class="badge">${name}</b><small>${l[2]?'Контакт':'Перенос'}</small></div>
+      <div class="spread"><strong>${fmt(l[1])}°</strong><span class="badge">${i?signed(d)+'°':'—'}</span></div>
+      <div class="spread"><small>До IK</small><span>${fmt(l[0])}°</span></div>
+      <div class="spread"><small>Вес</small><span>${fmt(weight,0)}%</span></div>
+      <div class="bar"><i style="width:${weight}%"></i></div></div>`;
+  }).join('');
+  q('.cursor').innerHTML=cursor;
+}
+function header(side){
+  const t=pair[side],q=panels[side],v=picks[side];
+  q('select').value=v;q('select').style.color=colors[v];
+  q('.content').hidden=!!t.error;q('.error').hidden=!t.error;
+  q('.timing').textContent='';
+  if(t.error){q('.error').textContent='Запись недоступна · '+t.error;return}
+  q('.caption').textContent=slopeText()+'   →';
+  q('.plot').innerHTML=kneePlot(t);
+  const m=t.metrics;
+  q('.stats').innerHTML=[['Stride',fmt(m.stride,3)],['PlayRate',fmt(m.rate,3)],['Шагов/мин',fmt(m.cadence)],['Циклов',fmt(m.cycles,2)],['Пик Δ°',fmt(maxLeg(t,'post'),2)+'°']].map(([k,v])=>`<span><small>${k}</small><b>${v}</b></span>`).join('');
+  q('[data-event=peak]').textContent='К пику Δ · '+legs[peakSide(t)].charAt(0);
+}
+function summary(){
+  const titles=['Исходная','Ключ 15°','Все уклоны','30° и 45°'];
+  let g='',rows='',note='';
+  const axis=x=>29+x*4.65,level=y=>18+300*(1-y);
+  for(const key of [1,.9,.8,.7,.65]){
+    g+=line(29,level(key),239,level(key),'#344154')+label(25,level(key)+3,fmt(key,2),'#9eacc2','end');
+  }
+  for(const d of [0,15,30,45])g+=label(axis(d),144,d+'°','#9eacc2','middle');
+  for(const key of [...Object.keys(curves).filter(k=>!picks.includes(k)), ...picks]){
+    const points=curves[key].map((v,i)=>[axis(15*i),level(v)]);
+    const sel=picks.includes(key);
+    g+=poly(points.join(' '),colors[key],sel?2.3:1.35,sel?'':'opacity=".48" stroke-dasharray="4 3"');
+    for(const [x,y] of points)g+=dot(x,y,sel?2.8:1.5,colors[key]);
+  }
+  const pos=axis(Math.abs(config.slopes));
+  g+=line(pos,9,pos,129,'#8596b2',1.1,'stroke-dasharray="2 3"');
+  for(const [i,v] of Object.keys(curves).entries()){
+    const t=group[v];
+    rows+=`<tr class="${picks.includes(v)?'chosen':''}"><td style="color:${colors[v]}">${v} · ${titles[i]}</td>`;
+    if(t.error){rows+='<td colspan="10">Нет достоверной записи</td></tr>';continue}
+    const m=t.metrics;
+    const knee=maxLeg(t,'post'),change=group.A.error?null:knee-maxLeg(group.A,'post');
+    const cls=change<-.005?'good':change>.005?'bad':'';
+    g+=dot(pos,level(m.factor),4,colors[v],'stroke="#152130" stroke-width="1"');
+    rows+=`<td>${fmt(m.factor,3)}</td><td>${fmt(m.cadence)}</td><td>${fmt(knee,2)}</td>
+    <td class="${cls}">${v==='A'||change===null?'—':signed(change,2)+'°'}</td>
+    <td>${fmt(maxLeg(t,'postSecond'),2)}</td><td>${fmt(maxLeg(t,'postOff'),2)}</td><td>${fmt(maxLeg(t,'postOn'),2)}</td>
+    <td>${fmt(m.pelvis,2)}</td><td>${t.legs.every(l=>l.slip!=null)?fmt(maxLeg(t,'slip')):'—'}</td><td>${fmt(maxLeg(t,'depth'),2)}</td></tr>`;
+  }
+  $('#curves').innerHTML=g;
+  $('#metrics').innerHTML=rows;
+  $('#grade').textContent=slopeText();
+  $('#course').textContent=`${config.mode} · ${config.pace} см/с · ${slopeText()} · ${config.hz} Гц`;
+  if(!pair.some(t=>t.error)){
+    const diff=maxLeg(pair[1],'post')-maxLeg(pair[0],'post');
+    const tempo=100*(pair[1].metrics.cadence/pair[0].metrics.cadence-1);
+    note=Math.abs(pair[0].metrics.factor-pair[1].metrics.factor)<.00001
+      ? 'На этом уклоне выбранные кривые дают одинаковый множитель. На 25° различаются все четыре.'
+      : `${picks[1]} относительно ${picks[0]} · пик изменения сгиба за кадр ${signed(diff,2)}° · частота шагов ${signed(tempo,2)}%`;
+  }
+  $('#insight').textContent=note;
+}
+function stop(){
+  cancelAnimationFrame(timer);timer=0;$('#play').textContent='▶ Пуск';
+}
+function limits(s){
+  const t=pair[s];
+  return config.sync==='phase'?[t.wraps[0],t.wraps[cycles]-1]:[0,t.frames.length-1];
+}
+function nearest(t,n,phase){
+  const begin=t.wraps[n],last=t.wraps[n+1]-1;
+  let left=begin,right=last;
+  while(left<right){
+    const mid=(left+right)>>1;
+    if(t.frames[mid][0]<phase)left=mid+1; else right=mid;
+  }
+  return left>begin && phase-t.frames[left-1][0]<=t.frames[left][0]-phase ? left-1 : left;
+}
+function draw(index){
+  if(pair.some(t=>t.error))return;
+  const [lo,hi]=limits(driver), other=1-driver;
+  index=Math.max(lo,Math.min(hi,index));
+  at[driver]=index;
+  if(config.sync==='time')at[other]=index;
+  else{
+    const t=pair[driver],n=t.wraps.findIndex(v=>v>index)-1;
+    at[other]=nearest(pair[other],n,t.frames[index][0]);
+  }
+  const slider=$('#slider');
+  slider.min=lo;slider.max=hi;slider.value=index;
+  $('#position').textContent=picks[driver]+' · '+index+' / '+hi;
+  paint(0);paint(1);
+}
+function setSync(){
+  selections();
+  if(pair.some(t=>t.error))return;
+  const [lo,hi]=limits(driver),i=at[driver];
+  $('#message').textContent='';
+  draw(i<lo||i>hi?lo:i);
+}
+function selectFrame(side,i,what=''){
+  stop();driver=side;
+  const [lo,hi]=limits(driver);
+  if(i<lo||i>hi){
+    config.sync='time';selections();
+    what+='  Кадр вне общих полных циклов. Включено сравнение по времени.';
+  }
+  $('#message').textContent=what;
+  draw(i);
+}
+function jump(s,type){
+  if(pair.some(t=>t.error))return;
+  const t=pair[s];
+  if(type==='peak'){
+    const leg=peakSide(t);
+    selectFrame(s,wholePeak(t),`${picks[s]} · ${legs[leg]} нога · пик ${fmt(t.legs[leg].post,2)}° за кадр`);
+    return;
+  }
+  const list=t.events.flatMap((e,l)=>e[type].map(i=>[i,l])).sort((a,b)=>a[0]-b[0]);
+  const [i,l]=list.find(([j])=>j>at[s])||list[0];
+  const what=type==='transfer'?'Смена опоры':(type==='off'?'Отрыв':'Касание')+' · '+legs[l].toLowerCase()+' нога';
+  selectFrame(s,i,picks[s]+' · '+what);
+}
+function load(){
+  stop();
+  group=trials[condition()];
+  pair=picks.map(v=>group[v]);
+  selections();
+  driver=0;at=[0,0];
+  header(0);header(1);summary();
+  const invalid=pair.some(t=>t.error);
+  $$('.transport button,.transport select,.transport input,.events button').forEach(el=>el.disabled=invalid);
+  $('#message').textContent=invalid?'Выбери другую пару. В выбранных данных есть пропуски.':'';
+  if(invalid){
+    $('#position').textContent='—';
+    pair.forEach((t,s)=>{if(!t.error)paint(s)});
+    return;
+  }
+  cycles=Math.min(...pair.map(t=>t.wraps.length-1));
+  const [lo,hi]=limits(driver),peak=wholePeak(pair[0]);
+  draw(peak>=lo&&peak<=hi?peak:lo);
+}
+function step(n){
+  stop();
+  $('#message').textContent='';
+  const [lo,hi]=limits(driver);
+  const target=at[driver]+n;
+  draw(target<lo?hi:target>hi?lo:target);
+}
+function run(now){
+  if(!baseTime)baseTime=now;
+  const [lo,hi]=limits(driver);
+  const offset=Math.floor((now-baseTime)*config.hz*Number($('#speed').value)/1000);
+  const i=lo+(start-lo+offset)%(hi-lo+1);
+  if(i!==at[driver])draw(i);
+  timer=requestAnimationFrame(run);
+}
+$('#play').onclick=()=>{
+  if(timer){stop();return}
+  start=at[driver];baseTime=0;
+  $('#message').textContent='';
+  $('#play').textContent='Ⅱ Пауза';
+  timer=requestAnimationFrame(run);
+};
+$('#back').onclick=()=>step(-1);$('#next').onclick=()=>step(1);
+$('#speed').onchange=()=>{start=at[driver];baseTime=0};
+$('#slider').oninput=e=>selectFrame(driver,Number(e.target.value));
+for(const el of $$('#ghost,#trail'))el.onchange=()=>draw(at[driver]);
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.target.matches('select,input[type=checkbox],summary')||$('#play').disabled)return;
+  if(e.code==='Space'){e.preventDefault();$('#play').click()}
+  else if(['ArrowRight','ArrowLeft'].includes(e.code)){e.preventDefault();step(e.code==='ArrowRight'?1:-1)}
+});
+for(const button of $$('#examples button'))button.onclick=()=>{
+  const [mode,v,a,h,l,r]=button.dataset.case.split('/');
+  Object.assign(config,{mode,pace:+v,slopes:+a,hz:+h,sync:'phase'});picks=[l,r];load();jump(0,'peak');
+  window.scrollTo({top:0,behavior:'smooth'});
+};
+load();
+</script>
+</body>
+</html>

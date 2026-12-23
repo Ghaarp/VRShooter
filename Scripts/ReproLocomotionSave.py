@@ -1,5 +1,5 @@
 import unreal
-asset = unreal.load_asset('/Game/PlayerAnimation/ABP_Locomotion')
+asset = unreal.load_asset('/Game/PlayerAnimation/ABP_LocomotionReworked')
 unreal.get_editor_subsystem(unreal.AssetEditorSubsystem).open_editor_for_assets([asset])
 frames = 0
 handle = None

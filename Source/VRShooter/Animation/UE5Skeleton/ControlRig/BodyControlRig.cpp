@@ -57,6 +57,16 @@ FRigUnit_LimitGroundedLegEffector_Execute()
 	const double Maximum = (Length(InitialHip, InitialKnee) + Length(InitialKnee, InitialAnkle))
 		* *BodyRig->GroundedReachFraction;
 	LimitedEffector = BodyRigSupport::LimitEffectorReach(Effector, Hip.GetLocation(), Maximum);
+	// During grounded dual swing round the corner of the hard clamp on the final hip.
+	// A quadratic join has zero offset and slope at either edge of the contact band.
+	const double Band = BodyRig->SwingReachBand;
+	if (Band > 0. && Hip.GetLocation().Z > LimitedEffector.GetLocation().Z + Band)
+	{
+		const double Distance = FVector::Dist(Effector.GetLocation(), Hip.GetLocation());
+		const double Overlap = Band - FMath::Abs(Maximum - Distance);
+		if (Overlap > 0.)
+			LimitedEffector.AddToTranslation(FVector::UpVector * (FMath::Square(Overlap) / (4. * Band)));
+	}
 }
 
 bool UBodyControlRig::ApplyCentering()
@@ -110,9 +120,10 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 	const double DeltaZ = TargetZ - ViewHeight;
 
 	FTransform Pelvis = Hierarchy.GetGlobalTransformByIndex(PelvisIndex);
-	// Consume the available leg travel first. Move the torso alone for the remainder.
-	const double Travel = Centering.PelvisTravel.IsSet()
-		? Centering.PelvisTravel->Constrain(DeltaZ) : DeltaZ;
+	// Fit the current eye delta in full, including when a released constraint is fading.
+	const double Travel = TransferStart.Resolve(DeltaZ, Centering.TerrainRemaining, Centering.PelvisTravel, Centering.ReleasedTorsoZ);
+	Centering.ViewSplit = {DeltaZ, Travel};
+	Centering.TorsoZ = DeltaZ - Travel;
 	Pelvis.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector::UpVector * Travel));
 	Hierarchy.SetGlobalTransform(PelvisIndex, Pelvis);
 	if (!FMath::IsNearlyEqual(Travel, DeltaZ))
@@ -123,7 +134,7 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 		if (Torso != INDEX_NONE)
 		{
 			FTransform Transform = Hierarchy.GetGlobalTransformByIndex(Torso);
-			Transform.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector::UpVector * (DeltaZ - Travel)));
+			Transform.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector::UpVector * Centering.TorsoZ));
 			Hierarchy.SetGlobalTransform(Torso, Transform);
 		}
 	}
@@ -134,8 +145,12 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 void UBodyControlRig::Initialize(bool bInitRigUnits)
 {
 	bResetLegInterpolation = true;
+	PreviousTorsoZ = 0.;
+	PreviousViewSplit = TransferStart = {};
 	LegReferences[0] = {};
 	LegReferences[1] = {};
+	SolvedSoleZ[0].Reset();
+	SolvedSoleZ[1].Reset();
 	Super::Initialize(bInitRigUnits);
 }
 
@@ -162,6 +177,7 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 	TGuardValue<bool> LegsGuard(bUseLegsIK, bUseLegsIK && bBodySolve && IsInGameThread());
 	bRunLegsBeforeSpine = true;
 	Centering = {};
+	SwingReachBand = 0.;
 	GroundedReachFraction.Reset();
 	if (bBodySolve && Owner)
 	{
@@ -177,14 +193,43 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 				}, BodyBalanceCurveName);
 				FIKParams Params = PrepareLegsIKParams(*Mesh, BodyBalance);
 				if (const auto* Locomotion = Cast<ULocomotionAnimation>(AnimInstance))
+				{
 					Params.Stride = Locomotion->GetStride();
+					Params.bHasMovementPhase = Locomotion->HasMovementPhase();
+					if (BodyBalanceCurveName == FootSupport::BalanceName || BodyBalanceCurveName == FootSupport::LegacyName)
+						Params.SupportAnimation = Locomotion;
+				}
+				if (bMeshOwned && !bResetLegInterpolation && LastSolveFrame + 1 == GFrameCounter)
+				{
+					Params.PreviousSoleZ[0] = SolvedSoleZ[0];
+					Params.PreviousSoleZ[1] = SolvedSoleZ[1];
+				}
 				Params.bResetLegInterpolation = bResetLegInterpolation;
 				bResetLegInterpolation = false;
 				if (bUseCenteredLegSweeps)
 					PrepareCenteredSweeps(Params, *Mesh, InEventName);
 				const FLegsIKData Legs = Calculator->CalculateLegsIK(Params);
+#if WITH_DEV_AUTOMATION_TESTS
+				if (Legs.AnchoredXY[0].IsSet() && Legs.AnchoredXY[1].IsSet())
+				{
+					Centering.LeftFoot = *Legs.AnchoredXY[0];
+					Centering.RightFoot = *Legs.AnchoredXY[1];
+				}
+#endif
 				Centering.SupportZ = Legs.ViewSupportZ;
 				Centering.PelvisTravel = Legs.PelvisTravel;
+				Centering.TerrainRemaining = Legs.TerrainRemaining;
+				if (LastSolveFrame + 1 != GFrameCounter || Legs.TerrainRemaining == 0.)
+					TransferStart = {};
+				else if (Legs.bRestartTerrainTransfer)
+					TransferStart = PreviousViewSplit;
+				if (Centering.EyeHeightAboveSupport.IsSet() && LastSolveFrame + 1 == GFrameCounter)
+					Centering.ReleasedTorsoZ = PreviousTorsoZ * Legs.ReleaseFraction;
+#if WITH_DEV_AUTOMATION_TESTS
+				if (Legs.AnchoredXY[0].IsSet() && Centering.PelvisTravel.IsSet())
+					Centering.PelvisTravel->RetainedTorsoZ = Centering.ReleasedTorsoZ;
+#endif
+				SwingReachBand = Params.MeshTransform.InverseTransformVector(FVector::UpVector * Legs.SwingReachBand).Z;
 				GroundedReachFraction = Legs.GroundedReachFraction;
 				SetLegTargets(Legs);
 			}
@@ -194,6 +239,28 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 	}
 
 	const bool bSolved = Super::Execute(InEventName);
+	// Only the final pose owns release history. The torso preparation pass is temporary.
+	if (bMeshOwned && bBodySolve)
+	{
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			SolvedSoleZ[Side].Reset();
+			FTransform Sole;
+			if (bSolved && GroundedReachFraction.IsSet()
+				&& BodyRigSupport::TryReadBone(*GetHierarchy(), Side ? RightSoleBone : LeftSoleBone, Sole))
+				SolvedSoleZ[Side] = Mesh->GetComponentTransform().TransformPosition(Sole.GetLocation()).Z;
+		}
+		if (!bSolved)
+			bResetLegInterpolation = true;
+	}
+	if (bBodySolve)
+	{
+		PreviousTorsoZ = bSolved && Centering.bApplied ? Centering.TorsoZ : 0.;
+		if (bSolved && Centering.bApplied && Centering.BoundedViewHeight.IsSet())
+			PreviousViewSplit = Centering.ViewSplit;
+		else
+			PreviousViewSplit = TransferStart = {};
+	}
 	if (bBodySolve && bSolved)
 	{
 		LastSolveFrame = GFrameCounter;
