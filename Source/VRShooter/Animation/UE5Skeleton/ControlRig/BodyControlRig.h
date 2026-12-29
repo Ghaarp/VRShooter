@@ -55,7 +55,7 @@ struct FBodyViewSplit
 	{
 		// The root and view reference already include the old height. Split only the new part.
 		const double Incoming = DeltaZ - Remaining * EyeDeltaZ;
-		return Remaining * PelvisZ + (Range.IsSet() ? Range->Constrain(Incoming) : Incoming - ReleasedTorsoZ);
+		return Remaining * PelvisZ + (Range.IsSet() ? Range->Constrain(Incoming, 1. - Remaining) : Incoming - ReleasedTorsoZ);
 	}
 };
 
@@ -137,7 +137,7 @@ private:
 		TOptional<double> SupportZ;
 		TOptional<FPelvisTravel> PelvisTravel;
 		FBodyViewSplit ViewSplit;
-		double TerrainRemaining = 0.;
+		double PreviousHeightWeight = 0.;
 		double ReleasedTorsoZ = 0.;
 		double TorsoZ = 0.;
 		bool bHasFootTargets = false;
@@ -180,8 +180,7 @@ private:
 	void ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewHeight, int32 LeftControl, int32 RightControl);
 	void SetLegTargets(const FLegsIKData& Legs);
 	FCentering Centering;
-	FBodyViewSplit PreviousViewSplit;
-	FBodyViewSplit TransferStart;
+	TOptional<FBodyViewSplit> PreviousViewSplit;
 	double PreviousTorsoZ = 0.;
 	double SwingReachBand = 0.;
 	TOptional<double> GroundedReachFraction;

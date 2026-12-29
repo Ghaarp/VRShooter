@@ -94,12 +94,12 @@ struct FPelvisTravel
 	double RetainedTorsoZ = 0.;
 #endif
 
-	double Constrain(double DeltaZ) const
+	double Constrain(double DeltaZ, double Fraction = 1.) const
 	{
 #if WITH_DEV_AUTOMATION_TESTS
 		DeltaZ -= RetainedTorsoZ;
 #endif
-		return FMath::Lerp(DeltaZ, FMath::Clamp(DeltaZ, MinZ, MaxZ), Weight);
+		return FMath::Lerp(DeltaZ, FMath::Clamp(DeltaZ, MinZ * Fraction, MaxZ * Fraction), Weight);
 	}
 };
 
@@ -128,8 +128,7 @@ public:
 	TOptional<double> GroundedReachFraction;
 	TOptional<double> ViewSupportZ;
 	TOptional<FPelvisTravel> PelvisTravel;
-	double TerrainRemaining = 0.;
-	bool bRestartTerrainTransfer = false;
+	double PreviousHeightWeight = 0.;
 	// Fraction of the previous correction still fading after the dominant ankle released.
 	double ReleaseFraction = 0.;
 	double SwingReachBand = 0.;

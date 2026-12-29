@@ -12,6 +12,7 @@ struct FTravelSlope
 {
 	TOptional<float> Degrees;
 	uint32 ResetSerial = 0;
+	uint32 TeleportSerial = 0;
 };
 
 USTRUCT()

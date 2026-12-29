@@ -2,13 +2,33 @@
 
 
 #include "InteractiveSystem/Player/Component/InventorySlot.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "InteractiveSystem/Actor/InteractableActor.h"
 #include "InteractiveSystem/Component/InteractionPoint.h"
+#include "InteractiveSystem/Interface/InteractionMaster.h"
 
 UInventorySlot::UInventorySlot()
 {
 	SetPointType(InteractablePointType::Outer);
 	InteractionDisplayName = NSLOCTEXT("Interaction", "InventorySlot", "Inventory");
+}
+
+FVector UInventorySlot::GetPointLocation() const
+{
+	if (InteractionSocketName.IsNone())
+		return Super::GetPointLocation();
+
+	const auto* Master = Cast<IInteractionMaster>(GetOwner());
+	const USkeletalMeshComponent* Mesh = Master ? Master->GetFullBodyMesh() : nullptr;
+	if (!IsValid(Mesh) || !Mesh->IsRegistered() || !Mesh->GetSkinnedAsset())
+		return Super::GetPointLocation();
+
+	FTransform SocketLocal;
+	int32 BoneIndex = INDEX_NONE;
+	if (!Mesh->GetSocketInfoByName(InteractionSocketName, SocketLocal, BoneIndex) || BoneIndex == INDEX_NONE)
+		return Super::GetPointLocation();
+
+	return Mesh->GetBoneTransform(BoneIndex).TransformPosition(SocketLocal.GetTranslation());
 }
 
 UInteractionPoint* UInventorySlot::GetStoredMainPoint() const

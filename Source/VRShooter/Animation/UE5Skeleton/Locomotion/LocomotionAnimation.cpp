@@ -13,7 +13,9 @@ void ULocomotionAnimation::NativeInitializeAnimation()
 {
 	Super::NativeInitializeAnimation();
 
-	SlopeScale = 1.f;
+	Gait = {};
+	GaitScale = 0.f;
+	Stride = PlayRate = Walkrun = JumpWalkRun = 0.f;
 	UpdateOwner();
 	
 }
@@ -41,9 +43,9 @@ void ULocomotionAnimation::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 	UpdateAimPitch();
 	UpdateSpeedComponents(DeltaSeconds);
 	UpdateMovementDirection();
+	UpdateStance();
 	UpdateGait(DeltaSeconds);
 	UpdateInAirParameters();
-	UpdateStance();
 }
 
 void ULocomotionAnimation::UpdateOwner()
@@ -130,61 +132,68 @@ void ULocomotionAnimation::UpdateMovementDirection()
 	//UE_LOG(LogTemp, Warning, TEXT("Movement angle: %f, Direction: %d"), MovementAngle, (int)MovementDirection);
 }
 
+namespace
+{
+	float SpeedStride(const UCurveFloat* Curve, double Ratio)
+	{
+		const float X = float(FMath::Min(Ratio, 1.));
+		const float Value = Curve ? Curve->GetFloatValue(X) : X;
+		return FMath::IsFinite(Value) ? FMath::Clamp(Value, X, 1.f) : X;
+	}
+}
+
 void ULocomotionAnimation::UpdateGait(float DeltaSeconds)
 {
 	const FTravelSlope Slope = CachedOwnerLocomotionComponent->GetTravelSlope();
-	const float PreviousScale = Slope.ResetSerial == SlopeResetSerial ? SlopeScale : 1.f;
-	SlopeResetSerial = Slope.ResetSerial;
-	SlopeScale = 1.f;
-	Stride = 0.f;
-	Walkrun = 0.f;
-	PlayRate = 0.f;
-
-	const float CharacterScale = CachedOwnerLocomotionComponent->GetScaleRatio();
+	const float Scale = CachedOwnerLocomotionComponent->GetScaleRatio();
+	const bool bReset = Scale != GaitScale || Slope.TeleportSerial != TeleportSerial;
+	const float PreviousY = bReset ? 0.f : Walkrun;
+	GaitScale = Scale;
+	TeleportSerial = Slope.TeleportSerial;
+#if WITH_DEV_AUTOMATION_TESTS
+	bResetGait = bReset;
+#endif
+	Gait = {};
+	Walkrun = JumpWalkRun = 0.f;
 	if (!FMath::IsFinite(Speed)
-		|| Speed <= 0.f
-		|| !FMath::IsFinite(CharacterScale)
-		|| CharacterScale <= UE_SMALL_NUMBER
+		|| Speed < 0.f
+		|| !FMath::IsFinite(Scale)
+		|| Scale <= UE_SMALL_NUMBER
 		|| !FMath::IsFinite(AnimWalkingSpeed)
 		|| !FMath::IsFinite(AnimRunningSpeed)
 		|| AnimWalkingSpeed <= UE_SMALL_NUMBER
 		|| AnimRunningSpeed <= AnimWalkingSpeed)
 		return;
 
-	const float ScaledSpeed = Speed / CharacterScale;
-	const bool bRunning = ScaledSpeed > AnimWalkingSpeed;
-	const float SpeedRatio = ScaledSpeed / (bRunning ? AnimRunningSpeed : AnimWalkingSpeed);
-	if (!FMath::IsFinite(SpeedRatio))
+	const float V = Speed / Scale;
+	if (!FMath::IsFinite(V))
 		return;
 
-	Walkrun = bRunning ? 1.f : 0.f;
-	const float CurveInput = FMath::Min(SpeedRatio, 1.f);
-	const UCurveFloat* StrideCurve = bRunning ? RunningStrideCurve : WalkingStrideCurve;
-	const float CurveStride = StrideCurve ? StrideCurve->GetFloatValue(CurveInput) : CurveInput;
-	Stride = FMath::Clamp(FMath::IsFinite(CurveStride) ? CurveStride : CurveInput, CurveInput, 1.f);
-	PlayRate = Stride > 0.f ? SpeedRatio / Stride : 0.f;
+	const float FullRun = FullRunSpeed > AnimWalkingSpeed && FullRunSpeed <= AnimRunningSpeed ? FullRunSpeed : AnimRunningSpeed;
+	Gait.Speed = V;
+	Gait.PreviousX = bReset ? 0.f : Stride;
+	Gait.Alpha = LocomotionGait::HalfLifeAlpha(DeltaSeconds, StrideHalfLife);
+	Gait.TargetY = FMath::Clamp((V - AnimWalkingSpeed) / (FullRun - AnimWalkingSpeed), 0.f, 1.f);
+	Walkrun = FMath::Lerp(PreviousY, float(Gait.TargetY), LocomotionGait::HalfLifeAlpha(DeltaSeconds, WalkRunHalfLife));
+	Gait.FilteredY = Walkrun;
+	if (V == 0.f)
+		return;
+
+	JumpWalkRun = V > AnimWalkingSpeed ? 1.f : 0.f;
+	if (V <= AnimWalkingSpeed)
+		Gait.TargetX = SpeedStride(WalkingStrideCurve, V / AnimWalkingSpeed);
+	else
+	{
+		const float RunX = SpeedStride(RunningStrideCurve, FMath::Max(V, FullRun) / AnimRunningSpeed);
+		Gait.TargetX = FMath::Lerp(1., double(RunX), Gait.TargetY);
+	}
 
 	if (!SlopeStrideCurve || !Slope.Degrees.IsSet() || !FMath::IsFinite(*Slope.Degrees))
 		return;
 
-	const float Factor = FMath::IsNearlyZero(*Slope.Degrees) ? 1.f : SlopeStrideCurve->GetFloatValue(*Slope.Degrees);
-	if (!FMath::IsFinite(Factor) || Factor <= 0.f || Stride * Factor <= UE_SMALL_NUMBER)
-		return;
-
-	// Only grade has history. Reapplying the speed lower bound here would erase shortening at full walk.
-	const float Alpha = SlopeHalfLife > 0.f && FMath::IsFinite(SlopeHalfLife)
-		? 1.f - FMath::Exp2(-FMath::Max(DeltaSeconds, 0.f) / SlopeHalfLife) : 1.f;
-	const float Scale = FMath::Lerp(PreviousScale, FMath::Min(Factor, 1.f), Alpha);
-	const float EffectiveStride = Stride * Scale;
-	if (EffectiveStride <= UE_SMALL_NUMBER)
-		return;
-	const float EffectiveRate = SpeedRatio / EffectiveStride;
-	if (!FMath::IsFinite(EffectiveRate))
-		return;
-
-	SlopeScale = Scale;
-	Stride = EffectiveStride;
-	PlayRate = EffectiveRate;
+	const double Limit = SlopeStrideCurve->GetFloatValue(*Slope.Degrees);
+	if (FMath::IsFinite(Limit) && Limit > UE_SMALL_NUMBER)
+		Gait.Ceiling = FMath::Min(1., Limit);
 }
 
 void ULocomotionAnimation::UpdateInAirParameters()

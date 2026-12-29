@@ -12,7 +12,7 @@ Both retain `bFollowHandSelection` and consume the hand selection cache only for
 
 Eligibility uses `UHandSlot::CanUseInventorySlot`: existing owner, range, item compatibility and extraction rules plus a confirmed local grip for deposit and no other grips/reservations on the held item. A free hand cannot activate an empty slot. Pending grabs/stores, inactive hands, out-of-range targets and nonlocal views do not show a Leash. UI checks issue no gameplay requests and do not change selection; Grab/Release still use the normal selected slot.
 
-Stored items expose their owner's occupied inventory slot to a free hand, rather than exposing item points. Selection uses the slot's position and InteractionRange; the callout starts at the slot and resolves its text from the stored actor's explicitly marked MainPoint. Grab extracts that MainPoint with instant attachment. Missing, inactive, zero-range or hand-incompatible MainPoints disable extraction. Other players cannot select the slot, and direct point reservations on stored items are rejected for all players. Server extraction validates hand/source revisions, the stored attachment ID and current MainPoint before releasing inventory. As with other Grab requests, server admission does not validate distance.
+Stored items expose their owner's occupied inventory slot to a free hand. The callout uses the stored actor's explicitly marked MainPoint for its text. Grab extracts that MainPoint with instant attachment. Missing, inactive, zero-range or hand-incompatible MainPoints disable extraction. Other players cannot select the slot, and direct point reservations on stored items are rejected for all players. Server extraction validates hand/source revisions, the stored attachment ID and current MainPoint before releasing inventory. As with other Grab requests, server admission does not validate distance.
 
 Configure localized `InteractionDisplayName` on the interactable actor (default **Item**), optionally override it on an interaction point, and configure individual inventory slots (default **Inventory**). The `IInteractablePoint::GetInteractionDisplayName()` contract supplies these names. Values are authored locally, not replicated; dynamic names need their own existing gameplay synchronization. Automatic mode refreshes text each tick, including for an unchanged target. Custom unnamed points retain the diagnostic runtime object-name fallback; `ResolveTargetText` remains overridable in Blueprint.
 
@@ -41,6 +41,22 @@ Highlight requests are tracked per UI source. Releasing one hand does not hide a
 
 The highlight reads `UInteractionPoint::GetInteractionDisplayName()` on refresh, preserving localized `FText`, point overrides and actor-name fallback. The old `UpdateItemName(FName)` entry point remains available. `ItemName` and `ShowAnimation` bindings are optional: authored designer widgets can supply them; the default supplies a compact native text panel and an opacity fade at `AnimSpeedMultiplier`. Show/hide can reverse an authored animation during transitions. Component offset, scale, draw size and widget class are editable per point in the actor Blueprint. Presentation is local and does not change selection or replication.
 
+## Inventory reach and storage
+
+Select an inventory slot in `BP_VRPlayer` to configure its two body sockets.
+
+- **Socket Name** sets the storage pose. The item's Outer aligns with `GetPointTransform()` on deposit.
+- **Interaction Socket Name** sets the centre for both hands and the start of the Leash. `GetPointLocation()` follows the socket on the current full-body mesh. An empty name or unavailable socket or mesh falls back to the slot component's position.
+
+| Slot | Socket Name | Interaction Socket Name |
+| --- | --- | --- |
+| LeftSpineSlot | SlotSpineLeft | SlotShoulderLeft |
+| RightSpineSlot | SlotSpineRight | SlotShoulderRight |
+| LeftBeltSlot | SlotPelvisLeft | None |
+| RightBeltSlot | SlotPelvisRight | None |
+
+Adjust the two shoulder sockets on `SK_Mannequin` under `spine_05`. In the first frame of `AS_Neutral_Pose` at unit scale, each starts 8 cm above its shoulder joint. Moving these sockets leaves stored equipment in place. All four slots use a 16 cm Interaction Range. A hand must be strictly inside the radius to select a slot by proximity. When zones overlap, the nearest eligible interaction centre wins.
+
 ## Four inventory Leashes
 
 Each slot has a fixed diagonal point on a camera-relative circle:
@@ -54,7 +70,7 @@ Each slot has a fixed diagonal point on a camera-relative circle:
 
 `SlotAnchorRadius` is 25 physical centimeters by default and is multiplied by `AnchorRadiusPercent`. The diagonal offsets are radius / sqrt(2). Safe fitting reduces one common radius rather than producing an ellipse, reserving maximum label dimensions so item-name changes do not move anchors. Components synchronize from their owning VRPlayer each update, including runtime Blueprint changes. Font/material changes rebuild cached Slate/material visuals. Duplicate component categories are hidden; old reflected fields remain for compatibility and non-VR standalone use. The two hand Price Tag sources and authored item widgets are unaffected.
 
-The connector starts at the inventory slot's actual world location. Labels and underlines extend outward on their slot's side. A stored slot displays the stored MainPoint's name; an empty compatible destination uses the slot's display name. Both hands share one presentation per slot.
+The connector starts at the interaction centre. Labels and underlines extend outward on their slot's side. A stored slot displays the stored MainPoint's name. An empty compatible destination uses the slot's display name. Both hands share one presentation per slot.
 
 The old arc implementation remains removed, with its saved class references redirected to the original base component. The original two-anchor layout serves manual base-component callers and selected recharge slots.
 
@@ -68,7 +84,7 @@ The old arc implementation remains removed, with its saved class references redi
 - Two reusable cylinders and a world-space WidgetComponent render only for the owning player, without collision, shadows, navigation, replication, or capture visibility. Every cylinder material slot, including caps, receives the same white-texture/tint material; no section retains the default mesh material. Solid lines use the tint for BackColor too, rather than transparent black; text keeps its separate widget material.
 - Translucent/unlit rendering disables depth testing and uses After Motion Blur with high sort priority. Scene geometry cannot occlude it; compositor or later overlays still can.
 - All pieces share the game-thread camera pose, outside HMD late-update hierarchy. Strict render-thread head locking remains unimplemented.
-- Invalid targets, remote players and deactivation hide the callout. Eligible inventory slots retain Leashes outside view; the connector starts at the actual slot while the label remains in the safe cone.
+- Invalid targets, remote players and deactivation hide the callout. Eligible inventory slots retain Leashes outside view, with labels inside the safe cone.
 
 ## Material requirements
 

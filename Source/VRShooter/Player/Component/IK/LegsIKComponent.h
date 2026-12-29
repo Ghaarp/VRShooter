@@ -42,6 +42,7 @@ struct FLegSweep
 	double FootAlpha = 0.;
 	double BodyAlpha = 0.;
 	double RequestedBodyZ = 0.;
+	double TargetWorldZ = 0.;
 	double RequestedViewZ = 0.;
 	double Lift = 0.;
 	double RequestedZ = 0.;
@@ -147,22 +148,18 @@ private:
 	{
 		FMovingFoot Feet[2];
 		double TerrainOffsetFrames = 0.;
-		double PelvisRequest = 0.;
 		double PelvisAdjust = 0.;
 	};
 
-	enum class ETraceSupport : uint8 { Air, Suspended, Pair, Left, Right, LeftSide, RightSide, None };
-
 	struct FHistory
 	{
+		// Swing reference, independent of the reach-limited height applied to the root.
 		double BodyZ = 0.;
 		double ViewZ = 0.;
 		double BaseZ = 0.;
 		double SoleZ[2] = {};
-		ETraceSupport Traces = ETraceSupport::Air;
 		double AppliedZ = 0.;
-		double TransferStartZ = 0.;
-		double Remaining = 0.;
+		double AppliedStrideOffset = 0.;
 		TOptional<FMovingSupport> Moving;
 		bool bLeftPrimary = true;
 	};

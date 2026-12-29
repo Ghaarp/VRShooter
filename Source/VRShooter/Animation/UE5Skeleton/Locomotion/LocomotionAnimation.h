@@ -6,12 +6,13 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/ProjectAnimEnums.h"
 #include "Animation/UE5Skeleton/Locomotion/LocomotionAnimationBase.h"
+#include "Animation/UE5Skeleton/Locomotion/LocomotionGait.h"
 #include "Animation/UE5Skeleton/Locomotion/CustomNodes/SetPoseHeight/Interface/PoseHeightNodeCompatible.h"
 #include "LocomotionAnimation.generated.h"
 
 class ILocomotionAnimCompatible;
 class UCurveFloat;
-namespace FootSupport { struct FPoseBalance; }
+namespace FootSupport { struct FPoseBalance; struct FLocomotionProxy; }
 
 USTRUCT(BlueprintType)
 struct FSpeedComponents
@@ -38,6 +39,7 @@ UCLASS()
 class VRSHOOTER_API ULocomotionAnimation : public ULocomotionAnimationBase, public IPoseHeightNodeCompatible
 {
 	GENERATED_BODY()
+	friend struct FootSupport::FLocomotionProxy;
 
 public:
 	virtual void NativeBeginPlay() override;
@@ -50,8 +52,16 @@ public:
 	bool HasMovementPhase() const;
 	float GetSupportBalanceAtOffset(float SignedFrames, float EvaluatedBalance) const;
 
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+	void SetGaitPreview(bool bEnabled) { bGaitPreview = bEnabled; }
+#endif
+
 #if WITH_DEV_AUTOMATION_TESTS
 	bool HasCurrentSupportSources() const;
+	LocomotionGait::FTravel GetGaitTravel() const { return LastGaitTravel; }
+	const LocomotionGait::FRequest& GetGaitRequest() const { return Gait; }
+	const LocomotionGait::FResult& GetGaitResult() const { return LastGaitResult; }
+	bool DidResetGait() const { return bResetGait; }
 	const FootSupport::FPoseBalance& GetSupportSources() const;
 #endif
 
@@ -73,22 +83,34 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="cm/s"))
 	float AnimRunningSpeed;
 
+	/** Normalized speed at which Standing reaches full run. */
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="cm/s"))
+	float FullRunSpeed;
+
+	/** Seconds to cover half the remaining WalkRun blend. Zero disables smoothing. */
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="s"))
+	float WalkRunHalfLife;
+
 	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
 	TObjectPtr<UCurveFloat> WalkingStrideCurve;
 
 	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
 	TObjectPtr<UCurveFloat> RunningStrideCurve;
 
-	/** Unsigned travel slope in degrees to a multiplier of the bounded speed stride. */
+	/** Maximum target Stride by unsigned travel grade in degrees. */
 	UPROPERTY(EditDefaultsOnly, Category="Play rate settings")
 	TObjectPtr<UCurveFloat> SlopeStrideCurve;
 
-	/** Seconds to close half the gap to the requested multiplier. Zero applies it immediately. */
+	/** Seconds to cover half the remaining change in final ground Stride. Zero disables smoothing. */
 	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0", Units="s"))
-	float SlopeHalfLife;
+	float StrideHalfLife;
 
-	float SlopeScale = 1.f;
-	uint32 SlopeResetSerial = 0;
+	/** Maximum playback multiplier for all grounded directions and stances. */
+	UPROPERTY(EditDefaultsOnly, Category="Play rate settings", meta=(ClampMin="0"))
+	float MaxPlayRate;
+
+	float GaitScale = 0.f;
+	uint32 TeleportSerial = 0;
 
 	// ABP
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")
@@ -105,6 +127,19 @@ protected:
 
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")
 	float Walkrun = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Custom")
+	float JumpWalkRun = 0.f;
+
+	LocomotionGait::FRequest Gait;
+#if WITH_DEV_AUTOMATION_TESTS
+	LocomotionGait::FTravel LastGaitTravel;
+	LocomotionGait::FResult LastGaitResult;
+	bool bResetGait = false;
+#endif
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+	bool bGaitPreview = false;
+#endif
 
 	UPROPERTY(BlueprintReadOnly, Category = "Custom")
 	float Stride = 0.f;

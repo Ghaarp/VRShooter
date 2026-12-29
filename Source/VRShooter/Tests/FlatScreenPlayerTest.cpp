@@ -278,6 +278,7 @@ bool FFlatScreenPlayerRuntimeTest::RunTest(const FString& Parameters)
 			}
 			TestTrue(TEXT("The desktop pawn walked backward"),
 				FVector::DotProduct(Player->GetVelocity(), Player->GetActorForwardVector()) < -100.);
+			AddInfo(FString::Printf(TEXT("Backward gait root range %.6f cm (%.6f to %.6f)"), MaxRoot - MinRoot, MinRoot, MaxRoot));
 			TestTrue(TEXT("Body IK keeps the root steady on level ground throughout backward gait"), MaxRoot - MinRoot <= 0.1);
 			TestTrue(TEXT("Desktop publishes the mesh Body socket after exactly one solve per gait frame"), bFreshPoseEachFrame);
 			TestTrue(TEXT("Legs IK uses the current pose's varying support curve"), bCurveMatchesEachFrame && bSawNonzeroCurve);

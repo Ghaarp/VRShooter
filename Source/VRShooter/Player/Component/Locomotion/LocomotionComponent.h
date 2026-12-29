@@ -35,6 +35,11 @@ public:
 	void Walk(const FVector2D& MovementVector);
 	void RefreshAnimationState();
 	void ResetTravelSlope();
+	void ResetAfterTeleport()
+	{
+		++TravelSlope.TeleportSerial;
+		ResetTravelSlope();
+	}
 	static bool IsGroundedForAnimation(const ACharacter& Player, const UCharacterMovementComponent& Movement);
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 

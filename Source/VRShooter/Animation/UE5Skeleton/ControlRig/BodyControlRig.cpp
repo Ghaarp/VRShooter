@@ -121,7 +121,8 @@ void UBodyControlRig::ConstrainViewHeight(URigHierarchy& Hierarchy, double ViewH
 
 	FTransform Pelvis = Hierarchy.GetGlobalTransformByIndex(PelvisIndex);
 	// Fit the current eye delta in full, including when a released constraint is fading.
-	const double Travel = TransferStart.Resolve(DeltaZ, Centering.TerrainRemaining, Centering.PelvisTravel, Centering.ReleasedTorsoZ);
+	const double Travel = PreviousViewSplit.Get(FBodyViewSplit{}).Resolve(DeltaZ, Centering.PreviousHeightWeight,
+		Centering.PelvisTravel, Centering.ReleasedTorsoZ);
 	Centering.ViewSplit = {DeltaZ, Travel};
 	Centering.TorsoZ = DeltaZ - Travel;
 	Pelvis.AddToTranslation(Centering.MeshTransform.InverseTransformVector(FVector::UpVector * Travel));
@@ -146,7 +147,7 @@ void UBodyControlRig::Initialize(bool bInitRigUnits)
 {
 	bResetLegInterpolation = true;
 	PreviousTorsoZ = 0.;
-	PreviousViewSplit = TransferStart = {};
+	PreviousViewSplit.Reset();
 	LegReferences[0] = {};
 	LegReferences[1] = {};
 	SolvedSoleZ[0].Reset();
@@ -177,6 +178,7 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 	TGuardValue<bool> LegsGuard(bUseLegsIK, bUseLegsIK && bBodySolve && IsInGameThread());
 	bRunLegsBeforeSpine = true;
 	Centering = {};
+	bool bGroundedSplit = false;
 	SwingReachBand = 0.;
 	GroundedReachFraction.Reset();
 	if (bBodySolve && Owner)
@@ -218,17 +220,19 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 #endif
 				Centering.SupportZ = Legs.ViewSupportZ;
 				Centering.PelvisTravel = Legs.PelvisTravel;
-				Centering.TerrainRemaining = Legs.TerrainRemaining;
-				if (LastSolveFrame + 1 != GFrameCounter || Legs.TerrainRemaining == 0.)
-					TransferStart = {};
-				else if (Legs.bRestartTerrainTransfer)
-					TransferStart = PreviousViewSplit;
+				bGroundedSplit = Legs.GroundedReachFraction.IsSet();
 				if (Centering.EyeHeightAboveSupport.IsSet() && LastSolveFrame + 1 == GFrameCounter)
 					Centering.ReleasedTorsoZ = PreviousTorsoZ * Legs.ReleaseFraction;
 #if WITH_DEV_AUTOMATION_TESTS
-				if (Legs.AnchoredXY[0].IsSet() && Centering.PelvisTravel.IsSet())
-					Centering.PelvisTravel->RetainedTorsoZ = Centering.ReleasedTorsoZ;
+				if (Legs.AnchoredXY[0].IsSet())
+				{
+					bGroundedSplit = false;
+					if (Centering.PelvisTravel.IsSet())
+						Centering.PelvisTravel->RetainedTorsoZ = Centering.ReleasedTorsoZ;
+				}
 #endif
+				if (bGroundedSplit && PreviousViewSplit.IsSet() && LastSolveFrame + 1 == GFrameCounter)
+					Centering.PreviousHeightWeight = Legs.PreviousHeightWeight;
 				SwingReachBand = Params.MeshTransform.InverseTransformVector(FVector::UpVector * Legs.SwingReachBand).Z;
 				GroundedReachFraction = Legs.GroundedReachFraction;
 				SetLegTargets(Legs);
@@ -256,10 +260,13 @@ bool UBodyControlRig::Execute(const FName& InEventName)
 	if (bBodySolve)
 	{
 		PreviousTorsoZ = bSolved && Centering.bApplied ? Centering.TorsoZ : 0.;
-		if (bSolved && Centering.bApplied && Centering.BoundedViewHeight.IsSet())
+		if (bSolved
+			&& Centering.bApplied
+			&& Centering.BoundedViewHeight.IsSet()
+			&& bGroundedSplit)
 			PreviousViewSplit = Centering.ViewSplit;
 		else
-			PreviousViewSplit = TransferStart = {};
+			PreviousViewSplit.Reset();
 	}
 	if (bBodySolve && bSolved)
 	{

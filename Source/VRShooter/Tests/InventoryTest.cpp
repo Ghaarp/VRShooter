@@ -1,6 +1,7 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Animation/AnimSequence.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -59,18 +60,112 @@ struct FInventoryWorld
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryReachTest, "VRShooter.Interaction.Inventory.ReachSocket",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInventoryReachTest::RunTest(const FString& Parameters)
+{
+	FInventoryWorld Scene;
+	UInventorySlot* Slot = Scene.Player->Inventory;
+	USkeletalMeshComponent* Mesh = Scene.Player->Mesh;
+	const FName Reach(TEXT("SlotSpineLeft"));
+	TestTrue(TEXT("An unconfigured slot uses its component"), Slot->GetPointLocation().Equals(Slot->GetComponentLocation()));
+	Slot->InteractionSocketName = TEXT("MissingInventorySocket");
+	TestTrue(TEXT("A missing socket uses the slot"), Slot->GetPointLocation().Equals(Slot->GetComponentLocation()));
+	Slot->InteractionSocketName = Reach;
+	{
+		TGuardValue<TObjectPtr<USkeletalMeshComponent>> NoBody(Scene.Player->Mesh, nullptr);
+		TestTrue(TEXT("An unavailable body uses the slot"), Slot->GetPointLocation().Equals(Slot->GetComponentLocation()));
+	}
+
+	Mesh->SetWorldTransform(FTransform(FRotator(10., 35., -15.), FVector(80., -20., 50.), FVector(1.5)));
+	FVector Previous = FVector::ZeroVector;
+	for (const TCHAR* PoseName : {TEXT("AS_Neutral_Pose"), TEXT("AS_CrouchLF_Pose")})
+	{
+		const FString Path = FString::Printf(TEXT("/Game/PlayerAnimation/LocomotionReworked/Poses/%s.%s"), PoseName, PoseName);
+		UAnimSequence* Pose = LoadObject<UAnimSequence>(nullptr, *Path);
+		if (!TestNotNull(TEXT("Inventory pose loads"), Pose))
+			return false;
+		Mesh->PlayAnimation(Pose, false);
+		Mesh->TickAnimation(0.f, false);
+		Mesh->RefreshBoneTransforms();
+		const FVector Expected = Mesh->GetSocketLocation(Reach);
+		TestTrue(TEXT("Reach follows the current pose in world space"), Slot->GetPointLocation().Equals(Expected, 0.001));
+		TestFalse(TEXT("Reach is separate from storage"), Expected.Equals(Slot->GetComponentLocation(), 1.));
+		if (Previous != FVector::ZeroVector)
+			TestFalse(TEXT("Crouching moves the reach socket"), Expected.Equals(Previous, 1.));
+		Previous = Expected;
+	}
+
+	Slot->RequestInteraction(Scene.Item->Outer);
+	Scene.FinishStore();
+	TestTrue(TEXT("Item is attached to storage"), Slot->IsWeldedTo(Scene.Item->Outer));
+	const FTransform Stored = Scene.Item->GetActorTransform();
+	Slot->InteractionSocketName = TEXT("SlotSpineRight");
+	TestFalse(TEXT("Changing the socket moves reach"), Slot->GetPointLocation().Equals(Previous, 1.));
+	TestTrue(TEXT("Changing reach leaves the stored item in place"), Scene.Item->GetActorTransform().Equals(Stored, 0.001));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryReachSelectionTest, "VRShooter.Interaction.Inventory.ReachSelection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInventoryReachSelectionTest::RunTest(const FString& Parameters)
+{
+	FInventoryWorld Scene;
+	Scene.Grab();
+	UInventorySlot* Slot = Scene.Player->Inventory;
+	Slot->InteractionSocketName = TEXT("SlotSpineLeft");
+	Slot->SetInteractionRange(16.f);
+	const FVector Centre = Scene.Player->Mesh->GetSocketLocation(Slot->InteractionSocketName);
+	const FVector Storage = Slot->GetComponentLocation();
+	TestTrue(TEXT("Storage lies beyond the discovery cutoff"), FVector::Dist(Centre, Storage) > 20.);
+	Scene.Player->Manager->SetInteractionDetectionCullingDistance(20.f);
+	auto SelectAt = [&](const FVector& Position)
+	{
+		Scene.Player->Hand->SetWorldLocation(Position);
+		Scene.Player->Manager->RefreshNearbyInteractionPoints();
+		Scene.Player->Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+		return Scene.Player->Hand->GetCachedInteractionResult().Point.GetObject();
+	};
+	TestTrue(TEXT("Discovery finds the slot at its reach socket"), SelectAt(Centre) == Slot);
+	TestNull(TEXT("Storage alone does not select the slot"), SelectAt(Storage));
+	TestTrue(TEXT("Just inside the radius"), SelectAt(Centre + FVector(0., 0., 15.99)) == Slot);
+	TestNull(TEXT("Exactly on the boundary"), SelectAt(Centre + FVector(0., 0., 16.)));
+	TestNull(TEXT("Just outside the radius"), SelectAt(Centre + FVector(0., 0., 16.01)));
+	Slot->SetInteractionRange(0.f);
+	TestNull(TEXT("Zero disables reach"), SelectAt(Centre));
+	Slot->SetInteractionRange(16.f);
+
+	UInventorySlot* Other = NewObject<UInventorySlot>(Scene.Player);
+	Scene.Player->AddInstanceComponent(Other);
+	Other->SetSocketName(Slot->InteractionSocketName);
+	Other->InteractionSocketName = TEXT("SlotSpineRight");
+	Other->SetInteractionRange(16.f);
+	Other->RegisterComponent();
+	const FVector Second = Scene.Player->Mesh->GetSocketLocation(Other->InteractionSocketName);
+	TestTrue(TEXT("The other slot stores at the first reach centre"), Other->GetComponentLocation().Equals(Centre, 0.001));
+	TestTrue(TEXT("Both slots qualify despite reversed storage distances"),
+		SelectAt(Centre) == Slot && Scene.Player->Hand->CanUseInventorySlot(Other));
+	TestTrue(TEXT("The other centre wins on its side"), SelectAt(Second) == Other);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryCalloutTest, "VRShooter.Interaction.UI.InventorySlots",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 {
 	FInventoryWorld Scene;
+	Scene.Player->Inventory->InteractionSocketName = TEXT("SlotSpineLeft");
+	Scene.Player->Inventory->SetInteractionRange(16.f);
+	const FVector Reach = Scene.Player->Mesh->GetSocketLocation(TEXT("SlotSpineLeft"));
 	Scene.Player->Hand->Activate();
 	UCameraComponent* Camera = NewObject<UCameraComponent>(Scene.Player);
 	Scene.Player->AddInstanceComponent(Camera);
 	Camera->SetupAttachment(Scene.Player->GetRootComponent());
 	Camera->RegisterComponent();
-	Camera->SetWorldLocation(Scene.Player->Inventory->GetPointLocation() - FVector(200., 0., 0.));
+	Camera->SetWorldLocation(Reach - FVector(200., 0., 0.));
 	UHandSlot* OtherHand = NewObject<UHandSlot>(Scene.Player);
 	Scene.Player->AddInstanceComponent(OtherHand);
 	OtherHand->SetupAttachment(Scene.Player->GetRootComponent());
@@ -90,7 +185,7 @@ bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 			Scene.Player->AddInstanceComponent(Slot);
 			Slot->SetupAttachment(Scene.Player->GetRootComponent());
 			Slot->RegisterComponent();
-			Slot->SetWorldLocation(Scene.Player->Inventory->GetPointLocation() + FVector(3., 4., 5.) * Index);
+			Slot->SetWorldLocation(Reach + FVector(3., 4., 5.) * Index);
 			Slots.Add(Slot);
 		}
 		UInventoryInteractionUIComponent* UI = NewObject<UInventoryInteractionUIComponent>(Scene.Player);
@@ -105,7 +200,20 @@ bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 		for (UInventoryInteractionUIComponent* UI : Callouts)
 			UI->TickComponent(0.01f, LEVELTICK_All, nullptr);
 	};
-	Scene.Player->Hand->SetWorldLocation(Scene.Player->Inventory->GetPointLocation());
+	auto CheckConnector = [&]()
+	{
+		const FString Prefix = Callouts[0]->GetName() + TEXT("_Connector");
+		for (const UStaticMeshComponent* Line : TInlineComponentArray<UStaticMeshComponent*>(Scene.Player))
+			if (Line->GetName().StartsWith(Prefix) && Line->IsVisible() && Line->GetStaticMesh())
+			{
+				const double HalfLength = Line->GetStaticMesh()->GetBounds().BoxExtent.Z * Line->GetComponentScale().Z;
+				TestTrue(TEXT("Connector starts at the interaction socket"),
+					(Line->GetComponentLocation() - Line->GetUpVector() * HalfLength).Equals(Reach, 0.001));
+				return;
+			}
+		AddError(TEXT("Missing inventory connector"));
+	};
+	Scene.Player->Hand->SetWorldLocation(Reach);
 	Tick();
 	for (UInventoryInteractionUIComponent* UI : Callouts)
 		TestFalse(TEXT("Empty hand cannot activate an empty inventory slot"), UI->IsCalloutVisible());
@@ -123,6 +231,11 @@ bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Each slot keeps its assigned quadrant"), Callouts[Index]->GetSelectedAnchorIndex(), Index);
 	}
 	TestEqual(TEXT("UI eligibility checks do not issue gameplay requests"), Scene.Player->Hand->GetRequestRevision(), Revision);
+	CheckConnector();
+	Scene.Player->Hand->SetWorldLocation(Slots[0]->GetComponentLocation());
+	Tick();
+	TestFalse(TEXT("Storage alone cannot activate the deposit leash"), Callouts[0]->IsCalloutVisible());
+	Scene.Player->Hand->SetWorldLocation(Reach);
 	UInteractionPoint* SecondGrip = NewObject<UInteractionPoint>(Scene.Item);
 	Scene.Item->AddInstanceComponent(SecondGrip);
 	SecondGrip->SetupAttachment(Scene.Item->GetRootComponent());
@@ -152,6 +265,7 @@ bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 	Scene.FinishStore();
 	Tick();
 	TestTrue(TEXT("Free hand activates the occupied slot for extraction"), Callouts[0]->IsCalloutVisible());
+	CheckConnector();
 	TestTrue(TEXT("Occupied slot uses its stored MainPoint's item name"), Callouts[0]->ResolveTargetText(Slots[0]).EqualTo(Scene.Item->InteractionDisplayName));
 	for (int32 Index = 1; Index < 4; ++Index)
 		TestFalse(TEXT("Other empty slots remain hidden"), Callouts[Index]->IsCalloutVisible());
@@ -162,9 +276,9 @@ bool FInventoryCalloutTest::RunTest(const FString& Parameters)
 		VisibleSlots += UI->IsCalloutVisible() ? 1 : 0;
 	TestEqual(TEXT("Two eligible hands still show just one leash for the occupied slot"), VisibleSlots, 1);
 	OtherHand->SetWorldLocation(FVector(10000., 0., 0.));
-	Scene.Player->Hand->SetWorldLocation(FVector(10000., 0., 0.));
+	Scene.Player->Hand->SetWorldLocation(Slots[0]->GetComponentLocation());
 	Tick();
-	TestFalse(TEXT("Leaving range hides the extraction leash"), Callouts[0]->IsCalloutVisible());
+	TestFalse(TEXT("Storage alone cannot activate the extraction leash"), Callouts[0]->IsCalloutVisible());
 	OtherHand->SetWorldLocation(Slots[0]->GetPointLocation());
 	Tick();
 	TestTrue(TEXT("The other hand can activate the same slot"), Callouts[0]->IsCalloutVisible());

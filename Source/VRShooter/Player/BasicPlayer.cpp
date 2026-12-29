@@ -145,7 +145,7 @@ void ABasicPlayer::TeleportSucceeded(bool bIsATest)
 	if (!bIsATest && BodyIKHelper)
 		BodyIKHelper->ResetLegInterpolation();
 	if (!bIsATest && LocomotionComponent)
-		LocomotionComponent->ResetTravelSlope();
+		LocomotionComponent->ResetAfterTeleport();
 }
 
 void ABasicPlayer::Tick(float DeltaTime)

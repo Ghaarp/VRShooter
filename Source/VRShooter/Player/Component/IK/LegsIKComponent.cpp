@@ -16,6 +16,8 @@
 #include "Player/Component/Locomotion/LocomotionComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Tests/AnchoredSlopeIK.h"
 #endif
 
@@ -261,40 +263,7 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 	// Keep the camera on the evaluated graph curve. Only the legs read normalized clip data.
 	const bool bSolveMoving = bActive && bMoving && bPair;
 	const bool bContinue = State.Moving.IsSet();
-	// A side face still gives clearance. Only a missing pair or the height guard interrupts moving support.
-	ETraceSupport Traces = ETraceSupport::None;
-	if (!bGrounded)
-		Traces = ETraceSupport::Air;
-	else if (Result.bTerrainSuspended)
-		Traces = ETraceSupport::Suspended;
-	else if (bPair)
-		Traces = ETraceSupport::Pair;
-	else if (Samples[0].Clearance.IsSet())
-		Traces = bUseLeft ? ETraceSupport::Left : ETraceSupport::LeftSide;
-	else if (Samples[1].Clearance.IsSet())
-		Traces = bUseRight ? ETraceSupport::Right : ETraceSupport::RightSide;
-
-	Result.bRestartTerrainTransfer = bGrounded && State.Traces != ETraceSupport::Air
-		&& (State.Traces != Traces || (State.Remaining > 0. && bSolveMoving != bContinue));
-	State.Traces = Traces;
-	if (Result.bRestartTerrainTransfer)
-	{
-		State.TransferStartZ = State.AppliedZ;
-		State.Remaining = 1.;
-		if (!bSolveMoving)
-			State.BodyZ = State.AppliedZ;
-	}
-	else if (!bGrounded && State.Remaining > 0.)
-	{
-		State.BodyZ = State.AppliedZ;
-		State.Remaining = 0.;
-	}
-	State.Remaining *= 1. - BodyAlpha;
-	if (State.Remaining < UE_DOUBLE_SMALL_NUMBER)
-		State.Remaining = 0.;
-	Result.TerrainRemaining = State.Remaining;
 	const double StrideOffset = FMath::IsFinite(Params.Stride) ? DefaultPelvisOffset * Scale * Params.Stride : 0.;
-	const double StartShift = State.TransferStartZ - Base.Z + StrideOffset;
 	const double Fraction = FMath::Clamp(MaximumLegIKReachPercent / 100., UE_SMALL_NUMBER, 1.);
 	if (bGrounded)
 		Result.GroundedReachFraction = Fraction;
@@ -363,8 +332,11 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 	else
 	{
 		State.Moving.Reset();
+		// In flight carry the applied terrain correction with the capsule, then release it.
+		if (!bGrounded)
+			State.BodyZ = State.AppliedZ - State.AppliedStrideOffset;
 		State.BodyZ = FMath::Lerp(State.BodyZ + Travel, Support, BodyAlpha);
-		Shift = State.BodyZ - Base.Z + StrideOffset;
+		Shift = (bGrounded ? Support : State.BodyZ) - Base.Z + StrideOffset;
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			auto& Leg = Legs[Side];
@@ -388,6 +360,7 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		if (Leg.bPlanted)
 			(Side ? Result.Support.RightAnkle : Result.Support.LeftAnkle) = Leg.Ankle;
 	}
+	double StanceCorrection = 0.;
 	if (bSolveMoving)
 	{
 		auto& Moving = *State.Moving;
@@ -396,17 +369,15 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		{
 			auto& Leg = Legs[Side];
 			Leg.Range = BodyRigSupport::FindPelvisReach({Leg.Ankle, {}, true}, Leg.Pose.Geometry, {}, Fraction);
-			Shift += Leg.Share * Leg.Range.ClampToPrimary(Moving.Feet[Side].GroundZ - Base.Z + StrideOffset);
+			const double Ground = Samples[Side].Bottom.Get(Moving.Feet[Side].GroundZ);
+			Shift += Leg.Share * Leg.Range.ClampToPrimary(Ground - Base.Z + StrideOffset);
 		}
-		double Desired = 0.;
 		for (const FLegSample& Leg : Legs)
 			if (Leg.bPlanted)
-				Desired += (Leg.Range.ClampToPrimary(Shift) - Shift) * FMath::SmoothStep(0., .5, Leg.Share);
-		Moving.PelvisRequest = FMath::Min(Desired, FMath::Lerp(Moving.PelvisRequest, Desired, BodyAlpha));
-		Moving.PelvisAdjust = FMath::Lerp(Moving.PelvisAdjust, Moving.PelvisRequest, BodyAlpha);
-		Shift += Moving.PelvisAdjust;
-		if (State.Remaining > 0.)
-			Shift = FMath::Lerp(Shift, StartShift, State.Remaining);
+				StanceCorrection += (Leg.Range.ClampToPrimary(Shift) - Shift) * FMath::SmoothStep(0., .5, Leg.Share);
+		// Retain the stance contribution for swing release only. The pelvis takes the full request.
+		Moving.PelvisAdjust = FMath::Lerp(Moving.PelvisAdjust, StanceCorrection, BodyAlpha);
+		Shift += StanceCorrection;
 		Result.PelvisTravel = FPelvisTravel{0., 0., 1.};
 	}
 	else if (bGrounded)
@@ -415,19 +386,27 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		const auto& Range = Reach.Both.IsSet() ? Reach.Both : Reach.Primary;
 		if (Range.IsSet())
 		{
-			// BodyZ is already filtering the new support. Ease only the bounds that could bypass it.
-			const FVector2D Bounds = State.Remaining > 0.
-				? FMath::Lerp(*Range, FVector2D(StartShift, StartShift), State.Remaining) : *Range;
-			Shift = FMath::Clamp(Shift, Bounds.X, Bounds.Y);
-			Result.PelvisTravel = FPelvisTravel{Bounds.X - Shift, Bounds.Y - Shift, 1.};
+			Shift = FMath::Clamp(Shift, Range->X, Range->Y);
+			Result.PelvisTravel = FPelvisTravel{Range->X - Shift, Range->Y - Shift, 1.};
 		}
 	}
-	State.AppliedZ = Base.Z + Shift - StrideOffset;
+	// All grounded requests share one world-space history, including changes in stance and reach.
+	const double TargetWorldZ = Base.Z + Shift;
+	State.AppliedZ = bGrounded ? FMath::Lerp(State.AppliedZ, TargetWorldZ, BodyAlpha) : TargetWorldZ;
+	// Takeoff removes only the part of the stride offset already present in AppliedZ.
+	State.AppliedStrideOffset = bGrounded ? FMath::Lerp(State.AppliedStrideOffset, StrideOffset, BodyAlpha) : StrideOffset;
+	Shift = State.AppliedZ - Base.Z;
+	Result.PreviousHeightWeight = bGrounded ? 1. - BodyAlpha : 0.;
 
 	const double LocalZ = Mesh.InverseTransformPosition(FVector(Base.X, Base.Y, RootZ + Shift)).Z;
 	Result.RootTransform.SetLocation(FVector(0., 0., LocalZ));
 #if WITH_DEV_AUTOMATION_TESTS
 	LastPelvisOffset = StrideOffset;
+	static const bool bProbe = FParse::Param(FCommandLine::Get(), TEXT("PelvisProbe"));
+	if (bProbe)
+		UE_LOG(LogTemp, Display, TEXT("PelvisProbe frame=%llu time=%.6f left=%.6f right=%.6f phase=%d moving=%d base=%.6f alpha=%.9f target=%.6f height=%.6f"),
+			GFrameCounter, GetWorld()->GetTimeSeconds(), Left.Get(-9999.), Right.Get(-9999.), int32(Params.bHasMovementPhase),
+			int32(bSolveMoving), Base.Z, BodyAlpha, TargetWorldZ, State.AppliedZ);
 #endif
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
@@ -447,6 +426,7 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 		Probe.FootAlpha = FootAlpha;
 		Probe.BodyAlpha = BodyAlpha;
 		Probe.RequestedBodyZ = Support;
+		Probe.TargetWorldZ = TargetWorldZ;
 		Probe.RequestedViewZ = ViewTarget;
 		Probe.Lift = Leg.Lift;
 		Probe.RequestedZ = Leg.RequestedZ;
@@ -465,7 +445,7 @@ FLegsIKData ULegsIKComponent::CalculateLegsIK(FIKParams& Params)
 			Probe.ReleaseZ = Foot.ReleaseZ;
 			Probe.GroundZ = Foot.GroundZ;
 			Probe.PelvisAdjust = State.Moving->PelvisAdjust;
-			Probe.PelvisRequest = State.Moving->PelvisRequest;
+			Probe.PelvisRequest = StanceCorrection;
 		}
 		Probe.LimitedZ = State.SoleZ[Side];
 		if (bGrounded)

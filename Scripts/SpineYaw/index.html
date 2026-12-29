@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Поворот спины · VRShooter</title>
+<style>
+:root {
+    color-scheme: dark;
+    --bg: #0c1118; --card: #141d28; --edge: #293644; --line: #273341;
+    --ink: #edf3fa; --muted: #9cacc1; --green: #6de0bd; --gold: #f5bc72;
+    --left: #71bbff; --right: #ff8c83; --zone: #c3a6ff;
+    font: 14px/1.4 "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+body { margin: auto; max-width: 1680px; background: var(--bg); color: var(--ink); padding: 0 clamp(14px,2vw,36px) 20px }
+h1,h2,h3,p { margin: 0 }
+h1 { font-size: 22px; letter-spacing: -.5px }
+h2 { font-size: 17px; font-weight: 600 }
+h3 { font-size: 14px; font-weight: 600 }
+button,input { font: inherit; color: inherit; font-variant-numeric: tabular-nums }
+button { cursor: pointer; border: 1px solid #384857; border-radius: 8px; background: #192431; padding: 7px 13px }
+button:hover { background: #253446 }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 2px }
+header, .row, .heading, button { display: flex; align-items: center; gap: 10px }
+header { min-height: 76px; gap: 14px }
+header .logo { color: var(--green); flex: none }
+header .brand { border-left: 1px solid #374352; padding-left: 14px; font-weight: 600; letter-spacing: 1.6px; font-size: 11px }
+.spacer { flex: 1 }
+small, .brand { color: var(--muted) }
+small { font-size: 12px }
+header .row { font-size: 13px; color: var(--muted); margin-right: 10px }
+main { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)) clamp(268px,21vw,322px); gap: 16px; align-items: start }
+.panel, .box { border: 1px solid var(--edge); border-radius: 15px; background: var(--card); overflow: hidden }
+#new { --accent: var(--green) }
+#old { --accent: var(--gold) }
+.heading { padding: 16px 18px; justify-content: space-between; min-height: 85px }
+.tag { display: inline-flex; color: var(--accent); background: color-mix(in srgb,var(--accent) 11%,transparent);
+       font: 600 12px "Segoe UI",sans-serif; border-radius: 6px; width: 23px; height: 23px; align-items: center; justify-content: center }
+.heading small { display: block; margin-top: 5px }
+.heading strong { color: var(--accent); font-size: clamp(24px,2.1vw,34px); font-weight: 600; letter-spacing: -.8px; line-height: 1.1 }
+.angle { text-align: right }
+.heading .current { font-size: 14px; color: var(--ink); margin-left: 4px }
+.board { width: 100%; display: block; background: #0e1620; touch-action: none; user-select: none;
+         border-block: 1px solid var(--line); color: var(--accent) }
+.board .handle { cursor: grab }
+.board.dragging, .board.dragging .handle { cursor: grabbing }
+.board text { pointer-events: none; font-family: "Segoe UI", sans-serif }
+.left { --hand: var(--left) }
+.right { --hand: var(--right) }
+.hand { color: var(--hand) }
+.handle:hover .halo,.held .halo { fill-opacity: .38 }
+.beyond .halo { stroke: var(--hand); stroke-width: .8; stroke-dasharray: 2 1.4 }
+.reach-note { display: flex; align-items: center; gap: 7px; margin-top: 9px }
+.reach-note::before { content: ""; flex: none; width: 12px; height: 12px; border: 1.5px dashed; border-radius: 50% }
+.details, .box { padding: 16px 18px }
+.details { min-height: 204px; font-size: 13px }
+.row { justify-content: space-between }
+.details>.row { margin-bottom: 12px }
+.details small b { font-weight: 500; color: var(--ink) }
+table { border-collapse: collapse; width: 100%; text-align: right }
+th { color: var(--muted); font-weight: 400; font-size: 12px; padding: 0 0 6px }
+td { border-top: 1px solid var(--line); padding: 5px 0 }
+:is(th,td):first-child { text-align: left; width: 33% }
+td:last-child { width: 24% }
+.arrow { display: inline-block; font-size: 15px; width: 21px; line-height: 1; color: var(--muted) }
+.active { color: var(--accent) }
+.estimate { padding-top: 4px; margin-bottom: 14px }
+.estimate .row { margin-bottom: 8px }
+.track { position: relative; background: #293646; height: 5px; border-radius: 4px; overflow: hidden }
+.track::after { content: ""; position: absolute; background: var(--muted); width: 1px; inset: 0 auto 0 50% }
+.track i { display: block; position: absolute; height: 100%; background: currentColor }
+.legend { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted) }
+aside { display: grid; gap: 16px; --accent: var(--green) }
+.box h2 { font-size: 16px }
+.box p { color: var(--muted); font-size: 12px; line-height: 1.5 }
+#hands { display: grid; gap: 10px; margin: 14px 0 10px }
+.target { display: grid; grid-template-columns: 35px 1fr 1fr; gap: 7px; align-items: center }
+.target button { padding: 0; justify-content: center; height: 33px; color: var(--hand); font-weight: 700 }
+.target button[aria-pressed=true] { border-color: var(--hand); background: color-mix(in srgb,var(--hand) 13%,transparent) }
+.field { display: flex; align-items: center; min-width: 0; gap: 3px; background: var(--bg);
+         border: 1px solid #2e3c4d; border-radius: 6px; padding: 5px 7px; color: var(--muted); font-size: 12px }
+.field:focus-within { border-color: var(--accent) }
+.field:has(input:invalid) { border-color: var(--right) }
+input[type=number] { width: 100%; min-width: 0; color: var(--ink); border: none; background: transparent;
+                     text-align: right; padding: 0; appearance: textfield; outline: 0; font-size: 13px }
+input::-webkit-inner-spin-button { appearance: none }
+.setting { display: grid; grid-template-columns: 1fr 70px; align-items: center; margin-top: 11px; font-size: 13px; gap: 3px }
+.setting .field { padding: 3px 6px }
+#zoneSettings { --accent: var(--zone); grid-column: 1/-1; margin-top: 12px }
+#zoneSettings h3 { color: var(--zone); display: flex; align-items: center; gap: 8px }
+#zoneSettings h3::before { content: ""; width: 23px; border-top: 2px dashed }
+#zoneSettings .setting { grid-template-columns: 1fr 84px }
+input[type=range] { grid-column: 1/-1; margin: 0; height: 16px; width: 100%; cursor: pointer; appearance: none; background: none }
+input[type=range]::-webkit-slider-runnable-track {
+    background: linear-gradient(to right,var(--accent) var(--progress),#344355 var(--progress)); height: 4px; border-radius: 2px
+}
+input[type=range]::-webkit-slider-thumb { appearance: none; background: var(--accent); width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50% }
+input[type=range]::-moz-range-progress { background: var(--accent) }
+input[type=range]::-moz-range-thumb { background: var(--accent); border: none }
+hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0 }
+.switch { cursor: pointer; font-weight: 600 }
+#smooth { appearance: none; background: #384453; border-radius: 12px; width: 35px; margin: 0; padding: 3px; cursor: pointer }
+#smooth::before { content: ""; width: 14px; height: 14px; border-radius: 50%; display: block; background: white }
+#smooth:checked { background: var(--green) }
+#smooth:checked::before { background: #10242a; transform: translateX(15px) }
+#smoothing:has(:disabled) { opacity: .48 }
+#smoothing+p { margin-top: 8px }
+@media (min-width: 1151px) {
+    .box { padding: 13px 15px }
+    .setting { margin-top: 6px; gap: 0 }
+    #hands { margin: 10px 0 7px; gap: 7px }
+    aside { gap: 12px }
+    hr { margin: 12px 0 }
+}
+@media (max-width: 1150px) {
+    main { grid-template-columns: 1fr 1fr }
+    aside { grid-column: 1/-1; grid-template-columns: 1fr 2fr }
+    #settings, #zoneSettings { display: grid; grid-template-columns: 1fr 1fr; column-gap: 22px }
+    #settings h2, #settings hr, #zoneSettings h3 { grid-column: 1/-1 }
+    .switch { align-self: start }
+    #smoothing { margin-top: 0 }
+    #smoothing+p { grid-column: 1/-1 }
+}
+@media (max-width: 820px) {
+    .brand, header .row { display: none }
+    .heading, .details, .box { padding: 12px }
+    h2 { font-size: 15px }
+    main, aside { gap: 10px }
+    aside { grid-template-columns: 1fr 1.4fr }
+}
+@media (max-width: 700px) {
+    main, aside { grid-template-columns: 1fr }
+    header { min-height: 62px; gap: 8px }
+    h1 { font-size: 18px }
+    header button { font-size: 13px; padding: 6px 9px }
+    .heading { min-height: 74px }
+    .details { min-height: auto }
+}
+@media (max-width: 360px) {
+    #settings, #zoneSettings { grid-template-columns: 1fr }
+    #smoothing { margin-top: 10px }
+    .heading .tag { display: none }
+}
+</style>
+</head>
+<body>
+<header>
+    <svg class="logo" width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 21a13 13 0 0 1 21-13l4 4m0-7v7h-7M31 16a13 13 0 0 1-21 12l-4-4m0 7v-7h7"/>
+        <path d="M13 21l5-11 5 11-5-2z" fill="currentColor" stroke-width="1"/>
+    </svg>
+    <h1>Поворот спины</h1>
+    <span class="brand">VRSHOOTER</span>
+    <div class="spacer"></div>
+    <div class="row"><span>+ влево</span> · <span>− вправо</span></div>
+    <button id="reset"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 9a7 7 0 1 1 1.5 5M3 3v6h6"/></svg>Сбросить</button>
+</header>
+<main>
+    <section class="panel" id="new">
+        <div class="details">
+            <div class="row"><h3>Вклад направлений</h3><small>Вес нейтрали <b id="neutral"></b></small></div>
+            <table>
+                <thead><tr><th>Направление</th><th>Δ рук</th><th>Вес</th><th>Вклад</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </section>
+    <section class="panel" id="old">
+        <div class="details">
+            <div class="row"><h3>Выбор угла</h3><small>По модулю</small></div>
+            <div class="estimate" id="midpoint">
+                <div class="row">Направление на середину кистей<span></span></div>
+                <div class="track"><i></i></div>
+            </div>
+            <div class="estimate" id="difference">
+                <div class="row">Разница выноса рук<span></span></div>
+                <div class="track"><i></i></div>
+            </div>
+            <div class="legend"><span>−45°</span><span>0°</span><span>+45°</span></div>
+        </div>
+    </section>
+    <aside>
+        <section class="box">
+            <div class="row"><h2>IK-цели</h2><small>Сетка 10 см</small></div>
+            <div id="hands"></div>
+            <p>Тяни кисть на любой схеме или введи X и Y в сантиметрах. Если цели совпали, выбери Л или П.</p>
+            <p class="reach-note">Цель вне досягаемости</p>
+        </section>
+        <section class="box" id="settings">
+            <h2>Новая модель</h2>
+            <div id="zoneSettings">
+                <h3>Зона перехода</h3>
+            </div>
+            <hr>
+            <label class="row switch" for="smooth">Сглаживание<input id="smooth" type="checkbox" role="switch"></label>
+            <div id="smoothing"></div>
+            <p>Сглаживание общее для обеих схем. Поворот корпуса показан приближённо.</p>
+        </section>
+    </aside>
+</main>
+<script src="model.js"></script>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const sides = ['left', 'right'];
+const hands = ['Л', 'П'];
+const pose = structuredClone(preset);
+const bounds = {x: 93, y: 73};
+const clamp = (value, limit) => Math.min(limit, Math.max(-limit, value));
+function number(value, signed = false, decimals = 2) {
+    const n = Number(value.toFixed(decimals));
+    return (signed && n > 0 ? '+' : '') + n.toFixed(decimals).replace('.', ',').replace('-', '−');
+}
+const degrees = value => number(value, true) + '°';
+
+function makePanel(id, name, badge) {
+    const section = $('#' + id);
+    section.insertAdjacentHTML('afterbegin', `
+        <div class="heading">
+            <div><h2 class="row"><span class="tag">${badge}</span>${name}</h2>
+                <small>На экране <span class="current"></span></small></div>
+            <div class="angle"><strong></strong><small>Целевой угол</small></div>
+        </div>
+        <svg class="board" viewBox="-100 -80 200 160" aria-label="${name}, вид сверху" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+                <pattern id="grid-${id}" width="10" height="10" patternUnits="userSpaceOnUse">
+                    <path d="M10 0H0V10" stroke="#233140" stroke-width=".5" fill="none"/>
+                </pattern>
+                <linearGradient id="body-${id}" x2="0" y2="1">
+                    <stop stop-color="#455b70"/><stop offset="1" stop-color="#1b2b3c"/>
+                </linearGradient>
+            </defs>
+            <rect x="-100" y="-80" width="200" height="160" fill="url(#grid-${id})"/>
+            ${id === 'new' ? `
+                <g id="zone" pointer-events="none" stroke="var(--zone)">
+                    <rect x="-100" width="200" fill="var(--zone)" fill-opacity=".09" stroke-opacity=".48" stroke-width=".4"/>
+                    <path d="M-100 0H100" stroke-width=".55" stroke-dasharray="3 2"/>
+                    <path d="M-100 -2L-96 0L-100 2ZM100 -2L96 0L100 2Z" fill="var(--zone)" stroke="none"/>
+                </g>` : ''}
+            <g stroke="#4b6074" stroke-width=".4" fill="none">
+                <path d="M-100 0H100M0 -80V80" stroke-dasharray="1.4 1.4"/>
+                <path d="M-1.6 -76L0 -78L1.6 -76M96 -1.6L98 0L96 1.6"/>
+            </g>
+            <g fill="#8397ae" font-size="4.3" text-anchor="middle">
+                <text x="5.6" y="-73">+Y</text><text x="94" y="-4">+X</text>
+                <text y="-2.6" x="-80">−80</text><text y="-2.6" x="-40">−40</text>
+                <text y="-2.6" x="40">40</text><text y="-2.6" x="80">80</text>
+                <text x="5" y="-39">40</text><text x="6" y="41">−40</text>
+            </g>
+            <g transform="translate(0 ${ -preset.shoulderY })">
+                <path d="M-12 0Q-16 12 -9 14H9Q16 12 12 0Z" fill="#192637" stroke="#546980" stroke-width=".6"/>
+                <path d="M-9 10H9" stroke="#60738a" stroke-width=".8"/>
+                <path class="sweep" fill="currentColor" fill-opacity=".09" stroke="none"/>
+                <g class="torso">
+                    <path d="M0 -10V-66" stroke="currentColor" stroke-width=".8" stroke-dasharray="2 1.4"/>
+                    <path d="M0 -72L-2.7 -65L0 -66.3L2.7 -65Z" fill="currentColor"/>
+                    <path d="M-20 -5Q0 -13 20 -5L20 4Q0 14 -20 4Z" fill="url(#body-${id})" stroke="#71859d" stroke-width=".6"/>
+                    <path d="M-19 0H19" stroke="currentColor" stroke-width="1.3"/>
+                    <circle r="2.3" fill="currentColor" stroke="#152232" stroke-width=".8"/>
+                </g>
+                <path d="M-24 0H24" stroke="#96a9b9" stroke-width=".4" stroke-dasharray="1.6 1.6"/>
+            </g>
+            <g fill="#233344" stroke="#92a5ba" stroke-width=".7">
+                <ellipse cy="1" rx="8" ry="9.4"/>
+                <path d="M-9 -4V2M9 -4V2" stroke-width="1.6"/>
+                <rect x="-8.5" y="-8" width="17" height="7.5" rx="2.6" fill="#0c141f" stroke="#cedbe6"/>
+                <path d="M-4.5 -6H4.5" stroke="#a9c1d9"/>
+            </g>
+            <text text-anchor="middle" y="5" fill="#dae4ef" font-size="4" font-weight="600">HMD</text>
+            ${sides.map(side => `
+                <g class="hand ${side}" stroke-linecap="round" stroke-linejoin="round" fill="none">
+                    <path class="link" stroke="currentColor" stroke-dasharray="1.4 1.8" stroke-width=".75"/>
+                    <path class="bones" stroke="#09121c" stroke-width="6.8"/>
+                    <path class="bones" stroke="currentColor" stroke-width="5.3" stroke-opacity=".78"/>
+                    <path class="bones" stroke="currentColor" stroke-width=".55"/>
+                    <circle class="shoulder" r="3.8" fill="#25394b" stroke="currentColor" stroke-width="1.2"/>
+                    <circle class="elbow" r="3.1" fill="#142436" stroke="currentColor" stroke-width="1.3"/>
+                    <circle class="wrist" r="2.7" fill="currentColor" stroke="#0c1521" stroke-width=".6"/>
+                </g>`).join('')}
+            ${sides.map((side, i) => `
+                <g class="handle ${side}" data-side="${side}" fill="var(--hand)">
+                    <circle class="halo" r="7" fill-opacity=".18"/>
+                    <circle r="5.1" stroke="#0d1924" stroke-width=".7"/>
+                    <text y="1.8" text-anchor="middle" fill="#0b1824" font-size="5" font-weight="700">${hands[i]}</text>
+                </g>`).join('')}
+        </svg>`);
+    const board = section.querySelector('.board');
+    return {board, target: section.querySelector('strong'), current: section.querySelector('.current'),
+            angle: 0, yaw: 0};
+}
+const panels = [makePanel('new', 'Взвешенная модель', 'A'), makePanel('old', 'Текущий SpineIK', 'B')];
+
+function draw(panel) {
+    const {board, angle} = panel;
+    const rad = angle * Math.PI / 180;
+    const sin = Math.sin(rad), cos = Math.cos(rad);
+    const cy = -preset.shoulderY;
+    panel.current.textContent = degrees(angle);
+    board.querySelector('.torso').setAttribute('transform', `rotate(${-angle})`);
+    board.querySelector('.sweep').setAttribute('d',
+        `M0 0V-66A66 66 0 0 ${angle < 0 ? 1 : 0} ${-66 * sin} ${-66 * cos}Z`);
+    sides.forEach((side, i) => {
+        const sign = i === 0 ? -1 : 1;
+        const x = sign * preset.halfWidth * cos, y = cy - sign * preset.halfWidth * sin;
+        const tx = pose[side].x, ty = -pose[side].y;
+        const dx = tx - x, dy = ty - y;
+        const distance = Math.hypot(dx, dy);
+        const length = Math.min(distance, pose.reach);
+        // Project the outward bend onto the wrist normal. Near the shoulder the elbow
+        // folds down out of the XY plane instead of flipping as the wrist passes through.
+        const ux = distance ? dx / distance : 0, uy = distance ? dy / distance : 0;
+        const outward = sign * (-dy * cos - dx * sin) / Math.hypot(distance, 7);
+        const bend = outward * Math.sqrt(pose.reach ** 2 - length ** 2) / 2;
+        const wx = x + ux * length, wy = y + uy * length;
+        const ex = (x + wx) / 2 - uy * bend, ey = (y + wy) / 2 + ux * bend;
+        const arm = board.querySelector('.hand.' + side);
+        arm.querySelectorAll('.bones').forEach(path =>
+            path.setAttribute('d', `M${x} ${y}L${ex} ${ey}L${wx} ${wy}`));
+        arm.querySelector('.shoulder').setAttribute('transform', `translate(${x} ${y})`);
+        arm.querySelector('.elbow').setAttribute('transform', `translate(${ex} ${ey})`);
+        arm.querySelector('.wrist').setAttribute('transform', `translate(${wx} ${wy})`);
+        const beyond = distance > pose.reach + 1e-8;
+        arm.querySelector('.link').setAttribute('d', beyond ? `M${wx} ${wy}L${tx} ${ty}` : '');
+        const handle = board.querySelector('.handle.' + side);
+        handle.classList.toggle('beyond', beyond);
+        handle.setAttribute('transform', `translate(${tx} ${ty})`);
+    });
+}
+
+const rows = ['↑ Вперёд', '↓ Назад', '← Влево', '→ Вправо'].map(title => {
+    const row = $('tbody').insertRow();
+    row.innerHTML = `<td><span class="arrow">${title[0]}</span>${title.slice(2)}</td><td></td><td></td><td></td>`;
+    return row.cells;
+});
+
+function calculate() {
+    const a = weighted(pose.left, pose.right, pose);
+    const b = reference(pose.left, pose.right);
+    $('#zone').setAttribute('transform', `translate(0 ${-pose.shoulderY - pose.zoneCenter})`);
+    $('#zone rect').setAttribute('y', -pose.zoneWidth / 2);
+    $('#zone rect').setAttribute('height', pose.zoneWidth);
+    [a, b].forEach((result, i) => {
+        panels[i].yaw = result.yaw;
+        panels[i].target.textContent = degrees(result.yaw);
+    });
+    $('#neutral').textContent = number(a.neutral, false, 3);
+    rows.forEach((cells, i) => {
+        cells[1].textContent = number(a.delta[i], true, 3);
+        cells[2].textContent = number(a.weight[i], false, 3);
+        cells[3].textContent = degrees(a.contribution[i]);
+        cells[3].classList.toggle('active', Math.abs(a.contribution[i]) >= .005);
+    });
+    const winning = Math.abs(b.difference) > Math.abs(b.midpoint) ? 'difference' : 'midpoint';
+    for (const key of ['midpoint', 'difference']) {
+        const estimate = $('#' + key);
+        estimate.classList.toggle('active', winning === key);
+        estimate.querySelector('span').textContent = degrees(b[key]);
+        const bar = estimate.querySelector('i');
+        bar.style.left = 50 + Math.min(0, b[key]) / 90 * 100 + '%';
+        bar.style.width = Math.abs(b[key]) / 90 * 100 + '%';
+    }
+}
+for (const [i, side] of sides.entries()) {
+    const title = i ? 'Правая' : 'Левая';
+    $('#hands').insertAdjacentHTML('beforeend', `
+        <div class="target ${side}">
+            <button id="${side}" aria-label="${title} кисть">${hands[i]}</button>
+            ${['x','y'].map(axis => `
+                <label class="field">${axis.toUpperCase()}
+                    <input type="number" id="${side}-${axis}" required step="any"
+                           min="${-bounds[axis]}" max="${bounds[axis]}" value="${pose[side][axis]}"
+                           aria-label="${title} кисть, ${axis.toUpperCase()}, см">
+                </label>`).join('')}
+        </div>`);
+}
+
+function setting(key, label, unit, min, max, step = 1) {
+    const control = document.createElement('div');
+    control.className = 'setting';
+    const attrs = `min="${min}" max="${max}" step="${step}" value="${pose[key]}"`;
+    control.innerHTML = `<label for="${key}">${label}</label>
+        <div class="field"><input type="number" id="${key}" required ${attrs}>${unit}</div>
+        <input type="range" id="${key}-range" aria-label="${label}" ${attrs}>`;
+    if (key === 'speed') $('#smoothing').append(control);
+    else if (key === 'zoneCenter' || key === 'zoneWidth') $('#zoneSettings').append(control);
+    else $('#zoneSettings').before(control);
+    return key;
+}
+const settings = [
+    setting('forward', 'Вперёд', '°', 0, 90),
+    setting('backward', 'Назад', '°', 0, 90),
+    setting('inward', 'К центру', '°', 0, 90),
+    setting('reach', 'Длина руки', 'см', 1, 100, .1),
+    setting('zoneCenter', 'Центр по Y от плеч', 'см', -57, 57, .25),
+    setting('zoneWidth', 'Ширина зоны', 'см', .25, 114, .25),
+    setting('speed', 'Скорость', 'с⁻¹', .1, 30, .1),
+];
+
+let frame = 0, lastTime = 0;
+function animate(time) {
+    frame = 0;
+    const alpha = Math.min(1, Math.max(0, time - lastTime) * pose.speed / 1000);
+    lastTime = time;
+    for (const panel of panels) {
+        panel.angle += (panel.yaw - panel.angle) * alpha;
+        if (Math.abs(panel.yaw - panel.angle) < .001) panel.angle = panel.yaw;
+        draw(panel);
+    }
+    if (panels.some(panel => panel.angle !== panel.yaw)) frame = requestAnimationFrame(animate);
+}
+
+function update(snap = false) {
+    calculate();
+    if (snap || !pose.smooth) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        for (const panel of panels) panel.angle = panel.yaw;
+    } else if (!frame) {
+        lastTime = performance.now();
+        frame = requestAnimationFrame(animate);
+    }
+    for (const panel of panels) draw(panel);
+}
+
+const fields = [...document.querySelectorAll('input[type=number]')];
+const smooth = $('#smooth');
+function commitField(input) {
+    const [key, axis] = input.id.split('-');
+    if (axis) pose[key][axis] = input.valueAsNumber;
+    else {
+        pose[key] = input.valueAsNumber;
+        const slider = $('#' + key + '-range');
+        slider.value = input.value;
+        const fraction = (slider.valueAsNumber - slider.min) / (slider.max - slider.min);
+        slider.style.setProperty('--progress', 100 * fraction + '%');
+    }
+}
+function fieldValue(input) {
+    const [key, axis] = input.id.split('-');
+    return axis ? pose[key][axis] : pose[key];
+}
+function setSmoothing(enabled) {
+    pose.smooth = smooth.checked = enabled;
+    $('#speed').disabled = $('#speed-range').disabled = !enabled;
+}
+
+// Only plain input numbers go in the fragment. Keep a single history entry.
+function save() {
+    const values = new URLSearchParams();
+    for (const input of fields) values.set(input.id, fieldValue(input));
+    values.set('smooth', Number(pose.smooth));
+    history.replaceState(null, '', '#' + values);
+}
+function restore() {
+    const values = new URLSearchParams(location.hash.slice(1));
+    // Older links omit both zone controls. A partial pair is still invalid.
+    if (!values.has('zoneCenter') && !values.has('zoneWidth')) {
+        values.set('zoneCenter', preset.zoneCenter);
+        values.set('zoneWidth', preset.zoneWidth);
+    }
+    let valid = values.size === fields.length + 1 && ['0', '1'].includes(values.get('smooth'));
+    for (const input of fields) {
+        input.value = values.get(input.id) ?? '';
+        valid &&= input.validity.valid;
+    }
+    for (const input of fields) {
+        if (!valid) input.value = fieldValue(input);
+        commitField(input);
+    }
+    setSmoothing(valid ? values.get('smooth') === '1' : preset.smooth);
+    if (!valid && location.hash) history.replaceState(null, '', location.pathname);
+}
+
+for (const input of fields) {
+    input.addEventListener('input', () => {
+        if (input.validity.valid) {
+            commitField(input);
+            update();
+            save();
+        }
+    });
+    input.addEventListener('blur', () => {
+        input.value = fieldValue(input);
+    });
+    input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') input.blur();
+    });
+}
+for (const key of settings) {
+    const slider = $('#' + key + '-range');
+    slider.oninput = () => {
+        const input = $('#' + key);
+        input.value = slider.value;
+        commitField(input);
+        update();
+    };
+    slider.onchange = save;
+}
+smooth.onchange = () => {
+    setSmoothing(smooth.checked);
+    update();
+    save();
+};
+
+let drag;
+function select(side) {
+    for (const key of sides) $('#' + key).setAttribute('aria-pressed', key === side);
+    for (const {board} of panels) board.append(board.querySelector('.handle.' + side));
+}
+for (const side of sides) $('#' + side).onclick = () => select(side);
+
+function locationInBoard(board, event) {
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(board.getScreenCTM().inverse());
+    return {x: point.x, y: -point.y};
+}
+function move(event) {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    const point = locationInBoard(drag.board, event);
+    for (const axis of ['x', 'y']) {
+        const value = clamp(point[axis] - drag.offset[axis], bounds[axis]);
+        pose[drag.side][axis] = Number(value.toFixed(2));
+        $('#' + drag.side + '-' + axis).value = pose[drag.side][axis];
+    }
+    update();
+}
+function release(event) {
+    if (!drag || (event?.pointerId != null && drag.pointer !== event.pointerId)) return;
+    const {board, pointer} = drag;
+    drag = null;
+    board.classList.remove('dragging');
+    board.querySelector('.held').classList.remove('held');
+    if (board.hasPointerCapture(pointer)) board.releasePointerCapture(pointer);
+    save();
+}
+for (const {board} of panels) {
+    board.onpointerdown = event => {
+        const handle = event.target.closest('.handle');
+        if (!handle || event.button !== 0 || drag) return;
+        const side = handle.dataset.side;
+        select(side);
+        const point = locationInBoard(board, event);
+        drag = {board, side, pointer: event.pointerId,
+                offset: {x: point.x - pose[side].x, y: point.y - pose[side].y}};
+        board.setPointerCapture(event.pointerId);
+        board.classList.add('dragging');
+        handle.classList.add('held');
+    };
+    board.onpointermove = move;
+    board.onpointerup = event => {
+        move(event);
+        release(event);
+    };
+    board.onpointercancel = board.onlostpointercapture = release;
+}
+window.addEventListener('blur', release);
+$('#reset').onclick = () => {
+    release();
+    Object.assign(pose, structuredClone(preset));
+    history.replaceState(null, '', location.pathname);
+    restore();
+    select('left');
+    update(true);
+};
+
+restore();
+select('left');
+update(true);
+</script>
+</body>
+</html>

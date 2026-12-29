@@ -9,10 +9,21 @@
 #include "Tests/ScopedPIESettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "Tests/InventoryTestTypes.h"
-#include "UObject/UnrealType.h"
 
 namespace
 {
+const FName InventoryPIEReachSocket(TEXT("SlotSpineLeft"));
+const FName InventoryPIEStorageSocket(TEXT("pelvis"));
+
+void ConfigureInventoryPIEPawn(AActor* Actor)
+{
+	if (AInventoryTestPawn* Pawn = Cast<AInventoryTestPawn>(Actor))
+	{
+		Pawn->Inventory->InteractionSocketName = InventoryPIEReachSocket;
+		Pawn->Inventory->SetInteractionRange(16.f);
+	}
+}
+
 struct FInventoryPIEState
 {
 	TOptional<FScopedPIESettings> PlaySettings;
@@ -27,7 +38,24 @@ struct FInventoryPIEState
 class FCheckInventoryPIE : public IAutomationLatentCommand
 {
 public:
-	FCheckInventoryPIE(FAutomationTestBase* InTest, TSharedRef<FInventoryPIEState> InState) : Test(InTest), State(InState) {}
+	FCheckInventoryPIE(FAutomationTestBase* InTest, TSharedRef<FInventoryPIEState> InState) : Test(InTest), State(InState)
+	{
+		// Configure each replica before its first attachment, including the late joiner's copy.
+		if (!State->bUseStick)
+		{
+			WorldInit = FWorldDelegates::OnPostWorldInitialization.AddLambda([](UWorld* World, UWorld::InitializationValues)
+			{
+				if (World->WorldType == EWorldType::PIE)
+					World->AddOnActorPreSpawnInitialization(FOnActorSpawned::FDelegate::CreateStatic(ConfigureInventoryPIEPawn));
+			});
+		}
+	}
+
+	virtual ~FCheckInventoryPIE() override
+	{
+		FWorldDelegates::OnPostWorldInitialization.Remove(WorldInit);
+	}
+
 	virtual bool Update() override
 	{
 		if (FPlatformTime::Seconds() > State->Deadline)
@@ -87,10 +115,11 @@ public:
 			return false;
 		if (State->Stage == 1)
 		{
+			if (!CheckReach(*ClientPawn) || !CheckReach(*ServerPawn))
+				return true;
 			// MainPoint configuration is authored locally, rather than replicated.
-			FBoolProperty* MainFlag = FindFProperty<FBoolProperty>(UInteractionPoint::StaticClass(), TEXT("bIsMainPoint"));
-			MainFlag->SetPropertyValue_InContainer(ClientGrip, true);
-			MainFlag->SetPropertyValue_InContainer(ServerGrip, true);
+			ClientGrip->SetMainPoint(true);
+			ServerGrip->SetMainPoint(true);
 			ClientPawn->Hand->RequestInteraction(ClientGrip);
 			State->Stage = 2;
 		}
@@ -98,9 +127,8 @@ public:
 		{
 			if (!ClientGrip->GetAttachmentState().IsWeld || !ServerGrip->GetAttachmentState().IsWeld)
 				return false;
-			ClientPawn->Hand->SetWorldLocation(ClientPawn->Inventory->GetPointLocation());
-			ClientPawn->Manager->RefreshNearbyInteractionPoints();
-			ClientPawn->Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+			if (!Test->TestTrue(TEXT("Network deposit selects the empty slot"), SelectInventory(*ClientPawn)))
+				return true;
 			ClientPawn->Hand->Release();
 			State->Stage = 3;
 		}
@@ -112,10 +140,8 @@ public:
 				ClientOuter->GetAttachmentState().bIsInstant && ServerOuter->GetAttachmentState().bIsInstant);
 			Test->TestTrue(TEXT("Owner and server use real inventory attachments"),
 				ClientPawn->Inventory->IsWeldedTo(ClientOuter) && ServerPawn->Inventory->IsWeldedTo(ServerOuter));
-			Test->TestTrue(TEXT("Owner and server align the actual Outer frame"),
-				ClientOuter->GetPointLocation().Equals(ClientPawn->Inventory->GetPointLocation(), 0.01)
-				&& ClientOuter->GetPointTransform().GetRotation().Equals(ClientPawn->Inventory->GetPointTransform().GetRotation(), 0.001)
-				&& ServerOuter->GetPointLocation().Equals(ServerPawn->Inventory->GetPointLocation(), 0.01));
+			Test->TestTrue(TEXT("Owner aligns Outer to storage"), IsStoredAtSocket(*ClientPawn, *ClientOuter));
+			Test->TestTrue(TEXT("Server aligns Outer to storage"), IsStoredAtSocket(*ServerPawn, *ServerOuter));
 			Test->TestFalse(TEXT("Stored item physics is disabled on the owner"), CastChecked<UPrimitiveComponent>(ClientItem->GetRootComponent())->IsSimulatingPhysics());
 			Test->TestFalse(TEXT("Stored item physics is disabled on the server"), CastChecked<UPrimitiveComponent>(State->ServerItem->GetRootComponent())->IsSimulatingPhysics());
 			Test->TestNull(TEXT("Transfer RPC frees the owning hand"), ClientPawn->Hand->GetRequestedInteractionPoint());
@@ -140,16 +166,15 @@ public:
 			UItemSlot* Slot = LateOuter ? LateOuter->GetAttachmentState().MasterPoint.Get() : nullptr;
 			if (!Slot || !Slot->IsWeldedTo(LateOuter))
 				return false;
+			const AInventoryTestPawn* LatePawn = Cast<AInventoryTestPawn>(Slot->GetOwner());
+			if (!Test->TestNotNull(TEXT("Late join resolves the inventory pawn"), LatePawn) || !CheckReach(*LatePawn))
+				return true;
 			Test->TestFalse(TEXT("Late join rebuilds stored item without simulation"), CastChecked<UPrimitiveComponent>(LateItem->GetRootComponent())->IsSimulatingPhysics());
-			Test->TestTrue(TEXT("Late join preserves socket and Outer offset"),
-				LateItem->GetRootComponent()->GetAttachSocketName() == TEXT("pelvis")
-				&& LateOuter->GetPointLocation().Equals(Slot->GetPointLocation(), 0.01)
-				&& LateOuter->GetPointTransform().GetRotation().Equals(Slot->GetPointTransform().GetRotation(), 0.001));
-			ClientPawn->Hand->SetWorldLocation(ClientPawn->Inventory->GetPointLocation());
-			ClientPawn->Manager->RefreshNearbyInteractionPoints();
-			ClientPawn->Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
-			Test->TestTrue(TEXT("Network extraction selects the occupied slot"),
-				ClientPawn->Hand->GetCachedInteractionResult().Point.GetObject() == ClientPawn->Inventory);
+			Test->TestTrue(TEXT("Late join aligns Outer to storage"), IsStoredAtSocket(*LatePawn, *LateOuter));
+			Test->TestTrue(TEXT("The stored MainPoint is the original grip on both peers"),
+				ClientPawn->Inventory->GetStoredMainPoint() == ClientGrip && ServerPawn->Inventory->GetStoredMainPoint() == ServerGrip);
+			if (!Test->TestTrue(TEXT("Network extraction selects the occupied slot"), SelectInventory(*ClientPawn)))
+				return true;
 			ClientPawn->Hand->Grab();
 			State->Stage = 5;
 		}
@@ -159,7 +184,8 @@ public:
 				return false;
 			Test->TestNull(TEXT("Network extraction clears inventory"), ClientPawn->Inventory->GetRequestedInteractionPoint());
 			Test->TestNull(TEXT("Network extraction removes engine Attachment"), ClientItem->GetRootComponent()->GetAttachParent());
-			Test->TestTrue(TEXT("Network extraction restores a real hand weld"), ClientPawn->Hand->IsWeldedTo(ClientGrip));
+			Test->TestTrue(TEXT("Network extraction restores the MainPoint hand weld on both peers"),
+				ClientPawn->Hand->IsWeldedTo(ClientGrip) && ServerPawn->Hand->IsWeldedTo(ServerGrip));
 			Test->TestTrue(TEXT("Network extraction requests instant MainPoint attachment"),
 				ClientGrip->GetAttachmentState().bIsInstant && ServerGrip->GetAttachmentState().bIsInstant);
 			if (auto* ActionItem = Cast<AInventoryTestItem>(ClientItem))
@@ -205,6 +231,40 @@ public:
 		return false;
 	}
 private:
+	bool CheckReach(const AInventoryTestPawn& Pawn) const
+	{
+		if (!Test->TestTrue(TEXT("Storage socket exists"), Pawn.Mesh->DoesSocketExist(InventoryPIEStorageSocket)))
+			return false;
+		const FVector Storage = Pawn.Mesh->GetSocketLocation(InventoryPIEStorageSocket);
+		if (State->bUseStick)
+			return Test->TestTrue(TEXT("Unconfigured inventory reaches the storage socket"),
+				Pawn.Inventory->InteractionSocketName.IsNone() && Pawn.Inventory->GetPointLocation().Equals(Storage, 0.01));
+		if (!Test->TestTrue(TEXT("Reach socket exists"), Pawn.Mesh->DoesSocketExist(InventoryPIEReachSocket)))
+			return false;
+		const FVector Reach = Pawn.Mesh->GetSocketLocation(InventoryPIEReachSocket);
+		return Test->TestTrue(TEXT("Reach is outside storage range on this replica"),
+			Pawn.Inventory->GetPointLocation().Equals(Reach, 0.01)
+			&& FVector::Dist(Reach, Storage) > Pawn.Inventory->GetInteractionRange());
+	}
+
+	bool SelectInventory(AInventoryTestPawn& Pawn) const
+	{
+		const FName Target = State->bUseStick ? InventoryPIEStorageSocket : InventoryPIEReachSocket;
+		Pawn.Hand->SetWorldLocation(Pawn.Mesh->GetSocketLocation(Target));
+		Pawn.Manager->RefreshNearbyInteractionPoints();
+		Pawn.Hand->TickComponent(0.f, LEVELTICK_All, nullptr);
+		return Pawn.Hand->GetCachedInteractionResult().Point.GetObject() == Pawn.Inventory;
+	}
+
+	static bool IsStoredAtSocket(const AInventoryTestPawn& Pawn, const UInteractionPoint& Outer)
+	{
+		const FTransform Storage = Pawn.Mesh->GetSocketTransform(InventoryPIEStorageSocket);
+		return Outer.GetOwner()->GetRootComponent()->GetAttachSocketName() == InventoryPIEStorageSocket
+			&& Outer.GetPointLocation().Equals(Storage.GetLocation(), 0.01)
+			&& Outer.GetPointTransform().GetRotation().Equals(Storage.GetRotation(), 0.001);
+	}
+
+	FDelegateHandle WorldInit;
 	FAutomationTestBase* Test;
 	TSharedRef<FInventoryPIEState> State;
 };

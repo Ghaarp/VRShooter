@@ -620,11 +620,11 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 				if (LeftLift == 0. && RightLift == 0.)
 					TestTrue(TEXT("Double support preserves both sole targets"), FMath::IsNearlyZero(IK->GetLastSweep(true).RequestedZ, 0.02)
 						&& FMath::IsNearlyEqual(Sample.RequestedZ, 30., 0.02));
-				// The stationary step heights are filtered independently before weighting.
-				Previous = Movement->Velocity.IsNearlyZero() ? Previous * (1. - Speed / Rate) : Target;
-				TestTrue(FString::Printf(TEXT("%d Hz, rate %.1f, target %.2f cm, expected %.3f, got %.3f"),
-					Rate, Speed, Target, Previous, IK->GetLastBodySupportZ()),
-					FMath::IsNearlyEqual(IK->GetLastBodySupportZ(), Previous, 0.02));
+				Previous = FMath::Lerp(Previous, Sample.TargetWorldZ, Speed / Rate);
+				const double Applied = Result.RootTransform.GetLocation().Z;
+				TestTrue(FString::Printf(TEXT("%d Hz, rate %.1f, bounded target %.2f cm, expected %.3f, got %.3f"),
+					Rate, Speed, Sample.TargetWorldZ, Previous, Applied),
+					FMath::IsNearlyEqual(Applied, Previous, 0.02));
 			};
 			const auto Start = [&]
 			{
@@ -667,11 +667,12 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 			&& Lower.LimitedZ > Lower.SmoothedZ
 			&& Weighted.PelvisTravel.IsSet()
 			&& Weighted.PelvisTravel->Constrain(8.) == 0.);
-		const double OldRequest = Lower.PelvisRequest;
-		Check(0., 0., -1., 0.);
+		const auto Returning = Check(0., 0., -1., 0.);
 		TestTrue(TEXT("The returning sole starts from the filtered control while the constraint fades"),
 			FMath::IsNearlyZero(Lower.SmoothedZ, 0.01)
-			&& FMath::IsNearlyEqual(Lower.PelvisRequest, OldRequest * (1. - Lower.BodyAlpha), 0.01));
+			&& FMath::IsNearlyZero(Lower.PelvisRequest, 0.01)
+			&& FMath::IsNearlyEqual(Lower.PelvisAdjust, Desired * (1. - BodyStep), 0.01)
+			&& FMath::IsNearlyEqual(Returning.RootTransform.GetLocation().Z, (Proposal + Desired) * (1. - BodyStep), 0.02));
 		Params.bResetLegInterpolation = true;
 		Check(0., 0., -1., 0.);
 		Params.PreviousSoleZ[1] = 31.;
@@ -684,7 +685,7 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 			Sample.bReleased && !Sample.SupportAnkle.IsSet()
 			&& FMath::IsNearlyEqual(Sample.RequestedZ, 31., 0.01)
 			&& FMath::IsNearlyEqual(Sample.SmoothedZ, ReleasedZ, 0.01)
-			&& FMath::IsNearlyEqual(Swing.RootTransform.GetLocation().Z, SwingProposal + BodyStep * SwingCorrection, 0.02));
+			&& FMath::IsNearlyEqual(Swing.RootTransform.GetLocation().Z, BodyStep * (SwingProposal + SwingCorrection), 0.02));
 
 		Params.bResetLegInterpolation = true;
 		for (int32 Frame = 0; Frame < Rate / 2; ++Frame)
@@ -702,7 +703,7 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 			Lower.SupportAnkle.IsSet() && FMath::IsNearlyZero(Lower.RequestedZ, 0.01)
 			&& FMath::IsNearlyEqual(Lower.SupportAnkle->Z, 8. + ReturningZ, 0.01)
 			&& FMath::IsNearlyEqual(Lower.PelvisRequest, Correction, 0.01)
-			&& FMath::IsNearlyEqual(Landing.RootTransform.GetLocation().Z, 22.5 + BodyStep * Correction, 0.02));
+			&& FMath::IsNearlyEqual(Landing.RootTransform.GetLocation().Z, BodyStep * (22.5 + Correction), 0.02));
 		Check(0., 0., -1., 0.);
 		TestTrue(TEXT("Reach limiting does not feed back into the next control"), Lower.SweepCount == 1
 			&& Sample.SweepCount == 1
@@ -778,10 +779,10 @@ bool FDesktopGaitSupportTest::RunTest(const FString& Parameters)
 		double Previous = 0.;
 		for (int32 Frame = 0; Frame < Rate / 5; ++Frame)
 		{
-			Check(0., 0., 1., 25.);
-			const double Height = IK->GetLastBodySupportZ();
-			TestTrue(TEXT("Body advances from its previous world height"),
-				FMath::IsNearlyEqual(Height, Previous + (25. - Previous) * 20. / Rate, 0.02));
+			const double Height = Check(0., 0., 1., 25.).RootTransform.GetLocation().Z;
+			const double Target = FMath::Min(25., Sample.SmoothedZ + 84. * IK->MaximumLegIKReachPercent / 100. - 72.);
+			TestTrue(TEXT("Body advances from its previous world height toward the reachable height"),
+				FMath::IsNearlyEqual(Height, FMath::Lerp(Previous, Target, 20. / Rate), 0.02));
 			TestTrue(TEXT("World support rises monotonically"), Height >= Previous && Height <= 25.1);
 			Previous = Height;
 		}
@@ -1004,12 +1005,15 @@ bool FLegTraceTransitionsTest::RunTest(const FString& Parameters)
 	Params.MeshTransform.SetLocation(Base);
 	Params.bHasMovementPhase = true;
 	for (int32 Rate : {60, 90})
+	for (float Speed : {13.f, 17.f})
 	for (bool bLeft : {true, false})
 	{
 		TGuardValue<float> TimeStep(Scene.World->DeltaTimeSeconds, 1.f / Rate);
+		TGuardValue<float> BodyRate(IK->PelvisInterpolationSpeed, Speed);
+		TGuardValue<float> FootRate(IK->FeetInterpolationSpeed, Speed == 13.f ? 15.f : 20.f);
 		const double Alpha = IK->PelvisInterpolationSpeed / Rate;
 		const double FootAlpha = IK->FeetInterpolationSpeed / Rate;
-		const FString Label = FString::Printf(TEXT("%s at %d Hz"), bLeft ? TEXT("Left") : TEXT("Right"), Rate);
+		const FString Label = FString::Printf(TEXT("%s at %d Hz, rate %.0f"), bLeft ? TEXT("Left") : TEXT("Right"), Rate, Speed);
 		Params.BodyBalance = bLeft ? -1.f : 1.f;
 		Place(Params.LeftFoot, bLeft ? 50. : -50.);
 		Place(Params.RightFoot, bLeft ? -50. : 50.);
@@ -1027,13 +1031,16 @@ bool FLegTraceTransitionsTest::RunTest(const FString& Parameters)
 			const double Sole = Upper.SmoothedZ;
 			const auto Result = IK->CalculateLegsIK(Params);
 			Root = Result.RootTransform.GetLocation().Z;
+			const bool bMoving = Params.bHasMovementPhase && !Scene.Movement->Velocity.IsZero();
 			TestTrue(FString::Printf(TEXT("%s %s root %.4f, expected %.4f"), *Label, Event, Root, Expected),
 				FMath::IsNearlyEqual(Root, Expected, 0.02)
+				&& FMath::IsNearlyEqual(Upper.TargetWorldZ, Target, 0.02)
+				&& FMath::IsNearlyEqual(Upper.PelvisOffset, Root, 0.02)
 				&& Upper.Clearance.IsSet() == (Hit != nullptr)
 				&& Upper.Hit.GetComponent() == Hit
 				&& Lower.Hit.GetComponent() == Low
 				&& Result.bTerrainSuspended == bSuspended
-				&& Upper.bMovingSolve == (Params.bHasMovementPhase && Hit && !bSuspended)
+				&& Upper.bMovingSolve == (bMoving && Hit && !bSuspended)
 				&& FMath::IsNearlyEqual(Upper.SmoothedZ, FMath::Lerp(Sole, Upper.RequestedZ, FootAlpha), 0.02));
 		};
 		Step->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
@@ -1046,6 +1053,18 @@ bool FLegTraceTransitionsTest::RunTest(const FString& Parameters)
 		for (int32 Frame = 0; Frame < Rate; ++Frame)
 			Root = IK->CalculateLegsIK(Params).RootTransform.GetLocation().Z;
 		TestTrue(Label + TEXT(" settled on step"), FMath::IsNearlyEqual(Root, 10., 0.02));
+		// No change in sweep availability. Only the movement solver changes.
+		Scene.Movement->Velocity = FVector::ZeroVector;
+		Check(TEXT("stop on two hits"), Step, 0.);
+		Scene.Movement->Velocity = FVector(-150., 0., 0.);
+		Check(TEXT("reverse after one stopped frame"), Step, 10.);
+		Params.bHasMovementPhase = false;
+		Check(TEXT("lose phase"), Step, 0.);
+		for (int32 Frame = 0; Frame < Rate; ++Frame)
+			Root = IK->CalculateLegsIK(Params).RootTransform.GetLocation().Z;
+		TestTrue(Label + TEXT(" settled at rest"), FMath::IsNearlyZero(Root, 0.02));
+		Params.bHasMovementPhase = true;
+		Check(TEXT("start on two hits"), Step, 10.);
 		Step->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Check(TEXT("lose 10 cm"), nullptr, 0.);
 		Step->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
@@ -1063,6 +1082,20 @@ bool FLegTraceTransitionsTest::RunTest(const FString& Parameters)
 			&& FMath::IsNearlyEqual(Air.RootTransform.GetLocation().Z, Takeoff * (1. - Alpha), 0.02));
 		Scene.Movement->SetMovementMode(MOVE_Walking);
 		Scene.Movement->Velocity = FVector(150., 0., 0.);
+		Root = Air.RootTransform.GetLocation().Z;
+		Check(TEXT("landing continues airborne release"), Step, 10.);
+
+		const double Terrain = FMath::Lerp(Root, 10., Alpha);
+		Params.Stride = 1.f;
+		Check(TEXT("apply stride in target"), Step, 10. - 2. * Scene.Player->GetScaleRatio());
+		Params.Stride = 0.f;
+		Scene.Movement->SetMovementMode(MOVE_Falling);
+		Root = IK->CalculateLegsIK(Params).RootTransform.GetLocation().Z;
+		TestTrue(Label + TEXT("takeoff releases terrain without an unapplied stride offset"),
+			FMath::IsNearlyEqual(Root, Terrain * (1. - Alpha), 0.02));
+		Scene.Movement->SetMovementMode(MOVE_Walking);
+		Scene.Movement->Velocity = FVector(150., 0., 0.);
+		Check(TEXT("land without stride"), Step, 10.);
 
 		Step->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		IK->ResetLegInterpolation();
@@ -1084,27 +1117,39 @@ bool FLegTraceTransitionsTest::RunTest(const FString& Parameters)
 	}
 
 	// The shifted load puts the root at 10 cm while the eye reference starts at 5 cm.
-	const FBodyViewSplit Moving{5., 0.};
-	const FBodyViewSplit Standing{15., 11.16};
+	const FPelvisTravel Moving{0., 0., 1.};
+	const FPelvisTravel Limit{-72., 11.16, 1.};
+	const FPelvisTravel Wider{-72., 21.16, 1.};
 	for (int32 Rate : {60, 90})
 	{
-		double Weight = 1.;
+		const double Alpha = IK->PelvisInterpolationSpeed / Rate;
+		const double Weight = 1. - Alpha;
+		const double Stopped = FBodyViewSplit{6., 0.}.Resolve(6., Weight, Limit, 0.);
+		const FBodyViewSplit Restart{6., Stopped};
+		TestTrue(TEXT("A single stopped frame moves only the new share, with no inherited split after a reset"),
+			FMath::IsNearlyEqual(Stopped, 6. * Alpha, 0.001)
+			&& FMath::IsNearlyEqual(Restart.Resolve(6., Weight, Moving, 0.), Weight * Stopped, 0.001)
+			&& FMath::IsNearlyEqual(Restart.Resolve(8., Weight, {}, 0.), 8. - Weight * (6. - Stopped), 0.001)
+			&& FMath::IsNearlyEqual(Restart.Resolve(15., 0., Limit, 0.), 11.16, 0.001));
+
+		FBodyViewSplit Split{5., 0.};
+		FBodyViewSplit Standing{15., 11.16};
+		FBodyViewSplit High{15., 15.};
+		double Remaining = 1.;
 		double MaxError = 0.;
 		for (int32 Frame = 0; Frame < Rate; ++Frame)
 		{
-			Weight *= 1. - IK->PelvisInterpolationSpeed / Rate;
-			const double Progress = 1. - Weight;
-			const FPelvisTravel Limit{-72. * Progress, 11.16 * Progress, 1.};
-			const double RootZ = 10. * Weight;
-			const double Delta = 10. + 5. * Weight - RootZ;
-			const double Travel = Moving.Resolve(Delta, Weight, Limit, 0.);
-			MaxError = FMath::Max(MaxError, FMath::Abs(RootZ + Travel - 10.));
+			Remaining *= Weight;
+			const double RootZ = 10. * Remaining;
+			const double Delta = 10. + 5. * Remaining - RootZ;
+			Split = {Delta, Split.Resolve(Delta, Weight, Limit, 0.)};
+			MaxError = FMath::Max(MaxError, FMath::Abs(RootZ + Split.PelvisZ - 10.));
 
 			// Losing the low support widens travel, regaining it restores the binding upper limit.
-			const FBodyViewSplit High{15., 15.};
-			const FPelvisTravel Wider{-72. * Progress, 21.16 * Progress, 1.};
-			MaxError = FMath::Max(MaxError, FMath::Abs(Standing.Resolve(15., Weight, Wider, 0.) - FMath::Lerp(15., 11.16, Weight)));
-			MaxError = FMath::Max(MaxError, FMath::Abs(High.Resolve(15., Weight, Limit, 0.) - FMath::Lerp(11.16, 15., Weight)));
+			Standing.PelvisZ = Standing.Resolve(15., Weight, Wider, 0.);
+			High.PelvisZ = High.Resolve(15., Weight, Limit, 0.);
+			MaxError = FMath::Max(MaxError, FMath::Abs(Standing.PelvisZ - FMath::Lerp(15., 11.16, Remaining)));
+			MaxError = FMath::Max(MaxError, FMath::Abs(High.PelvisZ - FMath::Lerp(11.16, 15., Remaining)));
 		}
 		TestTrue(FString::Printf(TEXT("VR height split at %d Hz, peak error %.5f cm"), Rate, MaxError), MaxError <= 0.02);
 	}
@@ -3113,6 +3158,187 @@ bool FPalmBodyTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGaitMixtureTest, "VRShooter.Player.Locomotion.GaitMixture",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGaitMixtureTest::RunTest(const FString& Parameters)
+{
+	using namespace LocomotionGait;
+	FRequest Request{225., 13. / 14., .5, .5, 1.};
+	const FTravel Forward{170., 280., 0.};
+	const FTravel Backward{170., 350. * 20. / 30., 0.};
+	const FTravel Half{85., 140., 85.};
+	constexpr double Period = 34. / 30.;
+	for (auto Blend : {Forward, Backward, Half, FTravel{0., 0., 170.}})
+		for (double Y : {0., .2, .5, .9, 1.})
+			for (double Value : {0., .1, 1. - Y, .8, 1.})
+				TestEqual(TEXT("Invert both triangles"), Blend.StrideFor(Blend.Distance(Value, Y), Y), Value, 1.e-6);
+	TestEqual(TEXT("Forward cycle"), Forward.Distance(Request.TargetX, .5), 205., .001);
+	TestEqual(TEXT("Backward cycle"), Backward.Distance(Request.TargetX, .5), 185., .001);
+	const auto Mixed = Request.Solve(Half, Period, 3.f);
+	TestEqual(TEXT("Half crouch cycle"), Mixed.Achieved, 181.43, .01);
+	TestEqual(TEXT("Half crouch steps/min"), Mixed.PlayRate * 120. / Period, 148.82, .01);
+	Request.Ceiling = .58666667;
+	TestEqual(TEXT("Achievable distance at 30 degrees"), Request.Solve(Forward, Period, 3.f).Achieved, 109.27, .01);
+	for (const auto& Travel : {Forward, Backward, Half})
+	for (double Target : {.50, Request.Ceiling, .90})
+	{
+		Request.TargetX = Target;
+		const auto Result = Request.Solve(Travel, Period, 3.f);
+		TestEqual(TEXT("Limit the target"), Result.Target, FMath::Min(Target, Request.Ceiling), 1.e-5);
+		TestEqual(TEXT("No smoothing"), double(Result.Stride), Result.Target, 1.e-5);
+	}
+	Request = {350., 1., 1., .5, 1.};
+	const auto Full = Request.Solve(Forward, Period, 3.f);
+	TestEqual(TEXT("Saturate level"), Full.Stride, 1.f);
+	TestEqual(TEXT("Recompute rate on saturation"), double(Full.PlayRate), 350. * Period / 225., .0001);
+	constexpr double Steep = .47555556;
+	Request = {450., 1., 1., 1., Steep};
+	const auto Sprint = Request.Solve(Forward, Period, 3.f);
+	TestEqual(TEXT("40 degree sprint request"), Sprint.RequestedRate, 3.83, .01);
+	TestEqual(TEXT("Sustained sprint cap"), Sprint.PlayRate, 3.f);
+	TestEqual(TEXT("Playback cannot lengthen a step"), double(Sprint.Stride), Steep, .00001);
+
+	Request = {150., 1., 0., 0., 1.};
+	const float NaN = std::numeric_limits<float>::quiet_NaN();
+	for (float Limit : {.8f, 1.f, 1.5f, 3.f})
+		TestEqual(TEXT("Editable playback bound"), Request.Solve(Forward, Period, Limit).PlayRate, FMath::Min(1.f, Limit));
+	for (float Invalid : {0.f, -1.f, NaN, std::numeric_limits<float>::infinity()})
+	{
+		const auto BadRate = Request.Solve(Forward, Period, Invalid);
+		TestTrue(TEXT("Only playback stops on an invalid cap"), BadRate.Stride == 1.f && BadRate.PlayRate == 0.f);
+		TestEqual(TEXT("Invalid half-life bypasses smoothing"), HalfLifeAlpha(.01f, Invalid), 1.f);
+		TestEqual(TEXT("Invalid delta freezes smoothing"), HalfLifeAlpha(Invalid, .06f), 0.f);
+		const auto BadPeriod = Request.Solve(Forward, Invalid, 3.f);
+		TestTrue(TEXT("Unusable clock"), BadPeriod.Stride == 0.f && BadPeriod.PlayRate == 0.f);
+	}
+	for (const auto& Invalid : {FTravel{}, FTravel{NaN, 280., 0.}, FTravel{170., 0., 0.}})
+	{
+		const auto Missing = Request.Solve(Invalid, Period, 3.f);
+		TestTrue(TEXT("Invalid cycle data"), Missing.Stride == 0.f && Missing.PlayRate == 0.f);
+	}
+	Request.Speed = NaN;
+	TestEqual(TEXT("Invalid speed clears stride"), Request.Solve(Forward, Period, 3.f).Stride, 0.f);
+	Request.Speed = 150.;
+	for (int32 Hz : {60, 90})
+	{
+		Request.Alpha = HalfLifeAlpha(1.f / Hz, .06f);
+		const auto First = Request.Solve(Forward, Period, 3.f);
+		TestEqual(TEXT("First step"), First.Stride, Hz == 60 ? .17514f : .12046f, .0001f);
+		TestEqual(TEXT("First request"), First.RequestedRate, Hz == 60 ? 5.71 : 8.30, .01);
+		TestEqual(TEXT("First step cap"), First.PlayRate, 3.f);
+	}
+	Request.Alpha = HalfLifeAlpha(.06f, .06f);
+	TestEqual(TEXT("First half-life"), Request.Solve(Forward, Period, 3.f).Stride, .5f);
+	Request.PreviousX = 1.f;
+	Request.Ceiling = Steep;
+	TestEqual(TEXT("Entering grade"), Request.Solve(Forward, Period, 3.f).Stride, .73778f, .0001f);
+	Request.Alpha = HalfLifeAlpha(1.f / 90.f, .06f);
+	TestEqual(TEXT("First frame of grade"), Request.Solve(Forward, Period, 3.f).Stride, .93682f, .0001f);
+	Request = {150., 1., 0., 0., 1., float(Steep), .5f};
+	TestEqual(TEXT("Leaving grade"), Request.Solve(Forward, Period, 3.f).Stride, .73778f, .0001f);
+	Request.Speed = 0.;
+	const auto Idle = Request.Solve({}, Period, 3.f);
+	TestTrue(TEXT("Idle without players"), Idle.Stride == float(Steep) * .5f && Idle.PlayRate == 0.f);
+
+	// Reconstruct each direction's contribution independently from the evaluated moving clips.
+	// All moving samples together carry X on either triangle, regardless of WalkRun.
+	FRoomScaleWorld World;
+	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	auto* Class = LoadClass<AVRPlayer>(nullptr, TEXT("/Game/Player/BP_VRPlayer.BP_VRPlayer_C"));
+	auto* Player = World.World->SpawnActor<AVRPlayer>(Class, FVector(0., 2500., 98.), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("VR pawn"), Player))
+		return false;
+	if (!Player->HasActorBegunPlay())
+		Player->DispatchBeginPlay();
+	auto* Movement = CastChecked<URoomScaleMovementComponent>(Player->GetCharacterMovement());
+	auto* Motion = Player->FindComponentByClass<ULocomotionComponent>();
+	auto* Mesh = Player->GetMesh();
+	FAssetCompilingManager::Get().FinishAllCompilation();
+	Mesh->bEnableUpdateRateOptimizations = false;
+	Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	FRoomScaleMovementTestAccess::UseAuthoredHeight(Movement);
+	Movement->SetMovementMode(MOVE_Walking);
+	auto* Anim = CastChecked<ULocomotionAnimation>(Mesh->GetAnimInstance());
+	Anim->NativeBeginPlay();
+	TMap<const UAnimSequence*, FTravel> Roles;
+	for (TFieldIterator<FObjectProperty> Field(ULocomotionAnimation::StaticClass()); Field; ++Field)
+	{
+		if (!Field->PropertyClass->IsChildOf(UBlendSpace::StaticClass()))
+			continue;
+		const auto* Space = Cast<UBlendSpace>(Field->GetObjectPropertyValue_InContainer(Anim));
+		if (!Space || Space->GetBlendParameter(0).DisplayName != TEXT("Stride"))
+			continue;
+		const bool bStanding = Field->GetName().EndsWith(TEXT("Standing"));
+		const auto Role = bStanding ? (Field->GetName().StartsWith(TEXT("BSBackward")) ? Backward : Forward) : FTravel{0., 0., 170.};
+		for (const auto& Sample : Space->GetBlendSamples())
+			if (Sample.SampleValue.X == 1.)
+				Roles.Add(Sample.Animation.Get(), Role);
+	}
+	TestEqual(TEXT("Unique moving clips"), Roles.Num(), 18);
+	int32 Checked = 0, Overlap = 0, Remote = 0;
+	double Worst = 0.;
+	for (int32 Hz : {60, 90})
+	{
+		Mesh->InitAnim(true);
+		Anim = CastChecked<ULocomotionAnimation>(Mesh->GetAnimInstance());
+		Anim->NativeBeginPlay();
+		// After the local sequence, smooth one replicated crouch update at running speed.
+		for (int32 Frame = 0; Frame <= 6 * Hz + 1; ++Frame)
+		{
+			++GFrameCounter;
+			const double Time = double(Frame) / Hz;
+			const bool bRemote = Frame > 6 * Hz;
+			if (Frame == 6 * Hz)
+				Player->SetRole(ROLE_SimulatedProxy);
+			const float Height = bRemote ? 130.f : Time < 3. || Frame == 6 * Hz ? 168.f : 147.f;
+			FRoomScaleMovementTestAccess::ReceiveTrackingState(Movement, 1, Height);
+			if (bRemote)
+				World.World->Tick(LEVELTICK_All, 1.f / Hz);
+			const double Yaw = Time < 2. ? 90. * Time : Time < 3. ? 180. : Time < 4. ? 0. : -135.;
+			Movement->Velocity = FRotator(0., Yaw, 0.).Vector() * (Time >= 3.5 && Time < 4. ? 0. : 225.);
+			Motion->RefreshAnimationState();
+			Mesh->TickAnimation(1.f / Hz, false);
+			Mesh->RefreshBoneTransforms();
+			Mesh->HandleExistingParallelEvaluationTask(true, true);
+			if (!Anim->HasCurrentSupportSources() || Anim->GetStride() <= 0.f)
+				continue;
+			double Sum = 0.;
+			FTravel Pose;
+			for (const auto& Entry : Anim->GetSupportSources().Samples)
+				if (const auto* Role = Roles.Find(Entry.Clip.Get()))
+				{
+					Sum += Entry.Weight;
+					Pose.Walk += Entry.Weight * Role->Walk;
+					Pose.Run += Entry.Weight * Role->Run;
+					Pose.Crouch += Entry.Weight * Role->Crouch;
+				}
+			if (Sum < 0.01)
+				continue;
+			const FTravel Actual = Anim->GetGaitTravel();
+			if (bRemote)
+			{
+				const float Presented = Motion->GetHeightValue().Height;
+				TestTrue(TEXT("Remote height is still in transit"), Presented > Movement->GetTrackingHeight() && Presented < 168.f);
+				const double Expected = 1. - Movement->CalculateStandingFraction(Presented);
+				TestEqual(TEXT("Travel uses presented crouch"), Actual.Crouch / 170., Expected, .001);
+				TestEqual(TEXT("Pose uses presented crouch"), Pose.Crouch / (170. * Sum), Expected, .001);
+				++Remote;
+			}
+			const double Error = FMath::Max3(FMath::Abs(Pose.Walk / Sum - Actual.Walk),
+				FMath::Abs(Pose.Run / Sum - Actual.Run), FMath::Abs(Pose.Crouch / Sum - Actual.Crouch));
+			Worst = FMath::Max(Worst, Error);
+			++Checked;
+			Overlap += Actual.Walk > 0. && Actual.Run / Actual.Walk > 1.38 && Actual.Run / Actual.Walk < 1.64;
+		}
+		Player->SetRole(ROLE_Authority);
+	}
+	TestEqual(TEXT("Evaluated remote posture at both rates"), Remote, 2);
+	AddInfo(FString::Printf(TEXT("Evaluated frames %d, mixed directions %d, worst cycle error %.6f cm"), Checked, Overlap, Worst));
+	TestTrue(TEXT("Current posture and direction match evaluated samples"), Checked > 700 && Overlap > 15 && Worst < .1);
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLocomotionGaitTest, "VRShooter.Player.Locomotion.Gait",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -3171,39 +3397,65 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 			Mesh->TickAnimation(Delta, false);
 			Mesh->RefreshBoneTransforms();
 		};
-		const auto Gait = [&](float Speed, FVector Expected)
+		const auto Set = [Anim](const TCHAR* Name, float Value)
+		{
+			FindFProperty<FFloatProperty>(Anim->GetClass(), Name)->SetPropertyValue_InContainer(Anim, Value);
+		};
+		const auto Gait = [&](float Speed, double X, double Y)
 		{
 			Evaluate(FVector(Speed, 0., 0.));
 			TestTrue(TEXT("Locomotion samples the supplied velocity"), FMath::IsNearlyEqual(Locomotion->GetSpeed(), Speed));
+			const double Walk = FMath::Min(X, 1. - Y);
+			const double Upright = Walk * 170. + (X - Walk) * 280.;
+			const double Distance = FMath::Lerp(Upright, X * 170., double(Read(TEXT("Crouch"))));
+			const double Rate = Distance > 0. ? Speed / Player->GetScaleRatio() * (34. / 30.) / Distance : 0.;
 			const FVector Actual(Read(TEXT("Stride")), Read(TEXT("Walkrun")), Read(TEXT("PlayRate")));
+			const FVector Expected(X, Y, FMath::Min(Rate, double(Read(TEXT("MaxPlayRate")))));
 			TestTrue(FString::Printf(TEXT("%s gait at %.1f is %s, expected %s"), *PlayerClass->GetName(), Speed, *Actual.ToString(), *Expected.ToString()),
 				Actual.Equals(Expected, 0.002));
 		};
 
 		TestEqual(TEXT("Authored walk reference"), Read(TEXT("AnimWalkingSpeed")), 150.f);
 		TestEqual(TEXT("Authored run reference"), Read(TEXT("AnimRunningSpeed")), 350.f);
+		TestEqual(TEXT("Full run default"), Read(TEXT("FullRunSpeed")), 300.f);
+		TestEqual(TEXT("WalkRun half-life"), Read(TEXT("WalkRunHalfLife")), 0.08f);
+		TestEqual(TEXT("Stride half-life"), Read(TEXT("StrideHalfLife")), .06f);
+		TestEqual(TEXT("Maximum playback"), Read(TEXT("MaxPlayRate")), 3.f);
 		auto* AuthoredCurve = Cast<UCurveFloat>(CurveProperty->GetObjectPropertyValue_InContainer(Anim));
 		auto* AuthoredRunCurve = Cast<UCurveFloat>(RunCurveProperty->GetObjectPropertyValue_InContainer(Anim));
 		if (!TestNotNull(TEXT("Walking stride curve is assigned on the AnimBP"), AuthoredCurve)
 			|| !TestNotNull(TEXT("Running stride curve is assigned on the AnimBP"), AuthoredRunCurve))
 			return false;
-		Gait(0.f, FVector::ZeroVector);
-		Gait(37.5f, FVector(0.5, 0., 0.5));
-		Gait(149.f, FVector(AuthoredCurve->GetFloatValue(149.f / 150.f), 0.,
-			(149.f / 150.f) / AuthoredCurve->GetFloatValue(149.f / 150.f)));
-		Gait(150.f, FVector(1., 0., 1.));
-		Gait(151.f, FVector(151. / 350., 1., 1.));
-		Gait(250.f, FVector(250. / 350., 1., 1.));
-		Gait(300.f, FVector(300. / 350., 1., 1.));
-		Gait(350.f, FVector(1., 1., 1.));
-		Gait(420.f, FVector(1., 1., 1.2));
+		Set(TEXT("WalkRunHalfLife"), 0.f);
+		Set(TEXT("StrideHalfLife"), 0.f);
+		Gait(0.f, 0., 0.);
+		Gait(37.5f, .5, 0.);
+		Gait(149.f, AuthoredCurve->GetFloatValue(149.f / 150.f), 0.);
+		Gait(150.f, 1., 0.);
+		Gait(151.f, 1. - 1. / 1050., 1. / 150.);
+		Gait(225.f, 13. / 14., .5);
+		Gait(250.f, 19. / 21., 2. / 3.);
+		Gait(300.f, 6. / 7., 1.);
+		Gait(350.f, 1., 1.);
+		Gait(450.f, 1., 1.);
 		auto* FullRunStride = NewObject<UCurveFloat>(Anim);
 		FullRunStride->FloatCurve.AddKey(0.f, 1.f);
 		RunCurveProperty->SetObjectPropertyValue_InContainer(Anim, FullRunStride);
-		Gait(250.f, FVector(1., 1., 250. / 350.));
+		Gait(250.f, 1., 2. / 3.);
 		RunCurveProperty->SetObjectPropertyValue_InContainer(Anim, nullptr);
-		Gait(250.f, FVector(250. / 350., 1., 1.));
+		Gait(250.f, 19. / 21., 2. / 3.);
 		RunCurveProperty->SetObjectPropertyValue_InContainer(Anim, AuthoredRunCurve);
+		for (float Invalid : {150.f, 351.f, std::numeric_limits<float>::quiet_NaN()})
+		{
+			Set(TEXT("FullRunSpeed"), Invalid);
+			Set(TEXT("WalkRunHalfLife"), -1.f);
+			Gait(250.f, 1., .5);
+		}
+		Set(TEXT("FullRunSpeed"), 300.f);
+		Set(TEXT("AnimRunningSpeed"), 150.f);
+		Gait(225.f, 0., 0.);
+		Set(TEXT("AnimRunningSpeed"), 350.f);
+		Gait(150.f, 1., 0.);
 
 		FAnimNode_BlendSpacePlayer* StandingPlayer = nullptr;
 		FAnimNode_BlendSpacePlayer* CrouchingPlayer = nullptr;
@@ -3223,9 +3475,10 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 		if (!TestTrue(TEXT("The real AnimBP contains both forward gait players"), StandingPlayer && CrouchingPlayer))
 			return false;
 
-		const auto CheckRates = [&](float Speed, float ExpectedRate)
+		const auto CheckRates = [&](float Speed, double X, double Y)
 		{
-			Evaluate(FVector(Speed, 0., 0.));
+			Gait(Speed, X, Y);
+			const float ExpectedRate = Read(TEXT("PlayRate"));
 			TestTrue(TEXT("Standing forward player reads the shared PlayRate"),
 				FMath::IsNearlyEqual(StandingPlayer->GetPlayRate(), ExpectedRate));
 			TestTrue(TEXT("Crouching forward player reads the shared PlayRate"),
@@ -3234,27 +3487,49 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 				FMath::IsNearlyEqual(StandingPlayer->GetPosition().X, CrouchingPlayer->GetPosition().X));
 			TestEqual(TEXT("Crouch remains on its single gait row"), CrouchingPlayer->GetPosition().Y, 0.);
 		};
-		CheckRates(300.f, 1.f);
-		CheckRates(420.f, 1.2f);
-		CheckRates(0.f, 0.f);
+		CheckRates(300.f, 6. / 7., 1.);
+		CheckRates(420.f, 1., 1.);
+		CheckRates(0.f, 0., 0.);
 
+		Set(TEXT("StrideHalfLife"), .06f);
+		Set(TEXT("WalkRunHalfLife"), .08f);
+		Evaluate(FVector(350., 0., 0.), .08f);
+		const float Retained = FMath::Exp2(-.08f / .06f);
+		TestEqual(TEXT("Start from zero"), Anim->GetStride(), 1.f - Retained, .0001f);
+		TestEqual(TEXT("One half-life"), Read(TEXT("Walkrun")), .5f, .001f);
+		TestEqual(TEXT("No second filter"), StandingPlayer->GetFilteredPosition().Y, .5, .001);
+		Evaluate(FVector(-350., 0., 0.), .08f);
+		const float Reversed = 1.f - FMath::Square(Retained);
+		TestEqual(TEXT("Reversal keeps Stride"), Anim->GetStride(), Reversed, .0001f);
+		TestEqual(TEXT("Reversal keeps history"), Read(TEXT("Walkrun")), .75f, .001f);
+		Evaluate(FVector::ZeroVector, .08f);
+		TestEqual(TEXT("Stop decays WalkRun"), Read(TEXT("Walkrun")), .375f, .001f);
+		TestEqual(TEXT("Stop halts playback"), Read(TEXT("PlayRate")), 0.f);
+		TestEqual(TEXT("Stop decays Stride"), Anim->GetStride(), Reversed * Retained, .0001f);
+		Evaluate(FVector(350., 0., 0.), .06f);
+		TestEqual(TEXT("Restart through zero"), Anim->GetStride(), (1.f + Reversed * Retained) * .5f, .0001f);
+		Set(TEXT("StrideHalfLife"), 1.f);
+		const float BeforeIdle = Anim->GetStride();
+		for (int32 Frame = 0; Frame < 90; ++Frame)
+			Evaluate(FVector::ZeroVector);
+		TestFalse(TEXT("Standing graph leaves movement"), Anim->HasMovementPhase());
+		TestEqual(TEXT("Stride keeps decaying through inactive idle"), Anim->GetStride(), BeforeIdle * .5f, .0001f);
+		Evaluate(FVector(10., 0., 0.), .06f);
+		const float IdleTail = BeforeIdle * .5f * FMath::Exp2(-.06f);
+		TestTrue(TEXT("Slow drift remains idle"), Locomotion->GetSpeed() == 10.f && !Anim->HasMovementPhase());
+		TestEqual(TEXT("Inactive drift keeps the tail"), Anim->GetStride(), IdleTail, .0001f);
+		TestEqual(TEXT("Inactive drift has no playback"), Read(TEXT("PlayRate")), 0.f);
+		Set(TEXT("StrideHalfLife"), .06f);
+		Evaluate(FVector(350., 0., 0.), .06f);
+		TestEqual(TEXT("Idle tail survives player reactivation"), Anim->GetStride(), .5f + IdleTail * .5f, .0001f);
+		Locomotion->ResetAfterTeleport();
+		Evaluate(FVector(350., 0., 0.), .08f);
+		TestEqual(TEXT("Teleport without grade clears WalkRun"), Read(TEXT("Walkrun")), .5f, .001f);
+		TestEqual(TEXT("Teleport restarts Stride"), Anim->GetStride(), 1.f - Retained, .0001f);
+		Set(TEXT("StrideHalfLife"), 0.f);
+		Set(TEXT("WalkRunHalfLife"), 0.f);
 		for (int32 Frame = 0; Frame < 90; ++Frame)
 			Evaluate(FVector(150., 0., 0.));
-		for (const float Speed : {151.f, 150.f, 151.f, 150.f})
-		{
-			bool bMixed = false;
-			const float ExpectedWalkrun = Speed > 150.f ? 1.f : 0.f;
-			for (int32 Frame = 0; Frame < 90; ++Frame)
-			{
-				Evaluate(FVector(Speed, 0., 0.));
-				const double FilteredGait = StandingPlayer->GetFilteredPosition().Y;
-				bMixed |= FilteredGait > 0.01 && FilteredGait < 0.99;
-			}
-			TestEqual(TEXT("Raw gait stays binary"), Read(TEXT("Walkrun")), ExpectedWalkrun);
-			TestTrue(TEXT("The Standing Blend Space travels through intermediate weights"), bMixed);
-			TestTrue(TEXT("The smoothed gait settles at the endpoint"),
-				FMath::IsNearlyEqual(StandingPlayer->GetFilteredPosition().Y, double(ExpectedWalkrun), 0.01));
-		}
 
 		if (auto* RoomScale = Cast<URoomScaleMovementComponent>(Movement))
 		{
@@ -3264,9 +3539,9 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 			for (const float Height : {StandingHeight, 147.f, 102.f, StandingHeight})
 			{
 				FRoomScaleMovementTestAccess::ReceiveTrackingState(RoomScale, 1, Height);
-				CheckRates(150.f, 1.f);
+				CheckRates(150.f, 1., 0.);
 				if (Height == 147.f)
-					CheckRates(250.f, 1.f);
+					CheckRates(250.f, 19. / 21., 2. / 3.);
 				const float Crouch = Read(TEXT("Crouch"));
 				MinCrouch = FMath::Min(MinCrouch, Crouch);
 				MaxCrouch = FMath::Max(MaxCrouch, Crouch);
@@ -3280,10 +3555,14 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 
 		const auto* Scale = FindFProperty<FFloatProperty>(ABasicPlayer::StaticClass(), TEXT("PlayerScaleRatio"));
 		Scale->SetPropertyValue_InContainer(Player, 0.f);
-		Gait(250.f, FVector::ZeroVector);
+		Gait(250.f, 0., 0.);
 		Scale->SetPropertyValue_InContainer(Player, 2.f);
-		Gait(500.f, FVector(250. / 350., 1., 1.));
+		Gait(500.f, 19. / 21., 2. / 3.);
+		Set(TEXT("StrideHalfLife"), .06f);
 		Scale->SetPropertyValue_InContainer(Player, 1.f);
+		Evaluate(FVector(150., 0., 0.), .06f);
+		TestEqual(TEXT("Changed scale restarts Stride"), Anim->GetStride(), .5f, .0001f);
+		Set(TEXT("StrideHalfLife"), 0.f);
 
 		Movement->MaxWalkSpeed = 200.f;
 		Movement->MaxRunningSpeed = 500.f;
@@ -3295,64 +3574,79 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Sprint accepts a desired speed equal to the component walk cap"),
 			Movement->UpdateSprintInput(AtThreshold, AtThreshold, true));
 		TestEqual(TEXT("Configured run cap is effective"), Movement->GetMaxSpeed(), 500.f);
-		Gait(250.f, FVector(250. / 350., 1., 1.));
+		Gait(250.f, 19. / 21., 2. / 3.);
 		Movement->StopSprint();
-		Gait(250.f, FVector(250. / 350., 1., 1.));
+		Gait(250.f, 19. / 21., 2. / 3.);
 
 		const auto* SlopeProperty = FindFProperty<FObjectProperty>(Anim->GetClass(), TEXT("SlopeStrideCurve"));
-		const auto* HalfLife = FindFProperty<FFloatProperty>(Anim->GetClass(), TEXT("SlopeHalfLife"));
+		const auto* HalfLife = FindFProperty<FFloatProperty>(Anim->GetClass(), TEXT("StrideHalfLife"));
 		auto* SlopeCurve = LoadObject<UCurveFloat>(nullptr, TEXT("/Game/PlayerAnimation/Curves/C_StrideScaleBySlope.C_StrideScaleBySlope"));
 		if (!TestTrue(TEXT("Both graphs use the shared slope curve"), SlopeCurve
 			&& HalfLife
 			&& SlopeProperty
 			&& SlopeProperty->GetObjectPropertyValue_InContainer(Anim) == SlopeCurve))
 			return false;
-		TestEqual(TEXT("Slope smoothing half-life in seconds"), Read(TEXT("SlopeHalfLife")), 0.06f);
 		constexpr double Slope30 = 0.58666667;
 		constexpr double HalfSlope = (1. + Slope30) * .5;
 		for (FVector2D Key : {FVector2D(0., 1.), FVector2D(7.5, 0.911666665), FVector2D(15., 0.82333333),
-			FVector2D(22.5, 0.705), FVector2D(30., Slope30), FVector2D(37.5, 0.503333335), FVector2D(45., 0.42), FVector2D(60., 0.42)})
-			TestTrue(TEXT("Slope scale uses linear keys and holds beyond 45 degrees"),
+			FVector2D(22.5, 0.705), FVector2D(30., Slope30), FVector2D(35., 0.53111111), FVector2D(37.5, 0.503333335),
+			FVector2D(40., 0.47555556), FVector2D(45., 0.42), FVector2D(60., 0.42)})
+			TestTrue(TEXT("Stride ceiling uses linear keys and holds beyond 45 degrees"),
 				FMath::IsNearlyEqual(SlopeCurve->GetFloatValue(Key.X), Key.Y, 0.00001));
 
 		const FVector RampCenter(Origin.X, Origin.Y, 20.);
 		auto* Ramp = BodySupportFixture::AddBox(*Player, RampCenter, FVector(100., 100., 4.), FRotator(30., 0., 0.), ECC_Visibility);
 		for (int32 Hz : {60, 90})
 		{
-			Gait(0.f, FVector::ZeroVector);
-			float Previous = 1.f;
-			for (int32 Index = 1; Index <= Hz / 2; ++Index)
+			Set(TEXT("StrideHalfLife"), 0.f);
+			Gait(37.5f, .5, 0.);
+			Gait(250.f, Slope30, 2. / 3.);
+			Evaluate(FVector(0., 150., 0.));
+			TestEqual(TEXT("Immediate contour"), Anim->GetStride(), 1.f);
+			Set(TEXT("StrideHalfLife"), .06f);
+			for (int32 I = 1; I <= Hz / 2; ++I)
 			{
 				Evaluate(FVector(150., 0., 0.), 1.f / Hz);
-				const float Expected = Slope30 + (1. - Slope30) * FMath::Exp2(-Index / (Hz * 0.06f));
-				TestTrue(TEXT("Only slope eases monotonically in animation time"),
-					Read(TEXT("Stride")) <= Previous && FMath::IsNearlyEqual(Read(TEXT("Stride")), Expected, 0.0001f));
-				Previous = Read(TEXT("Stride"));
+				TestEqual(TEXT("Immediate grade target"), Anim->GetGaitResult().Target, Slope30, .0001);
+				const double Expected = Slope30 + (1. - Slope30) * FMath::Exp2(-I / (Hz * .06));
+				TestEqual(TEXT("Filtered entry"), double(Anim->GetStride()), Expected, .0001);
 			}
-			Evaluate(FVector(250., 0., 0.), 0.f);
-			TestTrue(TEXT("The base gait changes without smoothing or an extra filter step"),
-				FMath::IsNearlyEqual(Read(TEXT("Stride")), Previous * 250.f / 350.f, 0.002f));
-			Evaluate(FVector(0., 150., 0.), 0.06f);
-			TestTrue(TEXT("Returning to a contour eases toward one"), FMath::IsNearlyEqual(Read(TEXT("Stride")), HalfSlope, 0.002));
+			Set(TEXT("StrideHalfLife"), 0.f);
+			Gait(150.f, Slope30, 0.);
+			Set(TEXT("StrideHalfLife"), .06f);
+			Evaluate(FVector(0., 150., 0.), .06f);
+			TestEqual(TEXT("Release starts from actual step"), double(Anim->GetStride()), HalfSlope, .002);
+			for (int32 I = 1; I < Hz / 2; ++I)
+			{
+				Evaluate(FVector(0., 150., 0.), 1.f / Hz);
+				const double Expected = 1. - (1. - HalfSlope) * FMath::Exp2(-I / (Hz * .06));
+				TestEqual(TEXT("Filtered exit"), double(Anim->GetStride()), Expected, .0001);
+			}
 		}
-		Gait(0.f, FVector::ZeroVector);
-		Evaluate(FVector(150., 0., 0.), 0.06f);
-		TestTrue(TEXT("One half-life after a stop starts from neutral"), FMath::IsNearlyEqual(Anim->GetStride(), HalfSlope, 0.002));
+
+		const double LastContour = Anim->GetStride();
 		Locomotion->ResetTravelSlope();
-		Evaluate(FVector(150., 0., 0.), 0.06f);
-		TestTrue(TEXT("Reset between animation updates clears history"), FMath::IsNearlyEqual(Anim->GetStride(), HalfSlope, 0.002));
+		Evaluate(FVector(150., 0., 0.), .06f);
+		const double Entry = (LastContour + Slope30) * .5;
+		TestEqual(TEXT("Grade reset preserves step"), double(Anim->GetStride()), Entry, .0001);
+		Ramp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Evaluate(FVector(150., 0., 0.), .06f);
+		TestEqual(TEXT("Lost grade releases step"), double(Anim->GetStride()), (Entry + 1.) * .5, .0001);
+		Ramp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Evaluate(FVector(150., 0., 0.), .06f);
+		TestEqual(TEXT("Restored grade preserves step"), double(Anim->GetStride()), (Entry + 1.) * .25 + .5 * Slope30, .0001);
 		Anim->NativeInitializeAnimation();
-		Evaluate(FVector(150., 0., 0.), 0.06f);
-		TestTrue(TEXT("Animation reinitialization clears grade history"), FMath::IsNearlyEqual(Anim->GetStride(), HalfSlope, 0.002));
+		Evaluate(FVector(150., 0., 0.), .06f);
+		TestEqual(TEXT("First grade after reinitialization"), double(Anim->GetStride()), Slope30 * .5, .002);
 
 		HalfLife->SetPropertyValue_InContainer(Anim, 0.f);
-		Gait(150.f, FVector(Slope30, 0., 1. / Slope30));
-		Gait(250.f, FVector(Slope30 * 250. / 350., 1., 1. / Slope30));
-		Gait(420.f, FVector(Slope30, 1., 1.2 / Slope30));
-		CheckRates(150.f, 1.f / Slope30);
-		CheckRates(250.f, 1.f / Slope30);
+		for (int32 I = 0; I < 120; ++I)
+			Evaluate(FVector(150., 0., 0.));
+		Gait(420.f, Slope30, 1.);
+		CheckRates(150.f, Slope30, 0.);
+		CheckRates(250.f, Slope30, 2. / 3.);
 		Scale->SetPropertyValue_InContainer(Player, 2.f);
-		Gait(300.f, FVector(Slope30, 0., 1. / Slope30));
+		Gait(300.f, Slope30, 0.);
 		Scale->SetPropertyValue_InContainer(Player, 1.f);
 		const auto MeasureCycles = [&](float Speed, UCurveFloat* Curve)
 		{
@@ -3383,39 +3677,43 @@ bool FLocomotionGaitTest::RunTest(const FString& Parameters)
 				FMath::IsNearlyEqual(Locomotion->GetTravelSlope().Degrees.Get(-1.f), Angle, 0.02));
 		}
 		SlopeProperty->SetObjectPropertyValue_InContainer(Anim, nullptr);
-		Gait(150.f, FVector(1., 0., 1.));
+		for (int32 Frame = 0; Frame < 120; ++Frame)
+			Evaluate(FVector(150., 0., 0.));
+		Gait(150.f, 1., 0.);
 		auto* Override = NewObject<UCurveFloat>(Anim);
 		SlopeProperty->SetObjectPropertyValue_InContainer(Anim, Override);
 		for (float Value : {0.f, -1.f, 2.f, UE_SMALL_NUMBER, std::numeric_limits<float>::quiet_NaN()})
 		{
 			Override->FloatCurve.Reset();
 			Override->FloatCurve.AddKey(30.f, Value);
-			Gait(150.f, FVector(1., 0., 1.));
-			Gait(250.f, FVector(250. / 350., 1., 1.));
+			Gait(150.f, 1., 0.);
+			Gait(250.f, 19. / 21., 2. / 3.);
 			TestTrue(TEXT("Curve overrides are tested on a valid slope"), Locomotion->GetTravelSlope().Degrees.IsSet());
 		}
 		Override->FloatCurve.Reset();
 		Override->FloatCurve.AddKey(30.f, 0.5f);
-		Gait(150.f, FVector(0.5, 0., 2.));
-		Gait(250.f, FVector(0.5 * 250. / 350., 1., 2.));
+		Gait(150.f, .5, 0.);
+		Gait(250.f, .5, 2. / 3.);
 		SlopeProperty->SetObjectPropertyValue_InContainer(Anim, SlopeCurve);
-		Gait(150.f, FVector(Slope30, 0., 1. / Slope30));
+		Gait(150.f, Slope30, 0.);
 		if (auto* RoomScale = Cast<URoomScaleMovementComponent>(Movement))
 		{
 			for (float Height : {147.f, 102.f})
 			{
 				FRoomScaleMovementTestAccess::ReceiveTrackingState(RoomScale, 1, Height);
-				CheckRates(150.f, 1.f / Slope30);
-				CheckRates(250.f, 1.f / Slope30);
+				CheckRates(150.f, Slope30, 0.);
+				CheckRates(250.f, Slope30, 2. / 3.);
 			}
 			FRoomScaleMovementTestAccess::UseAuthoredHeight(RoomScale);
 		}
 		Movement->SetMovementMode(MOVE_Falling);
-		Gait(150.f, FVector(1., 0., 1.));
+		Gait(150.f, 1., 0.);
 		HalfLife->SetPropertyValue_InContainer(Anim, 0.06f);
 		Ramp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Set(TEXT("WalkRunHalfLife"), .08f);
 		Movement->SetMovementMode(MOVE_Walking);
-		Gait(0.f, FVector::ZeroVector);
+		Evaluate(FVector::ZeroVector);
+		TestEqual(TEXT("Playback stops on landing at rest"), Read(TEXT("PlayRate")), 0.f);
 
 		Movement->bRunPhysicsWithNoController = true;
 		const auto SampleFeet = [&](FVector Direction, float Speed)
@@ -3519,6 +3817,8 @@ bool FVRThumbstickSprintTest::RunTest(const FString& Parameters)
 	if (!Player->HasActorBegunPlay())
 		Player->DispatchBeginPlay();
 	auto* Movement = CastChecked<URoomScaleMovementComponent>(Player->GetCharacterMovement());
+	// With no HMD, match the cached pose to the Blueprint's calibrated standing height.
+	Player->ResetHMDTrackingCache(Player->GetStandingEyeHeight());
 	Movement->SetMovementMode(MOVE_Walking);
 	TestEqual(TEXT("Blueprint walk limit comes from game configuration"), Movement->GetMaxSpeed(), 300.f);
 	TestEqual(TEXT("Blueprint sprint limit comes from game configuration"), Player->GetMaxRunningSpeed(), 450.f);
@@ -4169,9 +4469,15 @@ bool FBodyMeshIKTest::RunTest(const FString& Parameters)
 			IK->CalculateLegsIK(Params);
 		Step->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 		const auto Legs = IK->CalculateLegsIK(Params);
-		TestTrue(TEXT("VR terrain follows the pelvis rate on a level step"),
-			FMath::IsNearlyEqual(Legs.ViewSupportZ.Get(-1.), IK->GetLastBodySupportZ(), 0.02));
-		return FVector2D(IK->GetLastBodySupportZ(), IK->GetLastSweep(true).SmoothedZ);
+		const auto& FootSample = IK->GetLastSweep(true);
+		const double BaseZ = Params.MeshTransform.GetLocation().Z;
+		const double Limit = BaseZ + FootSample.SmoothedZ + 8. + 84. * IK->MaximumLegIKReachPercent / 100. - 95.;
+		const double Target = FMath::Min(Legs.RequestedSupportZ, Limit);
+		TestTrue(TEXT("The root filters the reachable target while the view follows the full step"),
+			FMath::IsNearlyEqual(FootSample.TargetWorldZ, Target, 0.02)
+			&& FMath::IsNearlyEqual(BaseZ + Legs.RootTransform.GetLocation().Z, Target * BodySpeed * Scene.World->DeltaTimeSeconds, 0.02)
+			&& FMath::IsNearlyEqual(Legs.ViewSupportZ.Get(-1.), IK->GetLastBodySupportZ(), 0.02));
+		return FVector2D(Legs.ViewSupportZ.Get(-1.), FootSample.SmoothedZ);
 	};
 	for (int32 Rate : {60, 90})
 	{
@@ -4212,8 +4518,10 @@ bool FBodyMeshIKTest::RunTest(const FString& Parameters)
 		Leg->FootWorldTransform.AddToTranslation(FVector::UpVector * 25.);
 		Leg->Geometry->Hip.Z += 25.;
 	}
-	IK->CalculateLegsIK(Params);
-	TestTrue(TEXT("Changing mesh base preserves a settled world sole"), FMath::IsNearlyEqual(IK->GetLastSweep(true).SmoothedZ, 25., 0.1));
+	const auto Raised = IK->CalculateLegsIK(Params);
+	TestTrue(TEXT("Changing mesh base preserves settled world sole and root"),
+		FMath::IsNearlyEqual(IK->GetLastSweep(true).SmoothedZ, 25., 0.1)
+		&& FMath::IsNearlyEqual(Params.MeshTransform.GetLocation().Z + Raised.RootTransform.GetLocation().Z, 25., 0.02));
 	{
 		TGuardValue<float> Down(IK->LegSweepDownPercent, 20.f);
 		IK->CalculateLegsIK(Params);
@@ -4894,7 +5202,7 @@ struct FSlopeStrideProbe
 		Anim = Cast<ULocomotionAnimation>(Player.GetMesh()->GetAnimInstance());
 		Locomotion = Player.FindComponentByClass<ULocomotionComponent>();
 		Property = FindFProperty<FObjectProperty>(ULocomotionAnimation::StaticClass(), TEXT("SlopeStrideCurve"));
-		const auto* HalfLife = FindFProperty<FFloatProperty>(ULocomotionAnimation::StaticClass(), TEXT("SlopeHalfLife"));
+		const auto* HalfLife = FindFProperty<FFloatProperty>(ULocomotionAnimation::StaticClass(), TEXT("StrideHalfLife"));
 		Active = LoadObject<UCurveFloat>(nullptr, TEXT("/Game/PlayerAnimation/Curves/C_StrideScaleBySlope.C_StrideScaleBySlope"));
 		if (!Anim
 			|| !Locomotion
@@ -6598,5 +6906,6 @@ bool FXRRecenterMotionTest::RunTest(const FString& Parameters)
 }
 
 #include "Tests/ProductionGait.inl"
+#include "Tests/CPlusJumpTest.inl"
 
 #endif

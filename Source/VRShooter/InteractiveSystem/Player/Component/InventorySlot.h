@@ -16,6 +16,12 @@ class VRSHOOTER_API UInventorySlot : public UItemSlot
 
 public:
 	UInventorySlot();
+
+	/** Optional body socket for hand reach and the Leash. Storage still uses SocketName. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
+	FName InteractionSocketName;
+
+	virtual FVector GetPointLocation() const override;
 	UInteractionPoint* GetStoredMainPoint() const;
 	UInteractionPoint* FindStoragePoint(const UItemSlot& Source, AActor* Item);
 	UInteractionPoint* FindDepositPoint(const UItemSlot& Source, const UInteractionPoint& Grip);

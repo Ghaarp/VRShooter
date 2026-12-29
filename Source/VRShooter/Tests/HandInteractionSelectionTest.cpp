@@ -385,7 +385,9 @@ bool FOccupiedHandSelectionTest::RunTest(const FString& Parameters)
 	AActor* HeldItem = Scene.AddActor();
 	UInteractionPoint* Grip = Scene.AddPoint(HeldItem, 500.f, InteractablePointType::Hand);
 	UInteractionPoint* Mount = Scene.AddPoint(HeldItem, 500.f, InteractablePointType::Outer);
-	UInteractionPoint* FreePoint = Scene.AddPoint(Scene.AddActor(), 10.f, InteractablePointType::Hand);
+	AItemCube* FreeItem = Scene.World->SpawnActor<AItemCube>();
+	Scene.Actors.Add(FreeItem);
+	UInteractionPoint* FreePoint = Scene.AddPoint(FreeItem, 10.f, InteractablePointType::Hand);
 	Scene.BeginPlay();
 	SetSelectionOccupancy(Hand, TScriptInterface<IInteractableSlavePoint>(Grip));
 	FInteractionPointResult Result = Hand->FindPointForInteraction();

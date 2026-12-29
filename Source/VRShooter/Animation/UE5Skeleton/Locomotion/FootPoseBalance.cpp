@@ -4,6 +4,8 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimNode_AssetPlayerBase.h"
 #include "Animation/AnimNode_LinkedInputPose.h"
+#include "Animation/AnimNode_SaveCachedPose.h"
+#include "Animation/AnimNode_UseCachedPose.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/UE5Skeleton/Locomotion/FootSupportBalance.h"
@@ -121,6 +123,92 @@ namespace FootSupport
 		}
 	};
 
+	// Each directional pose can be used by both sides of a transition. Count its
+	// uses before SaveCachedPose chooses a single update context for the player.
+	struct FDirectionUse final : FAnimNode_Base
+	{
+		FAnimNode_SaveCachedPose* Cache = nullptr;
+		TArray<FPoseLink*> Uses;
+		double Weight = 0.;
+
+		virtual void Initialize_AnyThread(const FAnimationInitializeContext& Context) override { Cache->Initialize_AnyThread(Context); }
+		virtual void CacheBones_AnyThread(const FAnimationCacheBonesContext& Context) override { Cache->CacheBones_AnyThread(Context); }
+
+		virtual void Update_AnyThread(const FAnimationUpdateContext& Context) override
+		{
+			Weight += Context.GetFinalBlendWeight();
+			Cache->Update_AnyThread(Context);
+		}
+	};
+
+	// Keep the cached update (including the sync scope) until both machines have
+	// contributed. Only the linked ground inputs wait, never the pose evaluation.
+	struct FGroundInput final : FAnimNode_Base
+	{
+		FDirectionUse Direction;
+		FAnimNode_LinkedInputPose* Input = nullptr;
+		TArray<FGroundInput*>* Queue = nullptr;
+		TOptional<FAnimationUpdateSharedContext> Shared;
+		FAnimationUpdateContext Pending;
+		double WalkPeriod = 0., RunPeriod = 0.;
+		bool bCrouch = false;
+
+		bool Bind(UBlendSpace* Space, bool bIsCrouch)
+		{
+			bCrouch = bIsCrouch;
+			if (!Space || Space->GetBlendSamples().Num() != (bCrouch ? 2 : 4))
+				return false;
+			uint32 Corners = 0;
+			for (const FBlendSample& Sample : Space->GetBlendSamples())
+			{
+				const UAnimSequence* Clip = Sample.Animation;
+				const FVector& P = Sample.SampleValue;
+				if (!Clip
+					|| (P.X != 0. && P.X != 1.)
+					|| (P.Y != 0. && P.Y != 1.))
+					return false;
+				// Original sample rates were unity. The saved sample rate now only sets the playback clock.
+				const double Rate = FMath::Abs(double(Clip->RateScale));
+				if (!FMath::IsFinite(Rate)
+					|| Rate <= 0.
+					|| !FMath::IsFinite(Clip->GetPlayLength())
+					|| Clip->GetPlayLength() <= 0.)
+					return false;
+				Corners |= 1u << (int32(P.X) + 2 * int32(P.Y));
+				if (P.X == 1.)
+					(P.Y == 1. ? RunPeriod : WalkPeriod) = Clip->GetPlayLength() / Rate;
+			}
+			return Corners == (bCrouch ? 3u : 15u);
+		}
+
+		virtual void Initialize_AnyThread(const FAnimationInitializeContext& Context) override { Input->Initialize_AnyThread(Context); }
+		virtual void CacheBones_AnyThread(const FAnimationCacheBonesContext& Context) override { Input->CacheBones_AnyThread(Context); }
+
+		virtual void Update_AnyThread(const FAnimationUpdateContext& Context) override
+		{
+			if (FAnimationUpdateSharedContext* Source = Context.GetSharedContext())
+				Shared.Emplace().CopyForCachedUpdate(*Source);
+			Pending = Context.WithOtherSharedContext(Shared.IsSet() ? &Shared.GetValue() : nullptr);
+			Queue->Add(this);
+		}
+
+		void SetActive(bool bActive)
+		{
+			for (FPoseLink* Use : Direction.Uses)
+				Use->SetLinkNode(bActive ? static_cast<FAnimNode_Base*>(&Direction) : Direction.Cache);
+			Direction.Cache->Pose.SetLinkNode(bActive ? static_cast<FAnimNode_Base*>(this) : Input);
+			if (bActive)
+				Direction.Weight = 0.;
+		}
+
+		void Dispatch()
+		{
+			Input->Update_AnyThread(Pending);
+			Pending = FAnimationUpdateContext();
+			Shared.Reset();
+		}
+	};
+
 	struct FLocomotionProxy final : FAnimInstanceProxy
 	{
 		using FAnimInstanceProxy::FAnimInstanceProxy;
@@ -132,8 +220,123 @@ namespace FootSupport
 		uint64 Frame = MAX_uint64;
 		bool bPending = false;
 
-		void Bind(UAnimInstance& Anim)
+		ULocomotionAnimation* Owner = nullptr;
+		TArray<TUniquePtr<FGroundInput>> Ground;
+		TArray<FGroundInput*> Pending;
+		double CommonPeriod = 0.;
+
+		bool BindGround(ULocomotionAnimation& Anim, const TArray<FStructProperty*>& Nodes)
 		{
+			// Bind by linked layer input, independent of compiler-assigned node IDs.
+			const TMap<FName, UBlendSpace*> Spaces = {
+				{TEXT("(S) Forward"), Anim.BSForwardStanding}, {TEXT("(C) Forward"), Anim.BSForwardCrouching},
+				{TEXT("(S) Backward"), Anim.BSBackwardStanding}, {TEXT("(C) Backward"), Anim.BSBackwardCrouching},
+				{TEXT("(S) Left Forward"), Anim.BSForwardLeftStanding}, {TEXT("(C) Left Forward"), Anim.BSForwardLeftCrouching},
+				{TEXT("(S) Right Forward"), Anim.BSForwardRightStanding}, {TEXT("(C) Right Forward"), Anim.BSForwardRightCrouching},
+				{TEXT("(S) Left Backward"), Anim.BSBackwardLeftStanding}, {TEXT("(C) Left Backward"), Anim.BSBackwardLeftCrouching},
+				{TEXT("(S) Right Backward"), Anim.BSBackwardRightStanding}, {TEXT("(C) Right Backward"), Anim.BSBackwardRightCrouching}
+			};
+			TMap<int32, FDirectionUse*> Caches;
+			for (int32 Id = 0; Id < Nodes.Num(); ++Id)
+			{
+				if (Nodes[Id]->Struct != FAnimNode_SaveCachedPose::StaticStruct())
+					continue;
+				auto* Cache = Nodes[Id]->ContainerPtrToValuePtr<FAnimNode_SaveCachedPose>(&Anim);
+				const int32 Link = Cache->Pose.LinkID;
+				if (!Nodes.IsValidIndex(Link) || Nodes[Link]->Struct != FAnimNode_LinkedInputPose::StaticStruct())
+					continue;
+				auto* Input = Nodes[Link]->ContainerPtrToValuePtr<FAnimNode_LinkedInputPose>(&Anim);
+				auto& Slot = Ground.Add_GetRef(MakeUnique<FGroundInput>());
+				if (!Slot->Bind(Spaces.FindRef(Input->Name), Input->Graph == TEXT("(C)BasePoseBlending")))
+					return false;
+				if (Input->Name == TEXT("(S) Forward"))
+					CommonPeriod = Slot->WalkPeriod;
+				Slot->Input = Input;
+				Slot->Queue = &Pending;
+				Slot->Direction.Cache = Cache;
+				Caches.Add(Id, &Slot->Direction);
+			}
+			for (const auto* Node : Nodes)
+			{
+				if (Node->Struct != FAnimNode_UseCachedPose::StaticStruct())
+					continue;
+				auto& Use = Node->ContainerPtrToValuePtr<FAnimNode_UseCachedPose>(&Anim)->LinkToCachingNode;
+				if (auto* Direction = Caches.FindRef(Use.LinkID))
+					Direction->Uses.Add(&Use);
+			}
+			Pending.Reserve(Spaces.Num());
+			return Ground.Num() == Spaces.Num() && CommonPeriod > 0.;
+		}
+
+		LocomotionGait::FTravel CurrentTravel() const
+		{
+			double Walk = 0., Run = 0., Crouch = 0., UprightWeight = 0., CrouchWeight = 0.;
+			for (const auto* Slot : Pending)
+			{
+				const double Weight = Slot->Direction.Weight;
+				if (Slot->bCrouch)
+				{
+					CrouchWeight += Weight;
+					Crouch += Weight * Slot->WalkPeriod;
+				}
+				else
+				{
+					UprightWeight += Weight;
+					Walk += Weight * Slot->WalkPeriod;
+					Run += Weight * Slot->RunPeriod;
+				}
+			}
+			if (UprightWeight <= 0. || CrouchWeight <= 0.)
+				return {};
+			return { Walk / UprightWeight * Owner->Stand * Owner->AnimWalkingSpeed,
+				Run / UprightWeight * Owner->Stand * Owner->AnimRunningSpeed,
+				Crouch / CrouchWeight * Owner->Crouch * Owner->AnimWalkingSpeed };
+		}
+
+		virtual void UpdateAnimationNode(const FAnimationUpdateContext& Context) override
+		{
+			if (!Owner || Ground.IsEmpty()
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+				|| Owner->bGaitPreview
+#endif
+				)
+			{
+				FAnimInstanceProxy::UpdateAnimationNode(Context);
+				return;
+			}
+			for (const auto& Slot : Ground)
+				Slot->SetActive(true);
+			FAnimInstanceProxy::UpdateAnimationNode(Context);
+			for (const auto& Slot : Ground)
+				Slot->SetActive(false);
+
+			const auto Travel = CurrentTravel();
+			if (Owner->bIsFalling && Pending.IsEmpty())
+			{
+				Owner->Gait = {};
+				Owner->Walkrun = 0.f;
+			}
+			else if (Pending.IsEmpty())
+				// The graph can finish fading to idle while the pawn is still moving slowly.
+				Owner->Gait.Speed = 0.;
+			const auto Result = Owner->Gait.Solve(Travel, CommonPeriod, Owner->MaxPlayRate);
+			Owner->Stride = Result.Stride;
+			Owner->PlayRate = Result.PlayRate;
+#if WITH_DEV_AUTOMATION_TESTS
+			Owner->LastGaitTravel = Travel;
+			Owner->LastGaitResult = Result;
+#endif
+			for (FGroundInput* Slot : Pending)
+				Slot->Dispatch();
+			Pending.Reset();
+		}
+
+		void Bind(ULocomotionAnimation& Anim)
+		{
+			Ground.Reset();
+			Pending.Reset();
+			CommonPeriod = 0.;
+			Owner = &Anim;
 			Players.Reset();
 			Links.Reset();
 			LinkArrays.Reset();
@@ -141,6 +344,8 @@ namespace FootSupport
 			if (!Class)
 				return;
 			const auto& Nodes = Class->GetAnimNodeProperties();
+			if (!BindGround(Anim, Nodes))
+				Ground.Reset();
 			for (int32 Id = 0; Id < Nodes.Num(); ++Id)
 			{
 				const FStructProperty* Node = Nodes[Id];
@@ -175,6 +380,9 @@ namespace FootSupport
 
 		virtual void Uninitialize(UAnimInstance* Anim) override
 		{
+			Owner = nullptr;
+			Pending.Reset();
+			Ground.Reset();
 			Links.Reset();
 			LinkArrays.Reset();
 			Players.Reset();

@@ -136,12 +136,17 @@ Seconds** (0.020 s). Landing requires a level or descending sole in the band
 after rearming above it. At release, the previous solved toe height eases
 toward the animated lift over support. The higher of this request and box
 clearance sets the swing target. The last filtered world Z advances toward
-the new target once per update at speed 20. The rig then limits reach to 99%.
+the new target once per update at the pawn's foot rate. The rig then limits reach to 99%.
 The target can lag the surface. Both feet can slide during stance.
 
 Each leg uses its filtered ankle height to propose a reachable pelvis height.
 The same range constrains the mix during stance, with full influence at half
-load. Both players use pelvis speed 17 for ground response and correction.
+load. The final grounded request includes the scaled Stride offset and reach
+correction. Each update closes `clamp(dt × pelvis rate, 0, 1)` of the gap
+from the previous applied world height. The same history covers starts,
+stops, reversals, loss of a surface and recovery. The incoming animated root
+keeps its motion relative to the mesh. The spawned Flat profile uses foot
+and pelvis rates of 15 and 13. VR uses 20 and 17.
 
 The terrain shift in source frames is the negative signed angle between
 walkable contacts along travel divided by **Support Degrees Per Frame** (10).
@@ -154,9 +159,10 @@ Contact detection, clip playback and events keep their original timing.
 For local VR, the Body rig aligns `VRViewPoint` and the camera to
 `ViewSupportZ + min(TrackedEyeHeight, StandingEyeHeight)` in world units.
 The accepted standing calibration limits height above the smoothed support.
-During active movement, the torso absorbs the eye adjustment and preserves
-the solved pelvis. The view uses the original unshifted animation curve
-and follows terrain at the same pelvis rate of 17.
+At rest, the pelvis can take part of the eye adjustment within leg reach.
+During movement its share eases to zero. The torso takes the remainder in
+the current frame so tracking stays responsive. The view uses the original
+unshifted animation curve and follows terrain at the pawn's pelvis rate.
 On a continuous ramp the support follows the plane under the character center.
 On steps it follows the boxes and weight transfer in both directions. The camera
 moves the shared tracking origin once before physics. Repeated camera reads
@@ -165,17 +171,51 @@ published socket. Capsule collision still limits movement and expansion.
 The head and camera can intersect low overhead geometry until the separate
 [clearance work](../../../PROJECT_CONTEXT.md#validation-and-open-work) is complete.
 
-In either locomotion AnimBP, open **Class Defaults → Play Rate Settings**.
-`C_WalkingStrideBySpeed` and `C_RunningStrideBySpeed` supply the base stride.
-`/Game/PlayerAnimation/Curves/C_StrideScaleBySlope` then multiplies it by
-1.00 at 0°, 0.82333333 at 15°, 0.58666667 at 30° and 0.42 from 45° onward. The angle
-follows actual horizontal travel over the face under the mesh pivot. Uphill
-and downhill share the same response. Contour travel targets 1.
-**Slope Half Life** smooths only this factor in seconds (0.06 by default,
-zero for immediate response). Stop, fall, teleport or loss of the walkable
-surface resets it. Standing and Crouch share the final stride and playback
-rate. All twelve directional Blend Spaces receive Stride directly. WalkRun
-keeps its own smoothing. Gameplay speed stays unchanged.
+### Grounded gait
+
+Open **ABP_LocomotionReworked → Class Defaults → Play Rate Settings** for
+both VR and Flat. C+ uses actual horizontal speed divided by character scale.
+Standing blends from walk at 150 cm/s to **Full Run Speed** at 300 cm/s.
+**Walk Run Half Life** is 0.08 seconds. Zero applies the target immediately.
+The speed curves control Stride below the blend and above it. At and above
+the 350 cm/s run reference, extra speed increases cadence. Jump keeps its
+binary selection at the walk reference. At rest playback stops immediately.
+Stride and WalkRun decay independently, even while the ground players are
+idle. A quick restart or reversal keeps the remaining step. Reinitialization,
+teleport, rescaling and fully inactive ground players in flight clear history.
+
+The directional states can overlap. The animation proxy gathers all uses
+of each cached direction before Unreal chooses the strongest one for update.
+The distance calculation uses the resulting weights and the rendered stance,
+including the walk-only crouch branch. Lowering the head already reduces the
+movement limit. The calculation uses measured velocity once, even during braking.
+
+The twelve ground Blend Spaces share the full forward walk period and have
+no additional axis smoothing. Each moving clip contributes its original
+sequence duration divided by the absolute sequence rate times the matching
+speed reference. Pose samples contribute zero distance. When replacing a
+clip, set the Blend Space sample rate to that original period divided by
+the common period. Keep the existing triangle diagonal and sync markers.
+Standing and Crouch share Stride and playback rate. Divide scaled speed times
+the common period by the distance achievable with the final Stride and current
+WalkRun, direction and posture. **Max Play Rate** caps this multiplier at 3.0
+by default. At the cap, nominal cycle travel may fall short of pawn travel.
+This can increase visible slip. Movement speed and the next step are unaffected.
+
+`/Game/PlayerAnimation/Curves/C_StrideScaleBySlope` limits the target Stride
+to 1 at 0°, 0.82333333 at 15°, 0.58666667 at 30° and 0.42 from 45° onward.
+Linear interpolation gives 0.53111 at 35° and 0.47556 at 40°.
+Shorter steps pass through. The angle follows horizontal travel over the face
+under the mesh pivot. Uphill and downhill share the same response. Contour
+travel or missing grade removes the restriction. **Stride Half Life** sets the
+response to the final target, the smaller of the level solution and the current
+grade limit. Each update closes a fraction `1 − 2^(−dt / half-life)` of the
+remaining gap in either direction. The default is 0.06 seconds. Zero applies
+the target immediately. The step can briefly exceed a new limit at slope entry.
+
+The [editor bench](../../../Scripts/LiveGait/LiveGait.cmd) retains the four
+historical signed-axis variants. Its preset is local to the bench. The
+Comparison automation test also records the current gameplay graph.
 
 The existing GM_VR retains BP_FlatScreenPlayer as its Default Pawn Class fallback
 and selects a configured VR/Flat Blueprint per connection. It retains
@@ -184,7 +224,7 @@ The desktop pawn uses IA_Walk and IA_Jump in IMC_VR. The WASD sprint input uses
 IA_KeyboardWalk and IA_KeyboardSprint in the same context. Press Left Shift
 while moving forward or sideways to sprint. The sprint persists after release
 until desired speed falls below the walking limit or the input enters the rear
-sector. Both pawn types use the limits in Project Settings > Game > Locomotion.
+sector. Movement uses Project Settings > Game > Locomotion with per-pawn overrides.
 MouseX / MouseY are bound directly in the
 desktop pawn for yaw / inverted pitch; MouseSensitivity is editable. IA_Turn's
 VR snap-turn handler and grab actions are not bound by the desktop pawn.

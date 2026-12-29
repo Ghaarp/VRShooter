@@ -37,7 +37,10 @@ bool FInventoryLeashSettingsTest::RunTest(const FString& Parameters)
 	Controller->Possess(Player);
 	const TInlineComponentArray<UInventorySlot*> Slots(Player);
 	for (UInventorySlot* Slot : Slots)
+	{
 		Slot->SetSocketName(NAME_None);
+		Slot->InteractionSocketName = NAME_None;
+	}
 	Player->DispatchBeginPlay();
 	Player->GetCamera()->SetWorldLocationAndRotation(FVector(-100., 0., 100.), FRotator::ZeroRotator);
 	const TInlineComponentArray<UHandSlot*> Hands(Player);
